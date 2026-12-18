@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  buildDelegatedPrompt,
-  buildWatchdogAlert,
-  ORCHESTRATOR_APPEND_PROMPT,
-} from "../server/prompts.ts";
+import { buildDelegatedPrompt, buildWatchdogAlert } from "../server/prompts.ts";
 
 describe("buildDelegatedPrompt", () => {
   const baseInput = {
@@ -75,18 +71,5 @@ describe("buildWatchdogAlert", () => {
     });
     assert.match(text, /连续失败 3 次/);
     assert.match(text, /consecutive_failures/);
-  });
-});
-
-describe("ORCHESTRATOR_APPEND_PROMPT", () => {
-  it("contains concise routing and watchdog instructions", () => {
-    const lines = ORCHESTRATOR_APPEND_PROMPT.split("\n");
-    assert.ok(lines.length >= 5 && lines.length <= 6);
-    assert.match(ORCHESTRATOR_APPEND_PROMPT, /route_delegate/);
-    assert.match(ORCHESTRATOR_APPEND_PROMPT, /不.*轮询/);
-    assert.match(ORCHESTRATOR_APPEND_PROMPT, /get_agent_activity/);
-    assert.match(ORCHESTRATOR_APPEND_PROMPT, /仅在用户明确要求交接时/);
-    assert.match(ORCHESTRATOR_APPEND_PROMPT, /不要自动交接/);
-    assert.match(ORCHESTRATOR_APPEND_PROMPT, /config\.json/);
   });
 });

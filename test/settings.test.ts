@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { routerSettingsSchema } from "../server/settings.ts";
+import {
+  DEFAULT_ROUTER_SETTINGS,
+  routerSettingsSchema,
+} from "../server/settings.ts";
 
 describe("routerSettingsSchema", () => {
+  it("defaults autoInstructions to true and allows disabling it", () => {
+    assert.equal(routerSettingsSchema.parse({}).autoInstructions, true);
+    assert.equal(DEFAULT_ROUTER_SETTINGS.autoInstructions, true);
+    assert.equal(
+      routerSettingsSchema.parse({ autoInstructions: false }).autoInstructions,
+      false,
+    );
+  });
+
   it("applies all v1 defaults when config is empty", () => {
     const values = routerSettingsSchema.parse({});
     assert.deepEqual(values.limits, {
@@ -152,6 +164,7 @@ describe("routerSettingsSchema", () => {
       },
     });
     assert.equal(values.limits.minRemainingQuotaPct, 0);
+    assert.equal(values.autoInstructions, true);
     assert.deepEqual(values.roleFallbacks, {
       research: [],
       plan: [],

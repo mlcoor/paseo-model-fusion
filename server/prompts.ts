@@ -1,4 +1,5 @@
 import type { ActiveRun, RouterRole, TicketRecord, WatchdogAlertKind } from "./types";
+import { DELEGATED_TAIL, formatReportLimitText } from "../shared/instructions.ts";
 
 export interface DelegatedPromptInput {
   ticketId: string;
@@ -29,19 +30,8 @@ const ROLE_REQUIREMENTS: Record<RouterRole, string> = {
 
 const SAFETY_RULES = [
   "安全红线：未获显式授权不得推送、建 MR、改工单、写入工作区外路径、破坏性删除、改写历史、系统安装或读取敏感凭据。",
-  "回报长度：20–30 行且不超过 3,500 字，不贴大段源码或日志。",
+  `回报长度：${formatReportLimitText()}，不贴大段源码或日志。`,
 ];
-
-const DELEGATED_TAIL = "[Delegated Subagent] 在当前会话内直接完成本任务。";
-
-export const ORCHESTRATOR_APPEND_PROMPT = [
-  "优先用 route_delegate、route_review、route_resume 派发与续办，用 route_status 查询状态，交付后用 route_cleanup 安全回收。",
-  "派发后立即停止本轮并等待回调；同批只返回部分结果时继续停轮等待剩余。",
-  "不要轮询、重复查询或重复修改同一工单。",
-  "收到看门狗告警时先查 get_agent_activity，再决定继续等待、纠偏、cancel_agent 重建或挂起。",
-  "仅在用户明确要求交接时，整理交接简报（目标、进展、决策、约束与待办）并调用 route_handoff({ briefing }) 交接给新主控；不要自动交接。",
-  "遵守用户授权边界，不修改 ~/.paseo/config.json。",
-].join("\n");
 
 export function buildDelegatedPrompt(input: DelegatedPromptInput): string {
   const lines = [

@@ -47,6 +47,7 @@ const defaultRoles = {
 } satisfies Record<RouterRole, RoleProfile>;
 
 export const routerSettingsSchema = z.object({
+  autoInstructions: z.boolean().default(true),
   limits: z
     .object({
       maxConcurrentWriteReview: z.number().int().positive().default(5),
@@ -101,6 +102,8 @@ export const routerSettingsSchema = z.object({
 
 export type RouterSettings = z.infer<typeof routerSettingsSchema>;
 export type RouterSettingsSchema = typeof routerSettingsSchema;
+
+export const DEFAULT_ROUTER_SETTINGS: RouterSettings = routerSettingsSchema.parse({});
 
 export const routerSettings = defineSettings({
   id: "paseo-model-router",

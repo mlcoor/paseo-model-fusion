@@ -33,6 +33,7 @@ import {
   type ProviderUsageListLike,
 } from "../shared/quota";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
+import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
 import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types";
@@ -377,7 +378,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const ticketIdSchema = z.string().min(1).describe("Ticket identifier.");
 
   const routeDelegateTool = defineAgentTool({
-    name: "route_delegate",
+    name: ROUTER_TOOL_NAMES.delegate,
     title: "Delegate ticket",
     description:
       "Asynchronously delegate a ticket to a role-specific agent and its workspace; returns immediately after dispatch, and the orchestrator waits for the completion callback.",
@@ -535,7 +536,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   });
 
   const routeReviewTool = defineAgentTool({
-    name: "route_review",
+    name: ROUTER_TOOL_NAMES.review,
     title: "Route review",
     description:
       "Asynchronously dispatch a review task for a ticket; returns immediately after dispatch, and the orchestrator waits for the completion callback instead of an inline verdict.",
@@ -693,7 +694,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   });
 
   const routeResumeTool = defineAgentTool({
-    name: "route_resume",
+    name: ROUTER_TOOL_NAMES.resume,
     title: "Resume ticket",
     description:
       "Asynchronously resume a ticket with a role, optionally recreating or upgrading its agent; returns immediately after dispatch, and the orchestrator waits for the completion callback.",
@@ -933,7 +934,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   });
 
   const routeCleanupTool = defineAgentTool({
-    name: "route_cleanup",
+    name: ROUTER_TOOL_NAMES.cleanup,
     title: "Cleanup ticket",
     description: "Safely archive a merged, clean ticket workspace and delete its branch.",
     input: z.object({
@@ -1059,7 +1060,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   });
 
   const routeHandoffTool = defineAgentTool({
-    name: "route_handoff",
+    name: ROUTER_TOOL_NAMES.handoff,
     title: "Handoff orchestrator",
     description:
       "Call only when the user explicitly requests a handoff; never trigger automatically. Create an independent successor orchestrator session in the same workspace and redirect managed subagent callbacks and watchdog alerts to it; the old orchestrator stays unarchived for manual archival.",
@@ -1212,7 +1213,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   });
 
   const routeStatusTool = defineAgentTool({
-    name: "route_status",
+    name: ROUTER_TOOL_NAMES.status,
     title: "Routing status",
     description: "Report routing status for one ticket or all tickets.",
     input: z.object({

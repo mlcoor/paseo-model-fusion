@@ -1,4 +1,5 @@
 export {
+  DEFAULT_ROUTER_SETTINGS,
   routerSettings,
   routerSettingsSchema,
   type RouterSettings,

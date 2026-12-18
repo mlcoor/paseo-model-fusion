@@ -5,9 +5,10 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 ## 目录结构
 
 - `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
-- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面。
-- `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `limits` 与 `watchdog`。
-- `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与默认值。
+- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，并注册 `/paseo-model-routing` 斜杠命令。
+- `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `autoInstructions`、`limits`、`watchdog` 与 `contextHandoff`。
+- `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与 `DEFAULT_ROUTER_SETTINGS` 默认值。
+- `shared/instructions.ts`：路由指引的单一真相源，导出工具名、斜杠命令名、回报长度常量、`ROLE_CATALOG`、精简与完整编排指引、斜杠命令提示词构造与配置安全解析；不依赖 `server/` 或 Node 内置模块。
 - `shared/role-options.ts`：角色下拉级联与备用模型列表纯函数（provider/model 切换回退、自定义值保留、添加/删除/上下移动）。
 - `shared/quota.ts`：候选模型构建、下一个备用模型选择、额度/可用性错误识别与事前可用性判定纯函数。
 - `shared/handoff.ts`：主控交接链路解析、环路校验、上下文占比计算与 handoff 提醒冷却判定纯函数。
@@ -15,7 +16,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 - `server/settings.ts`：再导出共享配置定义，保持服务端既有导入路径。
 - `server/state-store.ts`：状态存储接口、Zod 校验与原子文件实现。
 - `server/policy.ts`：并发、审查、恢复升级与工单状态转换策略纯函数。
-- `server/prompts.ts`：委派提示词、告警文案、主控追加提示词与交接提示词。
+- `server/prompts.ts`：委派提示词、告警文案与交接提示词；复用 `shared/instructions.ts` 的 `DELEGATED_TAIL` 与回报长度文本。
 - `server/cleanup.ts`：纯 git 核查与 `worktree list --porcelain` 解析。
 - `server/tools.ts`：`route_delegate`、`route_review`、`route_resume`、`route_cleanup`、`route_status`、`route_handoff` 六个工具。
 - `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；转发回调与看门狗告警按 `orchestratorForwardMap` 解析最新主控，主控达阈值时发送桌面通知，子会话达阈值时在完成摘要附带续办提醒。
@@ -72,7 +73,23 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 ## 配置
 
-配置由插件设置管理，包含 `limits`、`watchdog`、`roles`、`roleFallbacks` 与 `contextHandoff` 五组；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖，`contextHandoff` 的 `enabled` 默认开启、`cooldownMinutes` 默认 10，5 个角色阈值默认均为 80 且支持 0–100 局部覆盖（0 表示该角色禁用）。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值、各角色备用模型列表（添加、上移、下移、删除）与上下文 Handoff 开关、冷却和角色阈值，并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod schema 严格校验 v1 格式，新增的 `fallbackUsed`、`fallbackReason`、`triedProfiles` 及工单 `orchestratorAgentId` 均为可选字段，兼容既有 v1 状态文件；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
+配置由插件设置管理，包含 `autoInstructions`、`limits`、`watchdog`、`roles`、`roleFallbacks` 与 `contextHandoff` 六组；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖，`contextHandoff` 的 `enabled` 默认开启、`cooldownMinutes` 默认 10，5 个角色阈值默认均为 80 且支持 0–100 局部覆盖（0 表示该角色禁用）。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值、各角色备用模型列表（添加、上移、下移、删除）与上下文 Handoff 开关、冷却和角色阈值，并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod schema 严格校验 v1 格式，新增的 `fallbackUsed`、`fallbackReason`、`triedProfiles` 及工单 `orchestratorAgentId` 均为可选字段，兼容既有 v1 状态文件；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
+
+### 自动注入路由指引
+
+`autoInstructions` 默认 `true`，保持 `version: 1` 不变，旧 v1 配置省略该字段时按 `true` 解析。交互会话（`agent.open.before` 中 `purpose === "interactive"` 且未带委派标签）打开时：
+
+- 只要会话可写，就挂载 `route_delegate`、`route_review`、`route_resume`、`route_status`、`route_cleanup`、`route_handoff` 六个工具，与 `autoInstructions` 无关。
+- 当 `autoInstructions` 为 `true` 且请求声明 `capabilities.appendSystemPrompt` 时，把 `buildCompactOrchestratorInstructions(settings)` 追加到 `appendSystemPrompt`；不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
+- 精简指引中的工具名、并发上限、复审轮数、上下文阈值与回报长度全部来自 `shared/instructions.ts` 常量与当前配置；主控上下文阈值说明仅在 `contextHandoff.enabled` 时出现。
+
+关闭 `autoInstructions` 后仍保留路由工具，可随时执行 `/paseo-model-routing` 按需注入完整指引。
+
+### 斜杠命令 `/paseo-model-routing`
+
+客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-routing`）、`context: "agent"`。执行时用 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args))`。`args` 非空时拼为完整指引加任务说明，为空时追加一句“请简短确认已加载模型路由指引，并等待下一步任务”。
+
+- 已知限制：`addSlashCommand` 只在已有会话中可用，新会话草稿或带附件时不在命令面板中显示；命令名需避免与外部同名 Skill 冲突（例如 `~/.config/magpie/library/skills` 下的同名技能），冲突时先确认实际命中的来源。
 
 ## 开发
 
@@ -84,4 +101,4 @@ npm test
 
 ## 当前状态
 
-Phase 1（工具、状态持久化、Hook）、Phase 2（看门狗）、Phase 3（`route_cleanup` 安全回收）与 Phase 4（按角色 fallback 策略与设置页备用模型列表）已实现并在 Paseo `0.21.6` 完成三端接入实测（Antigravity、Codex、Pi）：`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `request.purpose === "interactive"` 且非委派子会话时挂载工具。`route_cleanup` 会依次核查活跃任务、分支已合入、工作区干净，再归档工作区、清理已合入分支并更新工单。测试覆盖配置解析、文件存储校验/并发/原子性、策略纯函数、备用模型与配额判定纯函数、提示词构造及真实 git 仓库回收场景。
+Phase 1（工具、状态持久化、Hook）、Phase 2（看门狗）、Phase 3（`route_cleanup` 安全回收）与 Phase 4（按角色 fallback 策略与设置页备用模型列表）已实现并在 Paseo `0.21.6` 完成三端接入实测（Antigravity、Codex、Pi）：`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `request.purpose === "interactive"` 且非委派子会话时挂载工具，并在 `autoInstructions` 开启且支持 `appendSystemPrompt` 时追加精简路由指引。`route_cleanup` 会依次核查活跃任务、分支已合入、工作区干净，再归档工作区、清理已合入分支并更新工单。测试覆盖配置解析、文件存储校验/并发/原子性、策略纯函数、备用模型与配额判定纯函数、提示词构造、路由指引随配置动态生成及真实 git 仓库回收场景。

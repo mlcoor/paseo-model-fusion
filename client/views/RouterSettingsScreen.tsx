@@ -16,12 +16,14 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import {
   ROUTER_ROLES,
+  DEFAULT_ROUTER_SETTINGS,
   routerSettings,
   routerSettingsSchema,
   type RoleProfile,
   type RouterRole,
   type RouterSettings,
 } from "../../shared/settings";
+import { ROLE_CATALOG } from "../../shared/instructions";
 import {
   addFallbackItem,
   buildSelectOptions,
@@ -31,20 +33,6 @@ import {
   type ProviderOption,
   type SelectOption,
 } from "../../shared/role-options";
-
-const ROLE_LABELS: Record<RouterRole, string> = {
-  research: "调研",
-  plan: "规划",
-  impl: "实现",
-  review: "审查",
-};
-
-const ROLE_HINTS: Record<RouterRole, string> = {
-  research: "只读调查类子会话",
-  plan: "方案设计类子会话",
-  impl: "写入/修复类子会话",
-  review: "代码审查类子会话",
-};
 
 interface NumberFieldDef {
   key: string;
@@ -77,8 +65,6 @@ type NumberKey = (typeof NUMBER_FIELD_DEFS)[number]["key"];
 type NumberText = Record<NumberKey, string>;
 
 const NUMBER_KEYS = NUMBER_FIELD_DEFS.map((def) => def.key) as NumberKey[];
-
-const DEFAULT_SETTINGS: RouterSettings = routerSettingsSchema.parse({});
 
 function readNumberField(values: RouterSettings, key: NumberKey): number {
   switch (key) {
@@ -210,8 +196,8 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
   const revision = settings.status === "ready" ? settings.revision : null;
   const loadedValues = settings.status === "ready" ? settings.values : null;
 
-  const [draft, setDraft] = useState<RouterSettings>(DEFAULT_SETTINGS);
-  const [numberText, setNumberText] = useState<NumberText>(() => serializeNumberText(DEFAULT_SETTINGS));
+  const [draft, setDraft] = useState<RouterSettings>(DEFAULT_ROUTER_SETTINGS);
+  const [numberText, setNumberText] = useState<NumberText>(() => serializeNumberText(DEFAULT_ROUTER_SETTINGS));
   const [formEpoch, setFormEpoch] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
   const loadedRevision = useRef<string | null>(null);
@@ -350,6 +336,10 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     }));
   }, []);
 
+  const setAutoInstructions = useCallback((value: boolean) => {
+    setDraft((current) => ({ ...current, autoInstructions: value }));
+  }, []);
+
   const setNumberFieldText = useCallback((key: NumberKey, text: string) => {
     setNumberText((current) => ({ ...current, [key]: text }));
   }, []);
@@ -455,6 +445,17 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
       {localError ? <Text style={[styles.error, { color: colors.statusDanger }]}>{localError}</Text> : null}
       {settings.saveError ? <Text style={[styles.error, { color: colors.statusDanger }]}>保存或恢复失败：{settings.saveError}</Text> : null}
 
+      <SettingsSection title="常规">
+        <SettingsCard>
+          <SettingsSwitch
+            label="自动注入路由指引"
+            hint="开启后在非委派交互会话打开时自动注入精简路由指令；关闭后仍保留路由工具，可通过 $paseo-model-routing 按需注入完整指引"
+            value={draft.autoInstructions}
+            onValueChange={setAutoInstructions}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection title="角色模型">
         <SettingsCard>
           <SettingsRow
@@ -479,7 +480,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
           const profile = draft.roles[role];
           return (
             <SettingsCard key={role}>
-              <SettingsRow label={`${ROLE_LABELS[role]}（${role}）`} hint={ROLE_HINTS[role]} />
+              <SettingsRow label={`${ROLE_CATALOG[role].label}（${role}）`} hint={ROLE_CATALOG[role].shortHint} />
               <SettingsSelect
                 label="Provider"
                 hint="委派该角色时使用的 provider"
@@ -520,7 +521,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 <View key={`${role}:fallback:${index}`} style={styles.fallbackItem}>
                   <SettingsRow
                     label={`备用模型 ${index + 1}`}
-                    hint={`${ROLE_LABELS[role]} 的第 ${index + 1} 个备用候选`}
+                    hint={`${ROLE_CATALOG[role].label} 的第 ${index + 1} 个备用候选`}
                   />
                   <SettingsSelect
                     label="Provider"

@@ -10,7 +10,11 @@ import {
   shouldKeepHandoffCooldown,
   transitionTicketStatus,
 } from "./policy";
-import { ORCHESTRATOR_APPEND_PROMPT } from "./prompts";
+import {
+  buildCompactOrchestratorInstructions,
+  REPORT_LIMITS,
+} from "../shared/instructions.ts";
+import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
 import {
   computeContextUsagePct,
@@ -57,7 +61,20 @@ function delegatedRole(agent: MetadataCarrier): RouterRole | undefined {
   return value;
 }
 
-const MAX_FORWARD_CHARS = 3500;
+async function readSettingsOrDefault(
+  settings: PluginSettings<RouterSettingsSchema>,
+): Promise<RouterSettings> {
+  try {
+    const state = await settings.read();
+    return state.status === "ready" ? state.values : DEFAULT_ROUTER_SETTINGS;
+  } catch (error) {
+    // 配置读取异常时继续打开会话，按默认配置挂载指引。
+    console.warn("paseo-model-router settings read failed on agent.open.before", error);
+    return DEFAULT_ROUTER_SETTINGS;
+  }
+}
+
+const MAX_FORWARD_CHARS = REPORT_LIMITS.maxChars;
 
 function stripThinkingBlocks(text: string): string {
   // Some upstream providers emit raw <thinking> tags inside text chunks before the final reply.
@@ -264,11 +281,13 @@ export function registerRouterHooks(
       if (request.purpose !== "interactive") return undefined;
       if (request.labels[ROUTER_LABELS.delegated] !== undefined) return undefined;
 
+      const settings = await readSettingsOrDefault(deps.settings);
       // Paseo 0.21.6 reports capabilities.tools=false for pi even though pi receives mcp__paseo tools.
       const tools = [...request.tools, ...deps.tools];
-      const appendSystemPrompt = request.capabilities.appendSystemPrompt
-        ? [...(request.appendSystemPrompt ?? []), ORCHESTRATOR_APPEND_PROMPT]
-        : request.appendSystemPrompt;
+      const appendSystemPrompt =
+        settings.autoInstructions && request.capabilities.appendSystemPrompt
+          ? [...(request.appendSystemPrompt ?? []), buildCompactOrchestratorInstructions(settings)]
+          : request.appendSystemPrompt;
       return { ...request, tools, appendSystemPrompt };
     }),
   );
