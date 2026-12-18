@@ -14,6 +14,9 @@ export interface TicketSession {
   workspaceId?: string;
   consecutiveFailures: number;
   lastFailureAlertAt?: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+  triedProfiles?: RoleProfile[];
 }
 
 export const TICKET_STATUSES = [
@@ -78,6 +81,9 @@ const ticketSessionSchema = z
     workspaceId: z.string().min(1).optional(),
     consecutiveFailures: z.number().int().min(0),
     lastFailureAlertAt: z.string().min(1).optional(),
+    fallbackUsed: z.boolean().optional(),
+    fallbackReason: z.string().optional(),
+    triedProfiles: z.array(roleProfileSchema).optional(),
   });
 
 const ticketRecordSchema = z

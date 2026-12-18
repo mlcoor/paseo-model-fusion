@@ -52,6 +52,7 @@ export const routerSettingsSchema = z.object({
       maxConcurrentWriteReview: z.number().int().positive().default(5),
       maxConcurrentResearch: z.number().int().positive().default(6),
       maxReviewRounds: z.number().int().positive().default(2),
+      minRemainingQuotaPct: z.number().min(0).max(100).default(0),
     })
     .prefault({}),
   watchdog: z
@@ -71,6 +72,14 @@ export const routerSettingsSchema = z.object({
       plan: roleProfileSchema.default(defaultRoles.plan),
       impl: roleProfileSchema.default(defaultRoles.impl),
       review: roleProfileSchema.default(defaultRoles.review),
+    })
+    .prefault({}),
+  roleFallbacks: z
+    .object({
+      research: z.array(roleProfileSchema).default([]),
+      plan: z.array(roleProfileSchema).default([]),
+      impl: z.array(roleProfileSchema).default([]),
+      review: z.array(roleProfileSchema).default([]),
     })
     .prefault({}),
 });

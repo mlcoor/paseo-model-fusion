@@ -14,6 +14,15 @@ import {
   transitionTicketStatus,
 } from "./policy";
 import { buildDelegatedPrompt } from "./prompts";
+import {
+  buildRoleCandidates,
+  evaluateProfileAvailability,
+  isQuotaOrUnavailableError,
+  profileKey,
+  selectNextFallback,
+  type ProviderSnapshotLike,
+  type ProviderUsageListLike,
+} from "../shared/quota";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
@@ -119,6 +128,126 @@ async function createRouterAgent(input: CreateRouterAgentInput): Promise<string>
   return handle.id;
 }
 
+interface ProviderAvailability {
+  snapshot?: ProviderSnapshotLike;
+  usage?: ProviderUsageListLike;
+}
+
+async function readProviderAvailability(paseo: RouterPaseo): Promise<ProviderAvailability> {
+  let snapshot: ProviderSnapshotLike | undefined;
+  let usage: ProviderUsageListLike | undefined;
+  try {
+    snapshot = await paseo.providers.snapshot();
+  } catch (error) {
+    console.error("paseo-model-router providers.snapshot failed", error);
+  }
+  try {
+    usage = await paseo.providers.listUsage();
+  } catch (error) {
+    console.error("paseo-model-router providers.listUsage failed", error);
+  }
+  return {
+    ...(snapshot !== undefined ? { snapshot } : {}),
+    ...(usage !== undefined ? { usage } : {}),
+  };
+}
+
+interface CreateAgentWithFallbackInput {
+  paseo: RouterPaseo;
+  context: AgentToolContext;
+  ticketId: string;
+  role: RouterRole;
+  title: string;
+  prompt: string;
+  workspaceId: string;
+  candidates: readonly RoleProfile[];
+  minRemainingQuotaPct: number;
+  priorTried: readonly RoleProfile[];
+  fallbackReasonHint?: string;
+}
+
+interface CreatedAgentWithFallback {
+  agentId: string;
+  profile: RoleProfile;
+  fallbackUsed: boolean;
+  fallbackReason?: string;
+  triedProfiles: RoleProfile[];
+}
+
+function describeProfile(profile: RoleProfile): string {
+  return `${profile.provider}/${profile.model}`;
+}
+
+function uniqueProfiles(profiles: readonly RoleProfile[]): RoleProfile[] {
+  const seen = new Set<string>();
+  const result: RoleProfile[] = [];
+  for (const profile of profiles) {
+    const key = profileKey(profile);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(profile);
+  }
+  return result;
+}
+
+async function createAgentWithFallback(
+  input: CreateAgentWithFallbackInput,
+): Promise<CreatedAgentWithFallback> {
+  const availability = await readProviderAvailability(input.paseo);
+  const skipped: Array<{ profile: RoleProfile; reason: string }> = [];
+  for (const profile of input.candidates) {
+    const evaluation = evaluateProfileAvailability(
+      profile,
+      availability.snapshot,
+      availability.usage,
+      input.minRemainingQuotaPct,
+    );
+    if (!evaluation.available) {
+      skipped.push({ profile, reason: evaluation.reason });
+      continue;
+    }
+    try {
+      const agentId = await createRouterAgent({
+        paseo: input.paseo,
+        context: input.context,
+        ticketId: input.ticketId,
+        role: input.role,
+        title: input.title,
+        prompt: input.prompt,
+        profile,
+        workspaceId: input.workspaceId,
+      });
+      const triedProfiles = uniqueProfiles([
+        ...input.priorTried,
+        ...skipped.map((item) => item.profile),
+      ]);
+      const skipReasons = skipped.map(
+        (item) => `${describeProfile(item.profile)}：${item.reason}`,
+      );
+      const fallbackUsed = triedProfiles.length > 0;
+      const fallbackReason =
+        skipReasons.length > 0 ? skipReasons.join("；") : input.fallbackReasonHint;
+      return {
+        agentId,
+        profile,
+        fallbackUsed,
+        ...(fallbackUsed && fallbackReason !== undefined ? { fallbackReason } : {}),
+        triedProfiles,
+      };
+    } catch (error) {
+      const message = errorMessage(error);
+      if (!isQuotaOrUnavailableError(message)) throw error;
+      skipped.push({ profile, reason: message });
+    }
+  }
+  const attempts = skipped
+    .map((item) => `${describeProfile(item.profile)}：${item.reason}`)
+    .join("；");
+  throw new Error(
+    `角色 ${input.role} 的所有候选模型均不可用或创建失败：${attempts.length > 0 ? attempts : "无候选模型"}`,
+  );
+}
+
 function ticketPromptInput(
   ticket: TicketRecord,
   role: RouterRole,
@@ -190,7 +319,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             ...(existingTicket !== undefined ? { existingTicket } : {}),
           });
 
-          const profile = settings.roles[input.role];
           const baseBranch = input.baseBranch ?? existingTicket?.baseBranch;
           const branchName = input.branchName ?? existingTicket?.branchName;
           const now = new Date().toISOString();
@@ -230,23 +358,31 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             ...(baseBranch !== undefined ? { baseBranch } : {}),
             ...(branchName !== undefined ? { branchName } : {}),
           });
-          const agentId = await createRouterAgent({
+          const created = await createAgentWithFallback({
             paseo: context.paseo,
             context,
             ticketId: input.ticketId,
             role: input.role,
             title: input.title,
             prompt,
-            profile,
             workspaceId,
+            candidates: buildRoleCandidates(settings, input.role),
+            minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
+            priorTried: [],
           });
+          const agentId = created.agentId;
           newAgentId = agentId;
 
           const session: TicketSession = {
             agentId,
-            profile,
+            profile: created.profile,
             consecutiveFailures: 0,
             ...(workspaceId !== undefined ? { workspaceId } : {}),
+            fallbackUsed: created.fallbackUsed,
+            ...(created.fallbackReason !== undefined
+              ? { fallbackReason: created.fallbackReason }
+              : {}),
+            ...(created.triedProfiles.length > 0 ? { triedProfiles: created.triedProfiles } : {}),
           };
           const run: ActiveRun = {
             ticketId: input.ticketId,
@@ -288,7 +424,11 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               role: input.role,
               agentId,
               ...(workspaceId !== undefined ? { workspaceId } : {}),
-              profile,
+              profile: created.profile,
+              fallbackUsed: created.fallbackUsed,
+              ...(created.fallbackReason !== undefined
+                ? { fallbackReason: created.fallbackReason }
+                : {}),
             }),
           };
         });
@@ -362,20 +502,34 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               .send(input.prompt, { activeTurnBehavior: "queue" });
             session = existingSession;
           } else {
-            const profile = settings.roles.review;
             const prompt = buildDelegatedPrompt(ticketPromptInput(ticket, "review", input.prompt));
-            agentId = await createRouterAgent({
+            const created = await createAgentWithFallback({
               paseo: context.paseo,
               context,
               ticketId: input.ticketId,
               role: "review",
               title: `${ticket.title} [review]`,
               prompt,
-              profile,
               workspaceId,
+              candidates: buildRoleCandidates(settings, "review"),
+              minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
+              priorTried: [],
             });
+            agentId = created.agentId;
             newAgentId = agentId;
-            session = { agentId, profile, workspaceId, consecutiveFailures: 0 };
+            session = {
+              agentId,
+              profile: created.profile,
+              workspaceId,
+              consecutiveFailures: 0,
+              fallbackUsed: created.fallbackUsed,
+              ...(created.fallbackReason !== undefined
+                ? { fallbackReason: created.fallbackReason }
+                : {}),
+              ...(created.triedProfiles.length > 0
+                ? { triedProfiles: created.triedProfiles }
+                : {}),
+            };
           }
 
           const updatedTicket = await deps.stateStore.update((state) => {
@@ -428,6 +582,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               workspaceId,
               reviewRounds: updatedTicket.reviewRounds,
               profile: session.profile,
+              fallbackUsed: session.fallbackUsed === true,
+              ...(session.fallbackReason !== undefined
+                ? { fallbackReason: session.fallbackReason }
+                : {}),
             }),
           };
         });
@@ -456,6 +614,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         .boolean()
         .optional()
         .describe("Confirm that the ticket may switch model or provider."),
+      useFallback: z
+        .boolean()
+        .optional()
+        .describe("Recreate with the next untried role fallback profile; requires recreate: true."),
       targetModel: z.string().min(1).optional().describe("Model to use after an approved upgrade."),
       targetProvider: z
         .string()
@@ -469,6 +631,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
       try {
         return await runExclusive(async () => {
           await deps.ensureReconciled(context.paseo);
+          if (input.useFallback === true && input.recreate !== true) {
+            throw new Error("useFallback: true 需要配合 recreate: true 使用");
+          }
           const settings = await readSettings(deps.settings);
           const ticket = await deps.stateStore.getTicket(input.ticketId);
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
@@ -542,28 +707,71 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             };
           }
 
-          const profile = resolveResumeProfile(existingSession.profile, {
-            ...(input.targetModel !== undefined ? { targetModel: input.targetModel } : {}),
-            ...(input.targetProvider !== undefined ? { targetProvider: input.targetProvider } : {}),
-            ...(input.approvedUpgrade !== undefined
-              ? { approvedUpgrade: input.approvedUpgrade }
-              : {}),
-          });
           const targetWorkspaceId = workspaceId ?? context.agent.workspaceId ?? undefined;
           if (targetWorkspaceId === undefined) {
             throw new Error(`工单 ${input.ticketId} 缺少工作区，无法重建`);
           }
           const prompt = buildDelegatedPrompt(ticketPromptInput(ticket, input.role, input.prompt));
-          const agentId = await createRouterAgent({
-            paseo: context.paseo,
-            context,
-            ticketId: input.ticketId,
-            role: input.role,
-            title: `${ticket.title} [${input.role}]`,
-            prompt,
-            profile,
-            workspaceId: targetWorkspaceId,
-          });
+          let agentId: string;
+          let profile: RoleProfile;
+          let fallbackUsed: boolean;
+          let fallbackReason: string | undefined;
+          let triedProfiles: RoleProfile[];
+          if (input.useFallback === true) {
+            const candidates = buildRoleCandidates(settings, input.role);
+            const priorTried = existingSession.triedProfiles ?? [];
+            const next = selectNextFallback(candidates, existingSession.profile, priorTried);
+            if (next === undefined) {
+              throw new Error(
+                `角色 ${input.role} 没有剩余未尝试的备用模型，请询问用户后再决定下一步`,
+              );
+            }
+            const triedKeys = new Set(
+              [...priorTried, existingSession.profile].map(profileKey),
+            );
+            const remainingCandidates = candidates.filter(
+              (candidate) => !triedKeys.has(profileKey(candidate)),
+            );
+            const created = await createAgentWithFallback({
+              paseo: context.paseo,
+              context,
+              ticketId: input.ticketId,
+              role: input.role,
+              title: `${ticket.title} [${input.role}]`,
+              prompt,
+              workspaceId: targetWorkspaceId,
+              candidates: remainingCandidates,
+              minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
+              priorTried: [...priorTried, existingSession.profile],
+              fallbackReasonHint: `从 ${describeProfile(existingSession.profile)} 切换备用模型`,
+            });
+            agentId = created.agentId;
+            profile = created.profile;
+            fallbackUsed = created.fallbackUsed;
+            fallbackReason = created.fallbackReason;
+            triedProfiles = created.triedProfiles;
+          } else {
+            profile = resolveResumeProfile(existingSession.profile, {
+              ...(input.targetModel !== undefined ? { targetModel: input.targetModel } : {}),
+              ...(input.targetProvider !== undefined ? { targetProvider: input.targetProvider } : {}),
+              ...(input.approvedUpgrade !== undefined
+                ? { approvedUpgrade: input.approvedUpgrade }
+                : {}),
+            });
+            agentId = await createRouterAgent({
+              paseo: context.paseo,
+              context,
+              ticketId: input.ticketId,
+              role: input.role,
+              title: `${ticket.title} [${input.role}]`,
+              prompt,
+              profile,
+              workspaceId: targetWorkspaceId,
+            });
+            fallbackUsed = existingSession.fallbackUsed ?? false;
+            fallbackReason = existingSession.fallbackReason;
+            triedProfiles = existingSession.triedProfiles ?? [];
+          }
           newAgentId = agentId;
           const session: TicketSession = {
             agentId,
@@ -573,6 +781,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ? { lastFailureAlertAt: existingSession.lastFailureAlertAt }
               : {}),
             ...(workspaceId !== undefined ? { workspaceId } : {}),
+            fallbackUsed,
+            ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+            ...(triedProfiles.length > 0 ? { triedProfiles } : {}),
           };
           await deps.stateStore.update((state) => {
             const current = state.tickets[input.ticketId];
@@ -611,6 +822,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               recreated: true,
               profile,
+              fallbackUsed,
+              ...(fallbackReason !== undefined ? { fallbackReason } : {}),
             }),
           };
         });

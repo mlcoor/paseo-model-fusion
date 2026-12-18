@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildSelectOptions, resolveRoleCascade, type ProviderOption } from "../shared/role-options.ts";
+import {
+  addFallbackItem,
+  buildSelectOptions,
+  moveFallbackItem,
+  removeFallbackItem,
+  resolveRoleCascade,
+  type ProviderOption,
+} from "../shared/role-options.ts";
 import type { RoleProfile } from "../shared/settings.ts";
 
 const providers: ProviderOption[] = [
@@ -172,5 +179,69 @@ describe("resolveRoleCascade", () => {
       provider: "codex",
       model: "company/gpt-6.2-mini",
     });
+  });
+});
+
+describe("fallback list helpers", () => {
+  it("adds a fallback defaulting to the current role primary profile", () => {
+    const primary: RoleProfile = {
+      provider: "pi",
+      model: "magpie/group/deepseep-flash",
+      thinkingOptionId: "high",
+    };
+    const next = addFallbackItem([], primary, providers);
+    assert.deepEqual(next, [primary]);
+    assert.notEqual(next[0], primary);
+  });
+
+  it("adds a fallback from the first available provider when primary is empty", () => {
+    const emptyPrimary: RoleProfile = { provider: "", model: "" };
+    const next = addFallbackItem([], emptyPrimary, providers);
+    assert.deepEqual(next, [
+      {
+        provider: "pi",
+        model: "magpie/group/deepseep-flash",
+        thinkingOptionId: "high",
+      },
+    ]);
+  });
+
+  it("returns unchanged items when no provider has models", () => {
+    const items: RoleProfile[] = [{ provider: "pi", model: "m" }];
+    const next = addFallbackItem(items, { provider: "", model: "" }, []);
+    assert.deepEqual(next, items);
+    assert.notEqual(next, items);
+  });
+
+  it("removes a fallback by index and ignores out-of-range indexes", () => {
+    const items: RoleProfile[] = [
+      { provider: "pi", model: "a" },
+      { provider: "pi", model: "b" },
+    ];
+    assert.deepEqual(removeFallbackItem(items, 0), [{ provider: "pi", model: "b" }]);
+    assert.deepEqual(removeFallbackItem(items, 5), items);
+    assert.deepEqual(removeFallbackItem(items, -1), items);
+  });
+
+  it("moves fallbacks up and down without mutating input", () => {
+    const items: RoleProfile[] = [
+      { provider: "pi", model: "a" },
+      { provider: "pi", model: "b" },
+      { provider: "pi", model: "c" },
+    ];
+    assert.deepEqual(moveFallbackItem(items, 1, -1), [items[1], items[0], items[2]]);
+    assert.deepEqual(moveFallbackItem(items, 1, 1), [items[0], items[2], items[1]]);
+    assert.deepEqual(items.map((item) => item.model), ["a", "b", "c"]);
+  });
+
+  it("keeps order when moving past list boundaries or with invalid index", () => {
+    const items: RoleProfile[] = [
+      { provider: "pi", model: "a" },
+      { provider: "pi", model: "b" },
+    ];
+    assert.deepEqual(moveFallbackItem(items, 0, -1), items);
+    assert.deepEqual(moveFallbackItem(items, 1, 1), items);
+    assert.deepEqual(moveFallbackItem(items, -1, 1), items);
+    assert.deepEqual(moveFallbackItem(items, 9, -1), items);
   });
 });

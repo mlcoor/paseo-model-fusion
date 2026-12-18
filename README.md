@@ -6,9 +6,10 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 - `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
 - `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面。
-- `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId，并编辑 `limits` 与 `watchdog`。
+- `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `limits` 与 `watchdog`。
 - `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与默认值。
-- `shared/role-options.ts`：角色下拉级联纯函数（provider/model 切换回退与自定义值保留）。
+- `shared/role-options.ts`：角色下拉级联与备用模型列表纯函数（provider/model 切换回退、自定义值保留、添加/删除/上下移动）。
+- `shared/quota.ts`：候选模型构建、下一个备用模型选择、额度/可用性错误识别与事前可用性判定纯函数。
 - `server/types.ts`：领域类型、状态 schema 与标签常量（再导出共享角色类型）。
 - `server/settings.ts`：再导出共享配置定义，保持服务端既有导入路径。
 - `server/state-store.ts`：状态存储接口、Zod 校验与原子文件实现。
@@ -46,15 +47,23 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 - `route_delegate`：`{ ticketId, role, title, prompt, baseBranch?, branchName?, sourceCwd? }`
 - `route_review`：`{ ticketId, prompt }`
-- `route_resume`：`{ ticketId, role, prompt, recreate?, approvedUpgrade?, targetModel?, targetProvider? }`
+- `route_resume`：`{ ticketId, role, prompt, recreate?, approvedUpgrade?, targetModel?, targetProvider?, useFallback? }`
 - `route_cleanup`：`{ ticketId, targetBranch, dryRun? }`
 - `route_status`：`{ ticketId? }`
 
 `route_delegate`、`route_review` 与 `route_resume` 都是异步派发/续办：工具在创建或排队 agent 回合并把工单与 `ActiveRun` 原子落盘后立即返回，不等待模型输出、审查结论或回合结束。主控通过完成回调（`agent.turn.after` 转发的末轮摘要）或 `route_status` 获取后续结果。`route_delegate` 拒绝向 `completed` 或 `suspended` 工单派发新任务，前者需使用新的 `ticketId`，后者需待用户裁决。创建 agent 后若状态写入失败，会先归档本次新建的 agent，再归档本次新建的工作区；补偿失败或工作区归档返回 `error` 时会在错误文本中附上残留的 `agentId` / `workspaceId`。
 
+### 备用模型（Fallback）
+
+- 每个角色可配置有序的 `roleFallbacks`（默认全空），候选顺序为 `roles[role]` 后接 `roleFallbacks[role]`，按 `provider::model::modeId::thinkingOptionId` 去重。
+- 创建 `route_delegate` 与首次 `route_review` 会话时，先读取一次 provider 快照与用量报告，跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选；创建时若抛错且属于明确的额度/限流/不可用错误，则顺延下一个候选，普通断流或中断错误直接抛出。全部候选失败时错误文本包含各候选的跳过或失败原因。
+- 实际使用的 `profile`、`fallbackUsed`、`fallbackReason` 与 `triedProfiles` 会写入 `TicketSession` 并在工具返回 JSON 中附带 `fallbackUsed` 与 `fallbackReason`。
+- `route_resume` 支持 `useFallback: true`（必须同时传 `recreate: true`），从该角色尚未尝试的候选中取下一个重建会话，无需 `approvedUpgrade: true`；若创建时再次遇到额度/可用性错误会继续顺延未尝试候选，无剩余候选时报错提示询问用户。
+- `agent.turn.after` 的失败转发分支若在末轮摘要中识别到额度/可用性错误且该角色仍有未尝试备用候选，会在转发消息末尾追加调用 `route_resume({ ..., recreate: true, useFallback: true })` 的提示。
+
 ## 配置
 
-配置由插件设置管理，包含 `limits`、`watchdog` 与 `roles` 三组；`roles` 支持只覆盖单个角色。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod schema 严格校验 v1 格式，损坏文件会报错并给出文件路径与字段原因，不会静默重置。
+配置由插件设置管理，包含 `limits`、`watchdog`、`roles` 与 `roleFallbacks` 四组；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值与各角色备用模型列表（添加、上移、下移、删除），并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod schema 严格校验 v1 格式，新增的 `fallbackUsed`、`fallbackReason`、`triedProfiles` 均为可选字段，兼容既有 v1 状态文件；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
 
 ## 开发
 
@@ -66,4 +75,4 @@ npm test
 
 ## 当前状态
 
-Phase 1（工具、状态持久化、Hook）、Phase 2（看门狗）与 Phase 3（`route_cleanup` 安全回收）已实现并在 Paseo `0.21.6` 完成三端接入实测（Antigravity、Codex、Pi）：`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `request.purpose === "interactive"` 且非委派子会话时挂载工具。`route_cleanup` 会依次核查活跃任务、分支已合入、工作区干净，再归档工作区、清理已合入分支并更新工单。测试覆盖配置解析、文件存储校验/并发/原子性、策略纯函数、提示词构造及真实 git 仓库回收场景。
+Phase 1（工具、状态持久化、Hook）、Phase 2（看门狗）、Phase 3（`route_cleanup` 安全回收）与 Phase 4（按角色 fallback 策略与设置页备用模型列表）已实现并在 Paseo `0.21.6` 完成三端接入实测（Antigravity、Codex、Pi）：`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `request.purpose === "interactive"` 且非委派子会话时挂载工具。`route_cleanup` 会依次核查活跃任务、分支已合入、工作区干净，再归档工作区、清理已合入分支并更新工单。测试覆盖配置解析、文件存储校验/并发/原子性、策略纯函数、备用模型与配额判定纯函数、提示词构造及真实 git 仓库回收场景。

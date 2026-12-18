@@ -6,7 +6,8 @@ import type {
 } from "@getpaseo/plugin/server";
 import { transitionTicketStatus } from "./policy";
 import { ORCHESTRATOR_APPEND_PROMPT } from "./prompts";
-import type { RouterSettingsSchema } from "./settings";
+import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
+import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
 import type { ActiveRun, RouterRole, TicketSession } from "./types";
@@ -93,6 +94,22 @@ async function forwardTurnNotice(paseo: RouterPaseo, run: ActiveRun, text: strin
   } catch (error) {
     console.error("paseo-model-router forward completion failed", error);
   }
+}
+
+function fallbackResumeHint(
+  settings: RouterSettings | undefined,
+  session: TicketSession | undefined,
+  role: RouterRole,
+  ticketId: string,
+  summary: string,
+): string {
+  if (settings === undefined) return "";
+  if (!isQuotaOrUnavailableError(summary)) return "";
+  const current = session?.profile ?? settings.roles[role];
+  const tried = session?.triedProfiles ?? [];
+  const next = selectNextFallback(buildRoleCandidates(settings, role), current, tried);
+  if (next === undefined) return "";
+  return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_resume({ ticketId: "${ticketId}", role: "${role}", prompt: "...", recreate: true, useFallback: true }) 切换继续。`;
 }
 
 async function updateTicketSession(
@@ -323,10 +340,11 @@ export function registerRouterHooks(
       if (settings?.watchdog.forwardCompletion === true) {
         const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
         const body = summary.length > 0 ? `\n\n${summary}` : "";
+        const hint = fallbackResumeHint(settings, session, role, ticketId, summary);
         await forwardTurnNotice(
           context.paseo,
           failedRun,
-          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}`,
+          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}${hint}`,
         );
       }
     }),

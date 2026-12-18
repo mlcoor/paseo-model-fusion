@@ -119,3 +119,54 @@ export function resolveRoleCascade(
   if (patch.features ?? profile.features) next.features = patch.features ?? profile.features;
   return next;
 }
+function firstAvailableProfile(providers: readonly ProviderOption[]): RoleProfile | undefined {
+  for (const provider of providers) {
+    const model = provider.models?.[0];
+    if (model === undefined) continue;
+    const profile: RoleProfile = { provider: provider.provider, model: model.id };
+    const modeId = provider.defaultModeId ?? provider.modes?.[0]?.id;
+    if (modeId) profile.modeId = modeId;
+    const thinkingOptionId =
+      model.defaultThinkingOptionId ?? model.thinkingOptions?.[0]?.id;
+    if (thinkingOptionId) profile.thinkingOptionId = thinkingOptionId;
+    return profile;
+  }
+  return undefined;
+}
+
+export function addFallbackItem(
+  items: readonly RoleProfile[],
+  primary: RoleProfile,
+  providers: readonly ProviderOption[],
+): RoleProfile[] {
+  const base =
+    primary.provider.length > 0 && primary.model.length > 0
+      ? { ...primary }
+      : firstAvailableProfile(providers);
+  if (base === undefined) return [...items];
+  return [...items, base];
+}
+
+export function removeFallbackItem(
+  items: readonly RoleProfile[],
+  index: number,
+): RoleProfile[] {
+  return items.filter((_item, itemIndex) => itemIndex !== index);
+}
+
+export function moveFallbackItem(
+  items: readonly RoleProfile[],
+  index: number,
+  delta: -1 | 1,
+): RoleProfile[] {
+  const targetIndex = index + delta;
+  if (index < 0 || index >= items.length) return [...items];
+  if (targetIndex < 0 || targetIndex >= items.length) return [...items];
+  const next = [...items];
+  const moved = next[index];
+  const displaced = next[targetIndex];
+  if (moved === undefined || displaced === undefined) return [...items];
+  next[index] = displaced;
+  next[targetIndex] = moved;
+  return next;
+}

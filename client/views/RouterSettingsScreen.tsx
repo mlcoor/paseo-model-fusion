@@ -23,7 +23,10 @@ import {
   type RouterSettings,
 } from "../../shared/settings";
 import {
+  addFallbackItem,
   buildSelectOptions,
+  moveFallbackItem,
+  removeFallbackItem,
   resolveRoleCascade,
   type ProviderOption,
   type SelectOption,
@@ -48,12 +51,15 @@ interface NumberFieldDef {
   label: string;
   hint: string;
   integer: boolean;
+  allowZero?: boolean;
+  max?: number;
 }
 
 const NUMBER_FIELD_DEFS = [
   { key: "limits.maxConcurrentWriteReview", label: "写入/审查并发上限", hint: "同时活跃的实现与审查子会话数量", integer: true },
   { key: "limits.maxConcurrentResearch", label: "调研并发上限", hint: "同时活跃的只读调研子会话数量", integer: true },
   { key: "limits.maxReviewRounds", label: "复审轮数上限", hint: "超过后挂起并转推其他工单", integer: true },
+  { key: "limits.minRemainingQuotaPct", label: "配额回退阈值 (%)", hint: "剩余配额百分比小于等于该阈值时视为耗尽并回退备用模型；0 表示仅在 0% 耗尽时回退", integer: false, allowZero: true, max: 100 },
   { key: "watchdog.pollIntervalMinutes", label: "轮询间隔（分钟）", hint: "看门狗巡检活跃运行的周期", integer: false },
   { key: "watchdog.silenceTimeoutMinutes", label: "静默超时（分钟）", hint: "超过后触发静默告警", integer: false },
   { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "单轮运行超过后触发轮次超时告警", integer: false },
@@ -73,6 +79,7 @@ function readNumberField(values: RouterSettings, key: NumberKey): number {
     case "limits.maxConcurrentWriteReview": return values.limits.maxConcurrentWriteReview;
     case "limits.maxConcurrentResearch": return values.limits.maxConcurrentResearch;
     case "limits.maxReviewRounds": return values.limits.maxReviewRounds;
+    case "limits.minRemainingQuotaPct": return values.limits.minRemainingQuotaPct;
     case "watchdog.pollIntervalMinutes": return values.watchdog.pollIntervalMinutes;
     case "watchdog.silenceTimeoutMinutes": return values.watchdog.silenceTimeoutMinutes;
     case "watchdog.maxTurnMinutes": return values.watchdog.maxTurnMinutes;
@@ -89,6 +96,8 @@ function writeNumberField(values: RouterSettings, key: NumberKey, parsed: number
       return { ...values, limits: { ...values.limits, maxConcurrentResearch: parsed } };
     case "limits.maxReviewRounds":
       return { ...values, limits: { ...values.limits, maxReviewRounds: parsed } };
+    case "limits.minRemainingQuotaPct":
+      return { ...values, limits: { ...values.limits, minRemainingQuotaPct: parsed } };
     case "watchdog.pollIntervalMinutes":
       return { ...values, watchdog: { ...values.watchdog, pollIntervalMinutes: parsed } };
     case "watchdog.silenceTimeoutMinutes":
@@ -108,12 +117,23 @@ function serializeNumberText(values: RouterSettings): NumberText {
   return text;
 }
 
-function parseNumberText(text: string, integer: boolean): number | null {
+function allowsZero(def: NumberFieldDef): boolean {
+  return def.allowZero === true;
+}
+
+function maxValue(def: NumberFieldDef): number | undefined {
+  return def.max;
+}
+
+function parseNumberText(text: string, def: NumberFieldDef): number | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  if (integer && !Number.isInteger(parsed)) return null;
+  if (!Number.isFinite(parsed)) return null;
+  if (allowsZero(def) ? parsed < 0 : parsed <= 0) return null;
+  const max = maxValue(def);
+  if (max !== undefined && parsed > max) return null;
+  if (def.integer && !Number.isInteger(parsed)) return null;
   return parsed;
 }
 
@@ -219,6 +239,77 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     }));
   }, []);
 
+  const addFallback = useCallback((role: RouterRole) => {
+    setDraft((current) => ({
+      ...current,
+      roleFallbacks: {
+        ...current.roleFallbacks,
+        [role]: addFallbackItem(
+          current.roleFallbacks[role],
+          current.roles[role],
+          providers,
+        ),
+      },
+    }));
+    setCommitEpoch((epoch) => epoch + 1);
+  }, [providers]);
+
+  const removeFallback = useCallback((role: RouterRole, index: number) => {
+    setDraft((current) => ({
+      ...current,
+      roleFallbacks: {
+        ...current.roleFallbacks,
+        [role]: removeFallbackItem(current.roleFallbacks[role], index),
+      },
+    }));
+    setCommitEpoch((epoch) => epoch + 1);
+  }, []);
+
+  const moveFallback = useCallback((role: RouterRole, index: number, delta: -1 | 1) => {
+    setDraft((current) => ({
+      ...current,
+      roleFallbacks: {
+        ...current.roleFallbacks,
+        [role]: moveFallbackItem(current.roleFallbacks[role], index, delta),
+      },
+    }));
+    setCommitEpoch((epoch) => epoch + 1);
+  }, []);
+
+  const applyFallbackPatch = useCallback(
+    (role: RouterRole, index: number, patch: Partial<RoleProfile>) => {
+      setDraft((current) => {
+        const items = current.roleFallbacks[role];
+        const item = items[index];
+        if (item === undefined) return current;
+        const nextItems = items.map((entry, entryIndex) =>
+          entryIndex === index ? resolveRoleCascade(item, patch, providers) : entry,
+        );
+        return {
+          ...current,
+          roleFallbacks: { ...current.roleFallbacks, [role]: nextItems },
+        };
+      });
+      setCommitEpoch((epoch) => epoch + 1);
+    },
+    [providers],
+  );
+
+  const typeFallbackModel = useCallback((role: RouterRole, index: number, model: string) => {
+    setDraft((current) => {
+      const items = current.roleFallbacks[role];
+      const item = items[index];
+      if (item === undefined) return current;
+      const nextItems = items.map((entry, entryIndex) =>
+        entryIndex === index ? { ...entry, model } : entry,
+      );
+      return {
+        ...current,
+        roleFallbacks: { ...current.roleFallbacks, [role]: nextItems },
+      };
+    });
+  }, []);
+
   const setWatchdogFlag = useCallback((key: "enabled" | "forwardCompletion", value: boolean) => {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
   }, []);
@@ -231,9 +322,12 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setLocalError(null);
     let candidate: RouterSettings = draft;
     for (const def of NUMBER_FIELD_DEFS) {
-      const parsed = parseNumberText(numberText[def.key], def.integer);
+      const parsed = parseNumberText(numberText[def.key], def);
       if (parsed === null) {
-        setLocalError(`「${def.label}」需要为正${def.integer ? "整数" : "数值"}`);
+        const range = allowsZero(def)
+          ? `0–${maxValue(def) ?? 100} 的${def.integer ? "整数" : "数值"}`
+          : `正${def.integer ? "整数" : "数值"}`;
+        setLocalError(`「${def.label}」需要为${range}`);
         return;
       }
       candidate = writeNumberField(candidate, def.key, parsed);
@@ -286,8 +380,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
       profile.provider,
     );
 
-  const modelSelectOptions = (role: RouterRole): SelectOption[] => {
-    const profile = draft.roles[role];
+  const modelSelectOptions = (profile: RoleProfile): SelectOption[] => {
     const provider = providers.find((entry) => entry.provider === profile.provider);
     const models = provider?.models ?? [];
     return buildSelectOptions(
@@ -296,8 +389,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     );
   };
 
-  const modeSelectOptions = (role: RouterRole): SelectOption[] => {
-    const profile = draft.roles[role];
+  const modeSelectOptions = (profile: RoleProfile): SelectOption[] => {
     const provider = providers.find((entry) => entry.provider === profile.provider);
     const modes = provider?.modes ?? [];
     return buildSelectOptions(
@@ -306,8 +398,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     );
   };
 
-  const thinkingSelectOptions = (role: RouterRole): SelectOption[] => {
-    const profile = draft.roles[role];
+  const thinkingSelectOptions = (profile: RoleProfile): SelectOption[] => {
     const provider = providers.find((entry) => entry.provider === profile.provider);
     const model = provider?.models?.find((entry) => entry.id === profile.model);
     const options = model?.thinkingOptions ?? [];
@@ -365,7 +456,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 label="模型"
                 hint="切换 provider 时若当前模型不可用，将回退到该 provider 的默认模型"
                 value={profile.model}
-                options={modelSelectOptions(role)}
+                options={modelSelectOptions(profile)}
                 onValueChange={(value) => applyRolePatch(role, { model: value })}
                 disabled={!catalogReady}
               />
@@ -382,7 +473,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 label="模式（modeId）"
                 hint="provider 无模式时可省略"
                 value={profile.modeId ?? ""}
-                options={modeSelectOptions(role)}
+                options={modeSelectOptions(profile)}
                 onValueChange={(value) => applyRolePatch(role, { modeId: value })}
                 disabled={!catalogReady}
               />
@@ -390,8 +481,91 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 label="思考档位（thinkingOptionId）"
                 hint="模型无思考档位时可省略"
                 value={profile.thinkingOptionId ?? ""}
-                options={thinkingSelectOptions(role)}
+                options={thinkingSelectOptions(profile)}
                 onValueChange={(value) => applyRolePatch(role, { thinkingOptionId: value })}
+                disabled={!catalogReady}
+              />
+              <SettingsRow
+                label="备用模型（Fallback）"
+                hint="主模型不可用或触发配额回退时按顺序尝试备用候选"
+              />
+              {draft.roleFallbacks[role].map((fallback, index) => (
+                <View key={`${role}:fallback:${index}`} style={styles.fallbackItem}>
+                  <SettingsRow
+                    label={`备用模型 ${index + 1}`}
+                    hint={`${ROLE_LABELS[role]} 的第 ${index + 1} 个备用候选`}
+                  />
+                  <SettingsSelect
+                    label="Provider"
+                    hint="备用候选使用的 provider"
+                    value={fallback.provider}
+                    options={providerSelectOptions(fallback)}
+                    onValueChange={(value) => applyFallbackPatch(role, index, { provider: value })}
+                    disabled={!catalogReady}
+                  />
+                  <SettingsSelect
+                    label="模型"
+                    hint="备用候选的模型 ID"
+                    value={fallback.model}
+                    options={modelSelectOptions(fallback)}
+                    onValueChange={(value) => applyFallbackPatch(role, index, { model: value })}
+                    disabled={!catalogReady}
+                  />
+                  <SettingsInput
+                    key={`${formEpoch}:${role}:fallback:${index}:model:${commitEpoch}`}
+                    label="自定义模型"
+                    hint="下拉未覆盖时可直接填写模型 ID"
+                    placeholder="例如 magpie/group/deepseep-flash"
+                    initialValue={fallback.model}
+                    onChangeText={(text) => typeFallbackModel(role, index, text)}
+                    disabled={!catalogReady}
+                  />
+                  <SettingsSelect
+                    label="模式（modeId）"
+                    hint="provider 无模式时可省略"
+                    value={fallback.modeId ?? ""}
+                    options={modeSelectOptions(fallback)}
+                    onValueChange={(value) => applyFallbackPatch(role, index, { modeId: value })}
+                    disabled={!catalogReady}
+                  />
+                  <SettingsSelect
+                    label="思考档位（thinkingOptionId）"
+                    hint="模型无思考档位时可省略"
+                    value={fallback.thinkingOptionId ?? ""}
+                    options={thinkingSelectOptions(fallback)}
+                    onValueChange={(value) =>
+                      applyFallbackPatch(role, index, { thinkingOptionId: value })
+                    }
+                    disabled={!catalogReady}
+                  />
+                  <SettingsAction
+                    label="上移备用模型"
+                    hint={`将备用模型 ${index + 1} 前移一位`}
+                    actionLabel="上移"
+                    onPress={() => moveFallback(role, index, -1)}
+                    disabled={index === 0 || !catalogReady}
+                  />
+                  <SettingsAction
+                    label="下移备用模型"
+                    hint={`将备用模型 ${index + 1} 后移一位`}
+                    actionLabel="下移"
+                    onPress={() => moveFallback(role, index, 1)}
+                    disabled={index === draft.roleFallbacks[role].length - 1 || !catalogReady}
+                  />
+                  <SettingsAction
+                    label="删除备用模型"
+                    hint={`移除备用模型 ${index + 1}`}
+                    actionLabel="删除"
+                    onPress={() => removeFallback(role, index)}
+                    disabled={!catalogReady}
+                  />
+                </View>
+              ))}
+              <SettingsAction
+                label="添加备用模型"
+                hint="追加一条备用候选，默认填入当前角色主模型或首个可用 provider/model"
+                actionLabel="添加"
+                onPress={() => addFallback(role)}
                 disabled={!catalogReady}
               />
             </SettingsCard>
@@ -406,7 +580,13 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
               key={`${formEpoch}:${def.key}`}
               label={def.label}
               hint={def.hint}
-              placeholder={def.integer ? "正整数" : "正数值"}
+              placeholder={
+                allowsZero(def)
+                  ? `0–${maxValue(def) ?? 100}`
+                  : def.integer
+                    ? "正整数"
+                    : "正数值"
+              }
               initialValue={numberText[def.key]}
               onChangeText={(text) => setNumberFieldText(def.key, text)}
             />
@@ -433,7 +613,13 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
               key={`${formEpoch}:${def.key}`}
               label={def.label}
               hint={def.hint}
-              placeholder={def.integer ? "正整数" : "正数值"}
+              placeholder={
+                allowsZero(def)
+                  ? `0–${maxValue(def) ?? 100}`
+                  : def.integer
+                    ? "正整数"
+                    : "正数值"
+              }
               initialValue={numberText[def.key]}
               onChangeText={(text) => setNumberFieldText(def.key, text)}
             />
@@ -471,4 +657,5 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 12, lineHeight: 17 },
   error: { fontSize: 12, lineHeight: 17 },
   body: { fontSize: 12, lineHeight: 17 },
+  fallbackItem: { gap: 4, paddingTop: 8 },
 });

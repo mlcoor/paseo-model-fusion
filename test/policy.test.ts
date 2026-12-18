@@ -13,6 +13,7 @@ const limits = {
   maxConcurrentWriteReview: 2,
   maxConcurrentResearch: 2,
   maxReviewRounds: 2,
+  minRemainingQuotaPct: 0,
 };
 
 function makeRun(agentId: string, role: ActiveRun["role"], workspaceId?: string): ActiveRun {
