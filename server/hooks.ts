@@ -109,14 +109,12 @@ export function registerRouterHooks(
   cleanups.push(
     server.addHook("agent.open.before", async ({ request }, context) => {
       deps.paseoAccessor.set(context.paseo);
+      if (request.purpose !== "interactive") return undefined;
       if (request.labels[ROUTER_LABELS.delegated] !== undefined) return undefined;
 
-      const attachTools = request.capabilities.tools;
-      if (!attachTools) return undefined;
-
-      const appendPrompt = request.capabilities.appendSystemPrompt;
+      // Paseo 0.21.6 reports capabilities.tools=false for pi even though pi receives mcp__paseo tools.
       const tools = [...request.tools, ...deps.tools];
-      const appendSystemPrompt = appendPrompt
+      const appendSystemPrompt = request.capabilities.appendSystemPrompt
         ? [...(request.appendSystemPrompt ?? []), ORCHESTRATOR_APPEND_PROMPT]
         : request.appendSystemPrompt;
       return { ...request, tools, appendSystemPrompt };

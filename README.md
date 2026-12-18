@@ -35,4 +35,4 @@ npm test
 
 ## 当前状态
 
-Phase 1（工具、状态持久化、Hook）与 Phase 2（看门狗）已实现并在 Paseo `0.21.6` 完成基础接入实测：`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `capabilities.tools` 为真时追加主控引导提示词。基础测试覆盖配置解析、文件存储并发与原子性、策略纯函数与提示词构造。
+Phase 1（工具、状态持久化、Hook）与 Phase 2（看门狗）已实现并在 Paseo `0.21.6` 完成三端接入实测（Antigravity、Codex、Pi）：`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `request.purpose === "interactive"` 且非委派子会话时挂载工具。基础测试覆盖配置解析、文件存储并发与原子性、策略纯函数与提示词构造。

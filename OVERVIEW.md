@@ -43,4 +43,4 @@ npm test
 
 ## 当前状态与后续计划
 
-Phase 1 与 Phase 2 已完成并通过基础测试及 Paseo `0.21.6` 接入实测（Antigravity 与 Codex 均已验证工具与指令注入及完成摘要自动转发；Pi 的 `codemode` 未暴露插件注入工具，需后续跟进）。后续计划：补充 `route_cleanup`（Phase 3）及精简路由 Skill。
+Phase 1 与 Phase 2 已完成并通过基础测试及 Paseo `0.21.6` 三端实测（Antigravity、Codex、Pi 均已验证工具与指令注入及完成摘要自动转发）。后续计划：补充 `route_cleanup`（Phase 3）及精简路由 Skill。
