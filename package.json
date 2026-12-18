@@ -2,16 +2,19 @@
   "name": "paseo-model-router",
   "private": true,
   "version": "0.0.0",
+  "type": "module",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
+    "README.md",
     "index.server.ts",
     "index.server.tsx",
     "server/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.6",

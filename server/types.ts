@@ -10,19 +10,25 @@ export interface RoleProfile {
   features?: Record<string, unknown>;
 }
 
-export type TicketStatus = "open" | "running" | "review" | "completed" | "failed";
+export interface TicketSession {
+  agentId: string;
+  profile: RoleProfile;
+  workspaceId?: string;
+  consecutiveFailures: number;
+  lastFailureAlertAt?: string;
+}
+
+export type TicketStatus = "open" | "running" | "review" | "completed" | "failed" | "suspended";
 
 export interface TicketRecord {
   ticketId: string;
-  role: RouterRole;
   title: string;
-  prompt: string;
   status: TicketStatus;
-  baseBranch?: string;
-  branchName?: string;
-  agentId?: string;
+  sessions: Partial<Record<RouterRole, TicketSession>>;
   workspaceId?: string;
   reviewRounds: number;
+  baseBranch?: string;
+  branchName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -32,9 +38,13 @@ export interface ActiveRun {
   role: RouterRole;
   agentId: string;
   workspaceId?: string;
+  parentAgentId: string | null;
   startedAt: string;
   lastActivityAt: string;
   turnStartedAt?: string;
+  lastEndCursor?: string;
+  lastCursorChangedAt?: string;
+  lastAlertAt?: Partial<Record<WatchdogAlertKind, string>>;
   consecutiveFailures: number;
 }
 

@@ -51,16 +51,17 @@ export const routerSettingsSchema = z.object({
       maxTurnMinutes: z.number().positive().default(60),
       maxConsecutiveFailures: z.number().int().positive().default(3),
       alertCooldownMinutes: z.number().positive().default(30),
+      forwardCompletion: z.boolean().default(false),
     })
     .prefault({}),
   roles: z
     .object({
-      research: roleProfileSchema,
-      plan: roleProfileSchema,
-      impl: roleProfileSchema,
-      review: roleProfileSchema,
+      research: roleProfileSchema.default(defaultRoles.research),
+      plan: roleProfileSchema.default(defaultRoles.plan),
+      impl: roleProfileSchema.default(defaultRoles.impl),
+      review: roleProfileSchema.default(defaultRoles.review),
     })
-    .default(defaultRoles),
+    .prefault({}),
 });
 
 export type RouterSettings = z.infer<typeof routerSettingsSchema>;
