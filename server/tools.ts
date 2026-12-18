@@ -136,6 +136,11 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
       prompt: z.string().min(1).describe("Task prompt for the delegated agent."),
       baseBranch: z.string().min(1).optional().describe("Branch the workspace starts from."),
       branchName: z.string().min(1).optional().describe("Branch name for the delegated workspace."),
+      sourceCwd: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Source git repository checkout path for creating a new impl worktree; defaults to caller cwd."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
@@ -166,7 +171,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               const handle = await context.paseo.workspaces.create({
                 source: {
                   kind: "worktree",
-                  cwd: context.agent.cwd,
+                  cwd: input.sourceCwd ?? context.agent.cwd,
                   action: "branch-off",
                   ...(baseBranch !== undefined ? { baseBranch } : {}),
                   ...(branchName !== undefined ? { branchName } : {}),

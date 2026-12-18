@@ -46,6 +46,14 @@ function delegatedRole(agent: MetadataCarrier): RouterRole | undefined {
 
 const MAX_FORWARD_CHARS = 3500;
 
+function stripThinkingBlocks(text: string): string {
+  // Some upstream providers emit raw <thinking> tags inside text chunks before the final reply.
+  return text
+    .replace(/<thinking>[\s\S]*?<\/thinking>\s*/g, "")
+    .replace(/^[\s\S]*?<\/thinking>\s*/, "")
+    .trim();
+}
+
 async function readLatestTurnSummary(
   paseo: RouterPaseo,
   agentId: string,
@@ -57,14 +65,17 @@ async function readLatestTurnSummary(
       .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
     const entries =
       turnId === null ? page.entries : page.entries.filter((entry) => entry.turnId === turnId);
-    const parts: string[] = [];
+    let lastAssistant = "";
+    const errors: string[] = [];
     for (const entry of entries) {
-      if (entry.item.type === "assistant_message" && entry.item.text.length > 0) {
-        parts.push(entry.item.text);
+      if (entry.item.type === "assistant_message") {
+        const cleaned = stripThinkingBlocks(entry.item.text);
+        if (cleaned.length > 0) lastAssistant = cleaned;
       } else if (entry.item.type === "error" && entry.item.message.length > 0) {
-        parts.push(`[error] ${entry.item.message}`);
+        errors.push(`[error] ${entry.item.message}`);
       }
     }
+    const parts = lastAssistant.length > 0 ? [lastAssistant, ...errors] : errors;
     const joined = parts.join("\n").trim();
     if (joined.length <= MAX_FORWARD_CHARS) return joined;
     return `${joined.slice(0, MAX_FORWARD_CHARS)}\n[已截断，请用 get_agent_activity 查看完整输出]`;
