@@ -14,7 +14,7 @@ describe("routerSettingsSchema", () => {
       enabled: true,
       pollIntervalMinutes: 2,
       silenceTimeoutMinutes: 20,
-      maxTurnMinutes: 60,
+      maxTurnMinutes: 120,
       maxConsecutiveFailures: 3,
       alertCooldownMinutes: 30,
       forwardCompletion: true,

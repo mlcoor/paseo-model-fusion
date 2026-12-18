@@ -48,7 +48,7 @@ export const routerSettingsSchema = z.object({
       enabled: z.boolean().default(true),
       pollIntervalMinutes: z.number().positive().default(2),
       silenceTimeoutMinutes: z.number().positive().default(20),
-      maxTurnMinutes: z.number().positive().default(60),
+      maxTurnMinutes: z.number().positive().default(120),
       maxConsecutiveFailures: z.number().int().positive().default(3),
       alertCooldownMinutes: z.number().positive().default(30),
       forwardCompletion: z.boolean().default(true),

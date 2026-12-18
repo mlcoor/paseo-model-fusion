@@ -30,7 +30,7 @@
 ## 配置项
 
 - `limits`：`maxConcurrentWriteReview`（5）、`maxConcurrentResearch`（6）、`maxReviewRounds`（2）
-- `watchdog`：`enabled`（true）、`pollIntervalMinutes`（2）、`silenceTimeoutMinutes`（20）、`maxTurnMinutes`（60）、`maxConsecutiveFailures`（3）、`alertCooldownMinutes`（30）、`forwardCompletion`（true）
+- `watchdog`：`enabled`（true）、`pollIntervalMinutes`（2）、`silenceTimeoutMinutes`（20）、`maxTurnMinutes`（120）、`maxConsecutiveFailures`（3）、`alertCooldownMinutes`（30）、`forwardCompletion`（true）
 - `roles`：`research`、`plan`、`impl`、`review` 各自的 `provider`、`model`、可选 `modeId`、`thinkingOptionId`、`features`
 
 插件状态保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，不自动修改 `~/.paseo/config.json`。
