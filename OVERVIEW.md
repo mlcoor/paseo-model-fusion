@@ -28,7 +28,7 @@
 ## 配置项
 
 - `limits`：`maxConcurrentWriteReview`（5）、`maxConcurrentResearch`（6）、`maxReviewRounds`（2）
-- `watchdog`：`enabled`（true）、`pollIntervalMinutes`（2）、`silenceTimeoutMinutes`（20）、`maxTurnMinutes`（60）、`maxConsecutiveFailures`（3）、`alertCooldownMinutes`（30）、`forwardCompletion`（false）
+- `watchdog`：`enabled`（true）、`pollIntervalMinutes`（2）、`silenceTimeoutMinutes`（20）、`maxTurnMinutes`（60）、`maxConsecutiveFailures`（3）、`alertCooldownMinutes`（30）、`forwardCompletion`（true）
 - `roles`：`research`、`plan`、`impl`、`review` 各自的 `provider`、`model`、可选 `modeId`、`thinkingOptionId`、`features`
 
 插件状态保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，不自动修改 `~/.paseo/config.json`。
@@ -43,4 +43,4 @@ npm test
 
 ## 当前状态与后续计划
 
-Phase 1 与 Phase 2 已完成并通过基础测试。后续计划：结合实测 `parent` 完成回调行为决定是否开启 `forwardCompletion`，补充真实 Paseo 环境下的端到端验证与告警分级细化。
+Phase 1 与 Phase 2 已完成并通过基础测试及 Paseo `0.21.6` 接入实测（Antigravity 与 Codex 均已验证工具与指令注入及完成摘要自动转发；Pi 的 `codemode` 未暴露插件注入工具，需后续跟进）。后续计划：补充 `route_cleanup`（Phase 3）及精简路由 Skill。

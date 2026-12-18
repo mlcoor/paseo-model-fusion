@@ -17,7 +17,7 @@ describe("routerSettingsSchema", () => {
       maxTurnMinutes: 60,
       maxConsecutiveFailures: 3,
       alertCooldownMinutes: 30,
-      forwardCompletion: false,
+      forwardCompletion: true,
     });
     assert.deepEqual(values.roles.research, {
       provider: "pi",
@@ -72,7 +72,7 @@ describe("routerSettingsSchema", () => {
   it("fills partial limits and watchdog overrides with defaults", () => {
     const values = routerSettingsSchema.parse({
       limits: { maxReviewRounds: 4 },
-      watchdog: { pollIntervalMinutes: 5, forwardCompletion: true },
+      watchdog: { pollIntervalMinutes: 5, forwardCompletion: false },
     });
     assert.deepEqual(values.limits, {
       maxConcurrentWriteReview: 5,
@@ -80,7 +80,7 @@ describe("routerSettingsSchema", () => {
       maxReviewRounds: 4,
     });
     assert.equal(values.watchdog.pollIntervalMinutes, 5);
-    assert.equal(values.watchdog.forwardCompletion, true);
+    assert.equal(values.watchdog.forwardCompletion, false);
     assert.equal(values.watchdog.silenceTimeoutMinutes, 20);
     assert.equal(values.watchdog.maxConsecutiveFailures, 3);
   });

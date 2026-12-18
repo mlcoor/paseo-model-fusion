@@ -44,6 +44,36 @@ function delegatedRole(agent: MetadataCarrier): RouterRole | undefined {
   return value;
 }
 
+const MAX_FORWARD_CHARS = 3500;
+
+async function readLatestTurnSummary(
+  paseo: RouterPaseo,
+  agentId: string,
+  turnId: string | null,
+): Promise<string> {
+  try {
+    const page = await paseo.agents
+      .ref(agentId)
+      .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+    const entries =
+      turnId === null ? page.entries : page.entries.filter((entry) => entry.turnId === turnId);
+    const parts: string[] = [];
+    for (const entry of entries) {
+      if (entry.item.type === "assistant_message" && entry.item.text.length > 0) {
+        parts.push(entry.item.text);
+      } else if (entry.item.type === "error" && entry.item.message.length > 0) {
+        parts.push(`[error] ${entry.item.message}`);
+      }
+    }
+    const joined = parts.join("\n").trim();
+    if (joined.length <= MAX_FORWARD_CHARS) return joined;
+    return `${joined.slice(0, MAX_FORWARD_CHARS)}\n[已截断，请用 get_agent_activity 查看完整输出]`;
+  } catch (error) {
+    console.error("paseo-model-router read latest turn summary failed", error);
+    return "";
+  }
+}
+
 async function forwardTurnNotice(paseo: RouterPaseo, run: ActiveRun, text: string): Promise<void> {
   if (run.parentAgentId === null) return;
   try {
@@ -82,10 +112,10 @@ export function registerRouterHooks(
       if (request.labels[ROUTER_LABELS.delegated] !== undefined) return undefined;
 
       const attachTools = request.capabilities.tools;
-      const appendPrompt = request.capabilities.appendSystemPrompt;
-      if (!attachTools && !appendPrompt) return undefined;
+      if (!attachTools) return undefined;
 
-      const tools = attachTools ? [...request.tools, ...deps.tools] : request.tools;
+      const appendPrompt = request.capabilities.appendSystemPrompt;
+      const tools = [...request.tools, ...deps.tools];
       const appendSystemPrompt = appendPrompt
         ? [...(request.appendSystemPrompt ?? []), ORCHESTRATOR_APPEND_PROMPT]
         : request.appendSystemPrompt;
@@ -129,7 +159,7 @@ export function registerRouterHooks(
   );
 
   cleanups.push(
-    server.addHook("agent.turn.after", async ({ agent, outcome }, context) => {
+    server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, context) => {
       deps.paseoAccessor.set(context.paseo);
       if (!isDelegated(agent)) return;
       const ticketId = metadataString(agent, ROUTER_LABELS.ticket);
@@ -160,16 +190,25 @@ export function registerRouterHooks(
         });
         await deps.stateStore.deleteActiveRun(agent.id);
         if (settings?.watchdog.forwardCompletion === true) {
+          const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
+          const body = summary.length > 0 ? `\n\n${summary}` : "";
           await forwardTurnNotice(
             context.paseo,
             run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已完成。`,
+            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已完成。${body}`,
           );
         }
         return;
       }
       if (outcome.kind === "canceled") {
         await deps.stateStore.deleteActiveRun(agent.id);
+        if (settings?.watchdog.forwardCompletion === true) {
+          await forwardTurnNotice(
+            context.paseo,
+            run,
+            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已取消。`,
+          );
+        }
         return;
       }
 
@@ -215,10 +254,12 @@ export function registerRouterHooks(
         }
       }
       if (settings?.watchdog.forwardCompletion === true) {
+        const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
+        const body = summary.length > 0 ? `\n\n${summary}` : "";
         await forwardTurnNotice(
           context.paseo,
           failedRun,
-          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。`,
+          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}`,
         );
       }
     }),
