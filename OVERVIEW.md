@@ -1,6 +1,6 @@
 # 模型路由
 
-`paseo-model-router` 是 Paseo 的服务端插件，按角色把委派任务路由到不同模型，并对活跃运行做看门狗监控。当前已实现 Phase 1（路由工具、状态持久化、Hook）与 Phase 2（看门狗），并提供基础单元测试。
+`paseo-model-router` 是 Paseo 的服务端插件，按角色把委派任务路由到不同模型，并对活跃运行做看门狗监控。当前已实现 Phase 1（路由工具、状态持久化、Hook）、Phase 2（看门狗）与 Phase 3（`route_cleanup` 安全回收），并提供基础单元测试。
 
 ## 模块结构
 
@@ -12,7 +12,8 @@
 | `server/state-store.ts` | `RouterStateStore` 接口与原子文件存储实现（目录自动创建、串行队列） |
 | `server/policy.ts` | 纯函数策略：并发分桶、委派/审查校验、恢复 Profile 锁定与升级确认 |
 | `server/prompts.ts` | 委派提示词、看门狗告警与主控追加提示词 |
-| `server/tools.ts` | `createRouterTools(deps)` 工厂，提供 4 个路由工具 |
+| `server/cleanup.ts` | 纯 git 核查：分支/合入/干净检查、worktree 列表解析与 `branch -d` |
+| `server/tools.ts` | `createRouterTools(deps)` 工厂，提供 5 个路由工具 |
 | `server/hooks.ts` | 5 个生命周期 hook：注入工具、维护活跃运行、转发完成通知、归档状态 |
 | `server/watchdog.ts` | `RouterWatchdog`：定时检测静默/超时/连续失败，冷却告警与降级通知 |
 
@@ -23,6 +24,7 @@
 | `route_delegate` | `ticketId`、`role`、`title`、`prompt`、可选 `baseBranch`、`branchName` |
 | `route_review` | `ticketId`、`prompt` |
 | `route_resume` | `ticketId`、`role`、`prompt`、可选 `recreate`、`approvedUpgrade`、`targetModel`、`targetProvider` |
+| `route_cleanup` | `ticketId`、`targetBranch`、可选 `dryRun`（默认 `false`） |
 | `route_status` | 可选 `ticketId` |
 
 ## 配置项
@@ -43,4 +45,4 @@ npm test
 
 ## 当前状态与后续计划
 
-Phase 1 与 Phase 2 已完成并通过基础测试及 Paseo `0.21.6` 三端实测（Antigravity、Codex、Pi 均已验证工具与指令注入及完成摘要自动转发）。后续计划：补充 `route_cleanup`（Phase 3）及精简路由 Skill。
+Phase 1、Phase 2 与 Phase 3 已完成：`route_cleanup` 依次核查工单与工作区活跃任务、分支已合入目标 ref、工作区无未提交/未跟踪文件，随后归档工作区、核实 worktree 已移除并用 `git branch -d` 清理临时分支，最后更新工单状态与 `cleanedAt`；`dryRun` 仅执行全部核查。已通过基础测试、真实 git 仓库回收测试及 Paseo `0.21.6` 三端实测。后续计划：精简路由 Skill。

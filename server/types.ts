@@ -31,6 +31,7 @@ export interface TicketRecord {
   branchName?: string;
   createdAt: string;
   updatedAt: string;
+  cleanedAt?: string;
 }
 
 export interface ActiveRun {

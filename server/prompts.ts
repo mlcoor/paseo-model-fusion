@@ -35,7 +35,7 @@ const SAFETY_RULES = [
 const DELEGATED_TAIL = "[Delegated Subagent] 在当前会话内直接完成本任务。";
 
 export const ORCHESTRATOR_APPEND_PROMPT = [
-  "优先用 route_delegate、route_review、route_resume 派发与续办，用 route_status 查询状态。",
+  "优先用 route_delegate、route_review、route_resume 派发与续办，用 route_status 查询状态，交付后用 route_cleanup 安全回收。",
   "派发后立即停止本轮并等待回调；同批只返回部分结果时继续停轮等待剩余。",
   "不要轮询、重复查询或重复修改同一工单。",
   "收到看门狗告警时先查 get_agent_activity，再决定继续等待、纠偏、cancel_agent 重建或挂起。",

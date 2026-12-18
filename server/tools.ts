@@ -1,6 +1,12 @@
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import type { AgentToolContext, AgentToolDefinition, PluginSettings } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import {
+  deleteMergedBranch,
+  findWorktreeByDirectory,
+  inspectWorktreeForCleanup,
+  readWorktreeEntries,
+} from "./cleanup";
 import { assertCanDelegate, assertCanReview, resolveResumeProfile } from "./policy";
 import { buildDelegatedPrompt } from "./prompts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
@@ -526,6 +532,131 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     },
   });
 
+  const routeCleanupTool = defineAgentTool({
+    name: "route_cleanup",
+    title: "Cleanup ticket",
+    description: "Safely archive a merged, clean ticket workspace and delete its branch.",
+    input: z.object({
+      ticketId: ticketIdSchema,
+      targetBranch: z
+        .string()
+        .min(1)
+        .describe("Merge target ref such as main, refs/heads/main, or origin/main."),
+      dryRun: z
+        .boolean()
+        .default(false)
+        .describe("Run all checks without archiving the workspace or deleting the branch."),
+    }),
+    execute: async (input, context) => {
+      deps.paseoAccessor.set(context.paseo);
+      try {
+        return await runExclusive(async () => {
+          await deps.ensureReconciled(context.paseo);
+          const ticket = await deps.stateStore.getTicket(input.ticketId);
+          if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+          const workspaceId = ticket.workspaceId;
+          if (workspaceId === undefined) {
+            throw new Error(`工单 ${input.ticketId} 缺少 workspaceId，无法回收`);
+          }
+
+          const runs = await deps.stateStore.listActiveRuns();
+          const activeRun = runs.find((run) => run.ticketId === input.ticketId);
+          if (activeRun !== undefined) {
+            throw new Error(
+              `工单 ${input.ticketId} 仍有活跃任务（agentId：${activeRun.agentId}），请等待结束后再回收`,
+            );
+          }
+          const activeAgents = await context.paseo.agents.list({
+            scope: "active",
+            includeBackground: true,
+            filter: { includeArchived: false },
+          });
+          const busyAgent = activeAgents.entries.find((entry) => {
+            const agent = entry.agent;
+            if (agent.workspaceId !== workspaceId) return false;
+            if (agent.archivedAt !== undefined && agent.archivedAt !== null) return false;
+            return agent.status === "running" || agent.status === "initializing";
+          });
+          if (busyAgent !== undefined) {
+            throw new Error(
+              `工作区 ${workspaceId} 仍有运行中的 agent（${busyAgent.agent.id}，状态 ${busyAgent.agent.status}），无法回收`,
+            );
+          }
+
+          const directory = await resolveWorkspaceDirectory(
+            context.paseo.workspaces.ref(workspaceId),
+          );
+          const inspection = await inspectWorktreeForCleanup(directory, input.targetBranch);
+          const checks = {
+            ticketExists: true,
+            workspaceIdPresent: true,
+            noActiveRuns: true,
+            noBusyAgents: true,
+            branch: inspection.branch,
+            mergedInto: input.targetBranch,
+            clean: true,
+          };
+          if (input.dryRun) {
+            return {
+              text: JSON.stringify({
+                ticketId: input.ticketId,
+                workspaceId,
+                branch: inspection.branch,
+                directory,
+                targetBranch: input.targetBranch,
+                dryRun: true,
+                checks,
+                branchDeleted: false,
+                warnings: [],
+              }),
+            };
+          }
+
+          await context.paseo.workspaces.ref(workspaceId).archive();
+          const entries = await readWorktreeEntries(inspection.commonRepoDir);
+          if (findWorktreeByDirectory(entries, directory) !== undefined) {
+            throw new Error(`归档后目录仍存在于 worktree 列表：${directory}，已中止且未强制删除`);
+          }
+          const branchResult = await deleteMergedBranch(
+            inspection.commonRepoDir,
+            inspection.branch,
+          );
+          const warnings =
+            branchResult.warning !== undefined ? [branchResult.warning] : [];
+          const now = new Date().toISOString();
+          const updatedTicket: TicketRecord = {
+            ticketId: ticket.ticketId,
+            title: ticket.title,
+            status: ticket.status === "suspended" ? "suspended" : "completed",
+            sessions: ticket.sessions,
+            reviewRounds: ticket.reviewRounds,
+            ...(ticket.baseBranch !== undefined ? { baseBranch: ticket.baseBranch } : {}),
+            ...(ticket.branchName !== undefined ? { branchName: ticket.branchName } : {}),
+            createdAt: ticket.createdAt,
+            updatedAt: now,
+            cleanedAt: now,
+          };
+          await deps.stateStore.upsertTicket(updatedTicket);
+          return {
+            text: JSON.stringify({
+              ticketId: input.ticketId,
+              workspaceId,
+              branch: inspection.branch,
+              directory,
+              targetBranch: input.targetBranch,
+              dryRun: false,
+              checks,
+              branchDeleted: branchResult.deleted,
+              warnings,
+            }),
+          };
+        });
+      } catch (error) {
+        return { isError: true, text: errorMessage(error) };
+      }
+    },
+  });
+
   const routeStatusTool = defineAgentTool({
     name: "route_status",
     title: "Routing status",
@@ -557,5 +688,11 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     },
   });
 
-  return [routeDelegateTool, routeReviewTool, routeResumeTool, routeStatusTool];
+  return [
+    routeDelegateTool,
+    routeReviewTool,
+    routeResumeTool,
+    routeCleanupTool,
+    routeStatusTool,
+  ];
 }
