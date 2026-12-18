@@ -726,8 +726,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           await deps.stateStore.update((state) => {
             const current = state.tickets[input.ticketId];
             if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+            const { workspaceId: _cleared, ...rest } = current;
             state.tickets[input.ticketId] = {
-              ...current,
+              ...rest,
               status: transitionTicketStatus(current.status, "cleaned_up", false),
               updatedAt: now,
               cleanedAt: now,
