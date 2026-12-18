@@ -213,7 +213,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
   const [draft, setDraft] = useState<RouterSettings>(DEFAULT_SETTINGS);
   const [numberText, setNumberText] = useState<NumberText>(() => serializeNumberText(DEFAULT_SETTINGS));
   const [formEpoch, setFormEpoch] = useState(0);
-  const [commitEpoch, setCommitEpoch] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
   const loadedRevision = useRef<string | null>(null);
 
@@ -286,15 +285,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         [role]: resolveRoleCascade(current.roles[role], patch, providers),
       },
     }));
-    setCommitEpoch((epoch) => epoch + 1);
   }, [providers]);
-
-  const typeRoleModel = useCallback((role: RouterRole, model: string) => {
-    setDraft((current) => ({
-      ...current,
-      roles: { ...current.roles, [role]: { ...current.roles[role], model } },
-    }));
-  }, []);
 
   const addFallback = useCallback((role: RouterRole) => {
     setDraft((current) => ({
@@ -308,7 +299,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         ),
       },
     }));
-    setCommitEpoch((epoch) => epoch + 1);
   }, [providers]);
 
   const removeFallback = useCallback((role: RouterRole, index: number) => {
@@ -319,7 +309,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         [role]: removeFallbackItem(current.roleFallbacks[role], index),
       },
     }));
-    setCommitEpoch((epoch) => epoch + 1);
   }, []);
 
   const moveFallback = useCallback((role: RouterRole, index: number, delta: -1 | 1) => {
@@ -330,7 +319,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         [role]: moveFallbackItem(current.roleFallbacks[role], index, delta),
       },
     }));
-    setCommitEpoch((epoch) => epoch + 1);
   }, []);
 
   const applyFallbackPatch = useCallback(
@@ -347,25 +335,9 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
           roleFallbacks: { ...current.roleFallbacks, [role]: nextItems },
         };
       });
-      setCommitEpoch((epoch) => epoch + 1);
     },
     [providers],
   );
-
-  const typeFallbackModel = useCallback((role: RouterRole, index: number, model: string) => {
-    setDraft((current) => {
-      const items = current.roleFallbacks[role];
-      const item = items[index];
-      if (item === undefined) return current;
-      const nextItems = items.map((entry, entryIndex) =>
-        entryIndex === index ? { ...entry, model } : entry,
-      );
-      return {
-        ...current,
-        roleFallbacks: { ...current.roleFallbacks, [role]: nextItems },
-      };
-    });
-  }, []);
 
   const setWatchdogFlag = useCallback((key: "enabled" | "forwardCompletion", value: boolean) => {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
@@ -491,7 +463,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
               providersStatus === "loading"
                 ? "正在从 Paseo 读取可用 provider 与模型目录…"
                 : providersStatus === "error"
-                  ? `目录加载失败：${providersError ?? "未知错误"}，仍可手动填写自定义模型`
+                  ? `目录加载失败：${providersError ?? "未知错误"}，请点击刷新重试`
                   : `已加载 ${providers.length} 个可用 provider`
             }
           />
@@ -522,15 +494,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 value={profile.model}
                 options={modelSelectOptions(profile)}
                 onValueChange={(value) => applyRolePatch(role, { model: value })}
-                disabled={!catalogReady}
-              />
-              <SettingsInput
-                key={`${formEpoch}:${role}:model:${commitEpoch}`}
-                label="自定义模型"
-                hint="下拉未覆盖时可直接填写模型 ID"
-                placeholder="例如 magpie/group/deepseep-flash"
-                initialValue={profile.model}
-                onChangeText={(text) => typeRoleModel(role, text)}
                 disabled={!catalogReady}
               />
               <SettingsSelect
@@ -573,15 +536,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                     value={fallback.model}
                     options={modelSelectOptions(fallback)}
                     onValueChange={(value) => applyFallbackPatch(role, index, { model: value })}
-                    disabled={!catalogReady}
-                  />
-                  <SettingsInput
-                    key={`${formEpoch}:${role}:fallback:${index}:model:${commitEpoch}`}
-                    label="自定义模型"
-                    hint="下拉未覆盖时可直接填写模型 ID"
-                    placeholder="例如 magpie/group/deepseep-flash"
-                    initialValue={fallback.model}
-                    onChangeText={(text) => typeFallbackModel(role, index, text)}
                     disabled={!catalogReady}
                   />
                   <SettingsSelect
