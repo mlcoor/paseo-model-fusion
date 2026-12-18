@@ -13,7 +13,7 @@ export interface RoleProfile {
   features?: Record<string, unknown>;
 }
 
-const roleProfileSchema = z.object({
+export const roleProfileSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
   modeId: z.string().min(1).optional(),

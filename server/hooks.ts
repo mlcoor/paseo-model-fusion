@@ -4,6 +4,7 @@ import type {
   PluginServerContext,
   PluginSettings,
 } from "@getpaseo/plugin/server";
+import { transitionTicketStatus } from "./policy";
 import { ORCHESTRATOR_APPEND_PROMPT } from "./prompts";
 import type { RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
@@ -100,14 +101,16 @@ async function updateTicketSession(
   role: RouterRole,
   update: (session: TicketSession) => TicketSession,
 ): Promise<void> {
-  const ticket = await stateStore.getTicket(ticketId);
-  if (ticket === undefined) return;
-  const session = ticket.sessions[role];
-  if (session === undefined) return;
-  await stateStore.upsertTicket({
-    ...ticket,
-    sessions: { ...ticket.sessions, [role]: update(session) },
-    updatedAt: new Date().toISOString(),
+  await stateStore.update((state) => {
+    const ticket = state.tickets[ticketId];
+    if (ticket === undefined) return;
+    const session = ticket.sessions[role];
+    if (session === undefined) return;
+    state.tickets[ticketId] = {
+      ...ticket,
+      sessions: { ...ticket.sessions, [role]: update(session) },
+      updatedAt: new Date().toISOString(),
+    };
   });
 }
 
@@ -141,28 +144,36 @@ export function registerRouterHooks(
       if (ticketId === undefined || role === undefined) return;
 
       const now = new Date().toISOString();
-      const ticket = await deps.stateStore.getTicket(ticketId);
-      const consecutiveFailures = ticket?.sessions[role]?.consecutiveFailures ?? 0;
-      const existing = await deps.stateStore.getActiveRun(agent.id);
-      if (existing !== undefined) {
-        await deps.stateStore.setActiveRun({
-          ...existing,
-          lastActivityAt: now,
-          turnStartedAt: now,
-          consecutiveFailures,
-        });
-        return;
-      }
-      await deps.stateStore.setActiveRun({
-        ticketId,
-        role,
-        agentId: agent.id,
-        ...(agent.workspaceId !== null ? { workspaceId: agent.workspaceId } : {}),
-        parentAgentId: agent.parentAgentId,
-        startedAt: now,
-        lastActivityAt: now,
-        turnStartedAt: now,
-        consecutiveFailures,
+      await deps.stateStore.update((state) => {
+        const ticket = state.tickets[ticketId];
+        const consecutiveFailures = ticket?.sessions[role]?.consecutiveFailures ?? 0;
+        const existing = state.activeRuns[agent.id];
+        const run: ActiveRun =
+          existing !== undefined
+            ? {
+                ...existing,
+                lastActivityAt: now,
+                turnStartedAt: now,
+                consecutiveFailures,
+              }
+            : {
+                ticketId,
+                role,
+                agentId: agent.id,
+                ...(agent.workspaceId !== null ? { workspaceId: agent.workspaceId } : {}),
+                parentAgentId: agent.parentAgentId,
+                startedAt: now,
+                lastActivityAt: now,
+                turnStartedAt: now,
+                consecutiveFailures,
+              };
+        state.activeRuns[agent.id] = run;
+        if (ticket === undefined) return;
+        state.tickets[ticketId] = {
+          ...ticket,
+          status: transitionTicketStatus(ticket.status, { type: "turn_started", role }, false),
+          updatedAt: now,
+        };
       });
     }),
   );
@@ -193,11 +204,30 @@ export function registerRouterHooks(
       const session = ticket?.sessions[role];
 
       if (outcome.kind === "completed") {
-        await updateTicketSession(deps.stateStore, ticketId, role, (current) => {
-          const { lastFailureAlertAt: _cleared, ...rest } = current;
-          return { ...rest, consecutiveFailures: 0 };
+        await deps.stateStore.update((state) => {
+          const currentTicket = state.tickets[ticketId];
+          delete state.activeRuns[agent.id];
+          if (currentTicket === undefined) return;
+          const nextSessions = { ...currentTicket.sessions };
+          const currentSession = nextSessions[role];
+          if (currentSession !== undefined) {
+            const { lastFailureAlertAt: _cleared, ...rest } = currentSession;
+            nextSessions[role] = { ...rest, consecutiveFailures: 0 };
+          }
+          const hasOtherActiveRuns = Object.values(state.activeRuns).some(
+            (active) => active.ticketId === ticketId,
+          );
+          state.tickets[ticketId] = {
+            ...currentTicket,
+            status: transitionTicketStatus(
+              currentTicket.status,
+              "turn_completed",
+              hasOtherActiveRuns,
+            ),
+            sessions: nextSessions,
+            updatedAt: now,
+          };
         });
-        await deps.stateStore.deleteActiveRun(agent.id);
         if (settings?.watchdog.forwardCompletion === true) {
           const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
           const body = summary.length > 0 ? `\n\n${summary}` : "";
@@ -210,7 +240,23 @@ export function registerRouterHooks(
         return;
       }
       if (outcome.kind === "canceled") {
-        await deps.stateStore.deleteActiveRun(agent.id);
+        await deps.stateStore.update((state) => {
+          const currentTicket = state.tickets[ticketId];
+          delete state.activeRuns[agent.id];
+          if (currentTicket === undefined) return;
+          const hasOtherActiveRuns = Object.values(state.activeRuns).some(
+            (active) => active.ticketId === ticketId,
+          );
+          state.tickets[ticketId] = {
+            ...currentTicket,
+            status: transitionTicketStatus(
+              currentTicket.status,
+              "turn_canceled",
+              hasOtherActiveRuns,
+            ),
+            updatedAt: now,
+          };
+        });
         if (settings?.watchdog.forwardCompletion === true) {
           await forwardTurnNotice(
             context.paseo,
@@ -228,17 +274,29 @@ export function registerRouterHooks(
         consecutiveFailures,
         lastActivityAt: now,
       };
-      if (ticket !== undefined && session !== undefined) {
-        await deps.stateStore.upsertTicket({
-          ...ticket,
-          sessions: {
-            ...ticket.sessions,
-            [role]: { ...session, consecutiveFailures },
-          },
+      await deps.stateStore.update((state) => {
+        const currentTicket = state.tickets[ticketId];
+        delete state.activeRuns[agent.id];
+        if (currentTicket === undefined) return;
+        const nextSessions = { ...currentTicket.sessions };
+        const currentSession = nextSessions[role];
+        if (currentSession !== undefined) {
+          nextSessions[role] = { ...currentSession, consecutiveFailures };
+        }
+        const hasOtherActiveRuns = Object.values(state.activeRuns).some(
+          (active) => active.ticketId === ticketId,
+        );
+        state.tickets[ticketId] = {
+          ...currentTicket,
+          status: transitionTicketStatus(
+            currentTicket.status,
+            "turn_failed",
+            hasOtherActiveRuns,
+          ),
+          sessions: nextSessions,
           updatedAt: now,
-        });
-      }
-      await deps.stateStore.deleteActiveRun(agent.id);
+        };
+      });
       let lastFailureAlertAt = session?.lastFailureAlertAt;
       if (
         settings !== undefined &&
@@ -286,19 +344,21 @@ export function registerRouterHooks(
     server.addHook("agent.archive.after", async ({ agent }, context) => {
       deps.paseoAccessor.set(context.paseo);
       if (!isDelegated(agent)) return;
-      await deps.stateStore.deleteActiveRun(agent.id);
-      const role = delegatedRole(agent);
       const ticketId = metadataString(agent, ROUTER_LABELS.ticket);
-      if (role !== "impl" || ticketId === undefined) return;
-      const ticket = await deps.stateStore.getTicket(ticketId);
-      if (ticket === undefined) return;
-      if (ticket.status !== "running" && ticket.status !== "review") return;
-      const remainingRuns = await deps.stateStore.listActiveRuns();
-      if (remainingRuns.some((run) => run.ticketId === ticketId)) return;
-      await deps.stateStore.upsertTicket({
-        ...ticket,
-        status: "completed",
-        updatedAt: new Date().toISOString(),
+      const now = new Date().toISOString();
+      await deps.stateStore.update((state) => {
+        delete state.activeRuns[agent.id];
+        if (ticketId === undefined) return;
+        const ticket = state.tickets[ticketId];
+        if (ticket === undefined) return;
+        const hasOtherActiveRuns = Object.values(state.activeRuns).some(
+          (run) => run.ticketId === ticketId,
+        );
+        state.tickets[ticketId] = {
+          ...ticket,
+          status: transitionTicketStatus(ticket.status, "agent_archived", hasOtherActiveRuns),
+          updatedAt: now,
+        };
       });
     }),
   );

@@ -161,4 +161,219 @@ describe("createFileStateStore", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("loads a valid v1 state with all optional ticket and run fields", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const now = new Date().toISOString();
+      const validState = {
+        version: 1,
+        tickets: {
+          "T-1": {
+            ticketId: "T-1",
+            title: "Ticket 1",
+            status: "review",
+            sessions: {
+              research: {
+                agentId: "agent-research",
+                profile: { provider: "pi", model: "model-a", features: { fast: true } },
+                workspaceId: "ws-1",
+                consecutiveFailures: 0,
+                lastFailureAlertAt: now,
+              },
+              review: {
+                agentId: "agent-review",
+                profile: { provider: "codex", model: "model-b", modeId: "full-access" },
+                workspaceId: "ws-1",
+                consecutiveFailures: 1,
+              },
+            },
+            workspaceId: "ws-1",
+            reviewRounds: 2,
+            baseBranch: "refs/heads/main",
+            branchName: "feat/x",
+            createdAt: now,
+            updatedAt: now,
+            cleanedAt: now,
+          },
+        },
+        activeRuns: {
+          "agent-review": {
+            ticketId: "T-1",
+            role: "review",
+            agentId: "agent-review",
+            workspaceId: "ws-1",
+            parentAgentId: null,
+            startedAt: now,
+            lastActivityAt: now,
+            turnStartedAt: now,
+            lastEndCursor: "1:2",
+            lastCursorChangedAt: now,
+            lastAlertAt: { silence_timeout: now },
+            consecutiveFailures: 1,
+          },
+        },
+        updatedAt: now,
+      };
+      await writeFile(filePath, JSON.stringify(validState), "utf8");
+      const loaded = await createFileStateStore(filePath).load();
+      assert.deepEqual(loaded, validState);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a state file missing a required ticket field with path and reason", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const now = new Date().toISOString();
+      const broken = {
+        version: 1,
+        tickets: {
+          "T-1": {
+            ticketId: "T-1",
+            title: "Ticket 1",
+            status: "running",
+            sessions: {},
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        activeRuns: {},
+        updatedAt: now,
+      };
+      await writeFile(filePath, JSON.stringify(broken), "utf8");
+      const store = createFileStateStore(filePath);
+      await assert.rejects(
+        () => store.load(),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /状态文件校验失败/);
+          assert.ok(error.message.includes(filePath));
+          assert.ok(error.message.includes("tickets.T-1.reviewRounds"));
+          return true;
+        },
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a state file with a wrong field type", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const now = new Date().toISOString();
+      const broken = {
+        version: 1,
+        tickets: {},
+        activeRuns: {
+          "agent-1": {
+            ticketId: "T-1",
+            role: "impl",
+            agentId: "agent-1",
+            parentAgentId: "parent",
+            startedAt: now,
+            lastActivityAt: now,
+            consecutiveFailures: "many",
+          },
+        },
+        updatedAt: now,
+      };
+      await writeFile(filePath, JSON.stringify(broken), "utf8");
+      await assert.rejects(
+        () => createFileStateStore(filePath).load(),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.ok(error.message.includes(filePath));
+          assert.ok(error.message.includes("activeRuns.agent-1.consecutiveFailures"));
+          return true;
+        },
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an unknown version and never overwrites the original file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const raw = JSON.stringify(
+        { version: 2, tickets: {}, activeRuns: {}, updatedAt: new Date().toISOString() },
+        null,
+        2,
+      );
+      await writeFile(filePath, raw, "utf8");
+      const store = createFileStateStore(filePath);
+      await assert.rejects(
+        () => store.load(),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.ok(error.message.includes(filePath));
+          assert.ok(error.message.includes("version"));
+          return true;
+        },
+      );
+      await assert.rejects(() =>
+        store.update((state) => {
+          state.tickets["T-1"] = makeTicket("T-1");
+        }),
+      );
+      assert.equal(await readFile(filePath, "utf8"), raw);
+      assert.deepEqual(await readdir(dir), ["state.json"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes ticket and active run updates in one atomic update call", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const store = createFileStateStore(filePath);
+      const ticket = makeTicket("T-batch");
+      const run = makeRun("T-batch", "agent-batch");
+      const result = await store.update((state) => {
+        state.tickets[ticket.ticketId] = ticket;
+        state.activeRuns[run.agentId] = run;
+        return "updated";
+      });
+      assert.equal(result, "updated");
+      const reloaded = createFileStateStore(filePath);
+      assert.deepEqual(await reloaded.getTicket("T-batch"), ticket);
+      assert.deepEqual(await reloaded.getActiveRun("agent-batch"), run);
+      assert.deepEqual(await readdir(dir), ["state.json"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not persist anything when an update mutator fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const store = createFileStateStore(filePath);
+      await store.upsertTicket(makeTicket("T-1"));
+      const before = await readFile(filePath, "utf8");
+      await assert.rejects(
+        () =>
+          store.update((state) => {
+            state.tickets["T-2"] = makeTicket("T-2");
+            throw new Error("mutator failed");
+          }),
+        /mutator failed/,
+      );
+      assert.equal(await readFile(filePath, "utf8"), before);
+      assert.deepEqual(await readdir(dir), ["state.json"]);
+      assert.deepEqual(
+        (await store.listTickets()).map((ticket) => ticket.ticketId),
+        ["T-1"],
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,4 +1,10 @@
-import type { RoleProfile, RouterRole } from "../shared/settings.ts";
+import { z } from "zod";
+import {
+  ROUTER_ROLES,
+  roleProfileSchema,
+  type RoleProfile,
+  type RouterRole,
+} from "../shared/settings.ts";
 
 export { ROUTER_ROLES, type RoleProfile, type RouterRole } from "../shared/settings.ts";
 
@@ -10,7 +16,16 @@ export interface TicketSession {
   lastFailureAlertAt?: string;
 }
 
-export type TicketStatus = "open" | "running" | "review" | "completed" | "failed" | "suspended";
+export const TICKET_STATUSES = [
+  "open",
+  "running",
+  "review",
+  "suspended",
+  "completed",
+  "failed",
+] as const;
+
+export type TicketStatus = (typeof TICKET_STATUSES)[number];
 
 export interface TicketRecord {
   ticketId: string;
@@ -25,6 +40,14 @@ export interface TicketRecord {
   updatedAt: string;
   cleanedAt?: string;
 }
+
+export const WATCHDOG_ALERT_KINDS = [
+  "consecutive_failures",
+  "silence_timeout",
+  "turn_timeout",
+] as const;
+
+export type WatchdogAlertKind = (typeof WATCHDOG_ALERT_KINDS)[number];
 
 export interface ActiveRun {
   ticketId: string;
@@ -48,7 +71,54 @@ export interface RouterState {
   updatedAt: string;
 }
 
-export type WatchdogAlertKind = "consecutive_failures" | "silence_timeout" | "turn_timeout";
+const ticketSessionSchema = z
+  .strictObject({
+    agentId: z.string().min(1),
+    profile: roleProfileSchema,
+    workspaceId: z.string().min(1).optional(),
+    consecutiveFailures: z.number().int().min(0),
+    lastFailureAlertAt: z.string().min(1).optional(),
+  });
+
+const ticketRecordSchema = z
+  .strictObject({
+    ticketId: z.string().min(1),
+    title: z.string(),
+    status: z.enum(TICKET_STATUSES),
+    sessions: z.partialRecord(z.enum(ROUTER_ROLES), ticketSessionSchema),
+    workspaceId: z.string().min(1).optional(),
+    reviewRounds: z.number().int().min(0),
+    baseBranch: z.string().min(1).optional(),
+    branchName: z.string().min(1).optional(),
+    createdAt: z.string().min(1),
+    updatedAt: z.string().min(1),
+    cleanedAt: z.string().min(1).optional(),
+  });
+
+const activeRunSchema = z
+  .strictObject({
+    ticketId: z.string().min(1),
+    role: z.enum(ROUTER_ROLES),
+    agentId: z.string().min(1),
+    workspaceId: z.string().min(1).optional(),
+    parentAgentId: z.string().nullable(),
+    startedAt: z.string().min(1),
+    lastActivityAt: z.string().min(1),
+    turnStartedAt: z.string().min(1).optional(),
+    lastEndCursor: z.string().optional(),
+    lastCursorChangedAt: z.string().min(1).optional(),
+    lastAlertAt: z
+      .partialRecord(z.enum(WATCHDOG_ALERT_KINDS), z.string().min(1))
+      .optional(),
+    consecutiveFailures: z.number().int().min(0),
+  });
+
+export const routerStateSchema = z.strictObject({
+  version: z.literal(1),
+  tickets: z.record(z.string(), ticketRecordSchema),
+  activeRuns: z.record(z.string(), activeRunSchema),
+  updatedAt: z.string().min(1),
+}) satisfies z.ZodType<RouterState>;
 
 export const ROUTER_LABELS = {
   delegated: "paseo-model-router.delegated",

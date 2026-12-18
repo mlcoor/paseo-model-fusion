@@ -7,7 +7,12 @@ import {
   inspectWorktreeForCleanup,
   readWorktreeEntries,
 } from "./cleanup";
-import { assertCanDelegate, assertCanReview, resolveResumeProfile } from "./policy";
+import {
+  assertCanDelegate,
+  assertCanReview,
+  resolveResumeProfile,
+  transitionTicketStatus,
+} from "./policy";
 import { buildDelegatedPrompt } from "./prompts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
@@ -27,6 +32,32 @@ export interface RouterToolDependencies {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+async function rollbackCreatedResources(
+  paseo: RouterPaseo,
+  created: { agentId?: string; workspaceId?: string },
+  message: string,
+): Promise<string> {
+  let text = message;
+  if (created.agentId !== undefined) {
+    try {
+      await paseo.agents.ref(created.agentId).archive();
+    } catch (error) {
+      console.error("paseo-model-router agent rollback failed", error);
+      text = `${text}（回滚新建 agent ${created.agentId} 失败，请手动清理）`;
+    }
+  }
+  if (created.workspaceId !== undefined) {
+    try {
+      const result = await paseo.workspaces.ref(created.workspaceId).archive();
+      if (result.error) throw new Error(result.error);
+    } catch (error) {
+      console.error("paseo-model-router workspace rollback failed", error);
+      text = `${text}（回滚新工作区 ${created.workspaceId} 失败，请手动清理）`;
+    }
+  }
+  return text;
 }
 
 async function readSettings(settings: PluginSettings<RouterSettingsSchema>): Promise<RouterSettings> {
@@ -128,7 +159,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const routeDelegateTool = defineAgentTool({
     name: "route_delegate",
     title: "Delegate ticket",
-    description: "Delegate a ticket to a role-specific agent and its workspace.",
+    description:
+      "Asynchronously delegate a ticket to a role-specific agent and its workspace; returns immediately after dispatch, and the orchestrator waits for the completion callback.",
     input: z.object({
       ticketId: ticketIdSchema,
       role: roleSchema,
@@ -145,6 +177,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
       let newWorkspaceId: string | undefined;
+      let newAgentId: string | undefined;
       try {
         return await runExclusive(async () => {
           await deps.ensureReconciled(context.paseo);
@@ -209,26 +242,13 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             profile,
             cwd,
           });
+          newAgentId = agentId;
 
           const session: TicketSession = {
             agentId,
             profile,
             consecutiveFailures: 0,
             ...(workspaceId !== undefined ? { workspaceId } : {}),
-          };
-          const ticketWorkspaceId =
-            existingTicket?.workspaceId ?? (input.role === "impl" ? workspaceId : undefined);
-          const ticket: TicketRecord = {
-            ticketId: input.ticketId,
-            title: input.title,
-            status: "running",
-            sessions: { ...(existingTicket?.sessions ?? {}), [input.role]: session },
-            ...(ticketWorkspaceId !== undefined ? { workspaceId: ticketWorkspaceId } : {}),
-            reviewRounds: existingTicket?.reviewRounds ?? 0,
-            ...(baseBranch !== undefined ? { baseBranch } : {}),
-            ...(branchName !== undefined ? { branchName } : {}),
-            createdAt: existingTicket?.createdAt ?? now,
-            updatedAt: now,
           };
           const run: ActiveRun = {
             ticketId: input.ticketId,
@@ -241,8 +261,29 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             turnStartedAt: now,
             consecutiveFailures: 0,
           };
-          await deps.stateStore.upsertTicket(ticket);
-          await deps.stateStore.setActiveRun(run);
+          await deps.stateStore.update((state) => {
+            const current = state.tickets[input.ticketId] ?? existingTicket;
+            const ticketWorkspaceId =
+              current?.workspaceId ?? (input.role === "impl" ? workspaceId : undefined);
+            const ticket: TicketRecord = {
+              ticketId: input.ticketId,
+              title: input.title,
+              status: transitionTicketStatus(
+                current?.status ?? "open",
+                { type: "turn_started", role: input.role },
+                false,
+              ),
+              sessions: { ...(current?.sessions ?? {}), [input.role]: session },
+              ...(ticketWorkspaceId !== undefined ? { workspaceId: ticketWorkspaceId } : {}),
+              reviewRounds: current?.reviewRounds ?? 0,
+              ...(baseBranch !== undefined ? { baseBranch } : {}),
+              ...(branchName !== undefined ? { branchName } : {}),
+              createdAt: current?.createdAt ?? now,
+              updatedAt: now,
+            };
+            state.tickets[input.ticketId] = ticket;
+            state.activeRuns[agentId] = run;
+          });
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
@@ -254,15 +295,11 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           };
         });
       } catch (error) {
-        let text = errorMessage(error);
-        if (newWorkspaceId !== undefined) {
-          try {
-            await context.paseo.workspaces.ref(newWorkspaceId).archive();
-          } catch (rollbackError) {
-            console.error("paseo-model-router workspace rollback failed", rollbackError);
-            text = `${text}（回滚新工作区 ${newWorkspaceId} 失败，请手动清理）`;
-          }
-        }
+        const text = await rollbackCreatedResources(
+          context.paseo,
+          { agentId: newAgentId, workspaceId: newWorkspaceId },
+          errorMessage(error),
+        );
         return { isError: true, text };
       }
     },
@@ -271,13 +308,15 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const routeReviewTool = defineAgentTool({
     name: "route_review",
     title: "Route review",
-    description: "Send a ticket to the review role and wait for its verdict.",
+    description:
+      "Asynchronously dispatch a review task for a ticket; returns immediately after dispatch, and the orchestrator waits for the completion callback instead of an inline verdict.",
     input: z.object({
       ticketId: ticketIdSchema,
       prompt: z.string().min(1).describe("Review instructions and context."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
+      let newAgentId: string | undefined;
       try {
         return await runExclusive(async () => {
           await deps.ensureReconciled(context.paseo);
@@ -285,10 +324,22 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const ticket = await deps.stateStore.getTicket(input.ticketId);
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
           if (ticket.reviewRounds >= settings.limits.maxReviewRounds) {
-            await deps.stateStore.upsertTicket({
-              ...ticket,
-              status: "suspended",
-              updatedAt: new Date().toISOString(),
+            const suspendedAt = new Date().toISOString();
+            await deps.stateStore.update((state) => {
+              const current = state.tickets[input.ticketId];
+              if (current === undefined) return;
+              const hasOtherActiveRuns = Object.values(state.activeRuns).some(
+                (run) => run.ticketId === input.ticketId,
+              );
+              state.tickets[input.ticketId] = {
+                ...current,
+                status: transitionTicketStatus(
+                  current.status,
+                  "review_exhausted",
+                  hasOtherActiveRuns,
+                ),
+                updatedAt: suspendedAt,
+              };
             });
             return {
               isError: true,
@@ -326,42 +377,52 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               profile,
               cwd,
             });
+            newAgentId = agentId;
             session = { agentId, profile, workspaceId, consecutiveFailures: 0 };
           }
 
-          const updatedTicket: TicketRecord = {
-            ...ticket,
-            status: "review",
-            sessions: { ...ticket.sessions, review: session },
-            reviewRounds: ticket.reviewRounds + 1,
-            updatedAt: now,
-          };
-          await deps.stateStore.upsertTicket(updatedTicket);
-          const existingRun = await deps.stateStore.getActiveRun(agentId);
-          const run: ActiveRun =
-            existingRun !== undefined
-              ? {
-                  ...existingRun,
-                  ticketId: input.ticketId,
-                  role: "review",
-                  workspaceId,
-                  parentAgentId: context.agent.id,
-                  lastActivityAt: now,
-                  turnStartedAt: now,
-                  consecutiveFailures: session.consecutiveFailures,
-                }
-              : {
-                  ticketId: input.ticketId,
-                  role: "review",
-                  agentId,
-                  workspaceId,
-                  parentAgentId: context.agent.id,
-                  startedAt: now,
-                  lastActivityAt: now,
-                  turnStartedAt: now,
-                  consecutiveFailures: session.consecutiveFailures,
-                };
-          await deps.stateStore.setActiveRun(run);
+          const updatedTicket = await deps.stateStore.update((state) => {
+            const current = state.tickets[input.ticketId];
+            if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+            const existingRun = state.activeRuns[agentId];
+            const run: ActiveRun =
+              existingRun !== undefined
+                ? {
+                    ...existingRun,
+                    ticketId: input.ticketId,
+                    role: "review",
+                    workspaceId,
+                    parentAgentId: context.agent.id,
+                    lastActivityAt: now,
+                    turnStartedAt: now,
+                    consecutiveFailures: session.consecutiveFailures,
+                  }
+                : {
+                    ticketId: input.ticketId,
+                    role: "review",
+                    agentId,
+                    workspaceId,
+                    parentAgentId: context.agent.id,
+                    startedAt: now,
+                    lastActivityAt: now,
+                    turnStartedAt: now,
+                    consecutiveFailures: session.consecutiveFailures,
+                  };
+            const nextTicket: TicketRecord = {
+              ...current,
+              status: transitionTicketStatus(
+                current.status,
+                { type: "turn_started", role: "review" },
+                false,
+              ),
+              sessions: { ...current.sessions, review: session },
+              reviewRounds: current.reviewRounds + 1,
+              updatedAt: now,
+            };
+            state.tickets[input.ticketId] = nextTicket;
+            state.activeRuns[agentId] = run;
+            return nextTicket;
+          });
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
@@ -374,7 +435,12 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           };
         });
       } catch (error) {
-        return { isError: true, text: errorMessage(error) };
+        const text = await rollbackCreatedResources(
+          context.paseo,
+          { agentId: newAgentId },
+          errorMessage(error),
+        );
+        return { isError: true, text };
       }
     },
   });
@@ -382,7 +448,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const routeResumeTool = defineAgentTool({
     name: "route_resume",
     title: "Resume ticket",
-    description: "Resume a ticket with a role, optionally recreating or upgrading its agent.",
+    description:
+      "Asynchronously resume a ticket with a role, optionally recreating or upgrading its agent; returns immediately after dispatch, and the orchestrator waits for the completion callback.",
     input: z.object({
       ticketId: ticketIdSchema,
       role: roleSchema,
@@ -401,6 +468,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
+      let newAgentId: string | undefined;
       try {
         return await runExclusive(async () => {
           await deps.ensureReconciled(context.paseo);
@@ -427,35 +495,44 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 `续办发送失败：${errorMessage(error)}；可传 recreate: true 按原角色同一 Profile 重建接手会话。`,
               );
             }
-            const run: ActiveRun =
-              existingRun !== undefined
-                ? {
-                    ...existingRun,
-                    ticketId: input.ticketId,
-                    role: input.role,
-                    ...(workspaceId !== undefined ? { workspaceId } : {}),
-                    parentAgentId: context.agent.id,
-                    lastActivityAt: now,
-                    turnStartedAt: now,
-                    consecutiveFailures: existingSession.consecutiveFailures,
-                  }
-                : {
-                    ticketId: input.ticketId,
-                    role: input.role,
-                    agentId: existingSession.agentId,
-                    ...(workspaceId !== undefined ? { workspaceId } : {}),
-                    parentAgentId: context.agent.id,
-                    startedAt: now,
-                    lastActivityAt: now,
-                    turnStartedAt: now,
-                    consecutiveFailures: existingSession.consecutiveFailures,
-                  };
-            await deps.stateStore.upsertTicket({
-              ...ticket,
-              status: input.role === "review" ? "review" : "running",
-              updatedAt: now,
+            await deps.stateStore.update((state) => {
+              const current = state.tickets[input.ticketId];
+              if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+              const currentRun = state.activeRuns[existingSession.agentId];
+              const run: ActiveRun =
+                currentRun !== undefined
+                  ? {
+                      ...currentRun,
+                      ticketId: input.ticketId,
+                      role: input.role,
+                      ...(workspaceId !== undefined ? { workspaceId } : {}),
+                      parentAgentId: context.agent.id,
+                      lastActivityAt: now,
+                      turnStartedAt: now,
+                      consecutiveFailures: existingSession.consecutiveFailures,
+                    }
+                  : {
+                      ticketId: input.ticketId,
+                      role: input.role,
+                      agentId: existingSession.agentId,
+                      ...(workspaceId !== undefined ? { workspaceId } : {}),
+                      parentAgentId: context.agent.id,
+                      startedAt: now,
+                      lastActivityAt: now,
+                      turnStartedAt: now,
+                      consecutiveFailures: existingSession.consecutiveFailures,
+                    };
+              state.tickets[input.ticketId] = {
+                ...current,
+                status: transitionTicketStatus(
+                  current.status,
+                  { type: "turn_started", role: input.role },
+                  false,
+                ),
+                updatedAt: now,
+              };
+              state.activeRuns[existingSession.agentId] = run;
             });
-            await deps.stateStore.setActiveRun(run);
             return {
               text: JSON.stringify({
                 ticketId: input.ticketId,
@@ -490,6 +567,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             profile,
             cwd,
           });
+          newAgentId = agentId;
           const session: TicketSession = {
             agentId,
             profile,
@@ -499,27 +577,35 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               : {}),
             ...(workspaceId !== undefined ? { workspaceId } : {}),
           };
-          await deps.stateStore.upsertTicket({
-            ...ticket,
-            status: input.role === "review" ? "review" : "running",
-            sessions: { ...ticket.sessions, [input.role]: session },
-            updatedAt: now,
+          await deps.stateStore.update((state) => {
+            const current = state.tickets[input.ticketId];
+            if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+            if (existingSession.agentId !== agentId) {
+              delete state.activeRuns[existingSession.agentId];
+            }
+            const run: ActiveRun = {
+              ticketId: input.ticketId,
+              role: input.role,
+              agentId,
+              ...(workspaceId !== undefined ? { workspaceId } : {}),
+              parentAgentId: context.agent.id,
+              startedAt: now,
+              lastActivityAt: now,
+              turnStartedAt: now,
+              consecutiveFailures: session.consecutiveFailures,
+            };
+            state.activeRuns[agentId] = run;
+            state.tickets[input.ticketId] = {
+              ...current,
+              status: transitionTicketStatus(
+                current.status,
+                { type: "turn_started", role: input.role },
+                false,
+              ),
+              sessions: { ...current.sessions, [input.role]: session },
+              updatedAt: now,
+            };
           });
-          if (existingSession.agentId !== agentId) {
-            await deps.stateStore.deleteActiveRun(existingSession.agentId);
-          }
-          const run: ActiveRun = {
-            ticketId: input.ticketId,
-            role: input.role,
-            agentId,
-            ...(workspaceId !== undefined ? { workspaceId } : {}),
-            parentAgentId: context.agent.id,
-            startedAt: now,
-            lastActivityAt: now,
-            turnStartedAt: now,
-            consecutiveFailures: session.consecutiveFailures,
-          };
-          await deps.stateStore.setActiveRun(run);
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
@@ -532,7 +618,12 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           };
         });
       } catch (error) {
-        return { isError: true, text: errorMessage(error) };
+        const text = await rollbackCreatedResources(
+          context.paseo,
+          { agentId: newAgentId },
+          errorMessage(error),
+        );
+        return { isError: true, text };
       }
     },
   });
@@ -617,7 +708,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             };
           }
 
-          await context.paseo.workspaces.ref(workspaceId).archive();
+          const archiveResult = await context.paseo.workspaces.ref(workspaceId).archive();
+          if (archiveResult.error) {
+            throw new Error(`归档工作区 ${workspaceId} 失败：${archiveResult.error}`);
+          }
           const entries = await readWorktreeEntries(inspection.commonRepoDir);
           if (findWorktreeByDirectory(entries, directory) !== undefined) {
             throw new Error(`归档后目录仍存在于 worktree 列表：${directory}，已中止且未强制删除`);
@@ -629,19 +723,16 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const warnings =
             branchResult.warning !== undefined ? [branchResult.warning] : [];
           const now = new Date().toISOString();
-          const updatedTicket: TicketRecord = {
-            ticketId: ticket.ticketId,
-            title: ticket.title,
-            status: ticket.status === "suspended" ? "suspended" : "completed",
-            sessions: ticket.sessions,
-            reviewRounds: ticket.reviewRounds,
-            ...(ticket.baseBranch !== undefined ? { baseBranch: ticket.baseBranch } : {}),
-            ...(ticket.branchName !== undefined ? { branchName: ticket.branchName } : {}),
-            createdAt: ticket.createdAt,
-            updatedAt: now,
-            cleanedAt: now,
-          };
-          await deps.stateStore.upsertTicket(updatedTicket);
+          await deps.stateStore.update((state) => {
+            const current = state.tickets[input.ticketId];
+            if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+            state.tickets[input.ticketId] = {
+              ...current,
+              status: transitionTicketStatus(current.status, "cleaned_up", false),
+              updatedAt: now,
+              cleanedAt: now,
+            };
+          });
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,

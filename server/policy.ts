@@ -1,5 +1,24 @@
 import type { RouterSettings } from "./settings";
-import type { ActiveRun, RoleProfile, RouterRole, TicketRecord } from "./types";
+import type {
+  ActiveRun,
+  RoleProfile,
+  RouterRole,
+  TicketRecord,
+  TicketStatus,
+} from "./types";
+
+export type TicketTransitionEventName =
+  | "turn_started"
+  | "turn_completed"
+  | "turn_failed"
+  | "turn_canceled"
+  | "agent_archived"
+  | "review_exhausted"
+  | "cleaned_up";
+
+export type TicketTransitionEvent =
+  | TicketTransitionEventName
+  | { type: TicketTransitionEventName; role?: RouterRole };
 
 export interface ActiveRunCounts {
   research: number;
@@ -40,6 +59,12 @@ export function assertCanDelegate(
   context?: DelegateCheckContext,
 ): void {
   if (context !== undefined) {
+    if (context.existingTicket?.status === "completed") {
+      throw new Error(`工单 ${context.ticketId} 已清理完成，请使用新的 ticketId 重新派发`);
+    }
+    if (context.existingTicket?.status === "suspended") {
+      throw new Error(`工单 ${context.ticketId} 已挂起，待用户裁决后再继续`);
+    }
     if (role !== "research" && context.existingTicket?.sessions[role] !== undefined) {
       throw new Error(
         `工单 ${context.ticketId} 已存在 ${role} 会话，请改用 route_resume 续办，不要覆盖现有会话`,
@@ -109,4 +134,42 @@ export function resolveResumeProfile(
     ...(requestedProvider !== undefined ? { provider: requestedProvider } : {}),
     ...(requestedModel !== undefined ? { model: requestedModel } : {}),
   };
+}
+
+export function transitionTicketStatus(
+  current: TicketStatus,
+  event: TicketTransitionEvent,
+  hasOtherActiveRuns: boolean,
+): TicketStatus {
+  const eventType = typeof event === "string" ? event : event.type;
+  const role = typeof event === "string" ? undefined : event.role;
+  switch (eventType) {
+    case "turn_started": {
+      if (current === "suspended" || current === "completed") return current;
+      if (role === "review") return "review";
+      if (current === "review" && role !== "impl") return "review";
+      return "running";
+    }
+    case "turn_completed":
+      if (hasOtherActiveRuns) return current;
+      if (current === "running") return "open";
+      return current;
+    case "turn_failed":
+      if (current === "suspended" || current === "completed") return current;
+      if (hasOtherActiveRuns) return current;
+      return "failed";
+    case "turn_canceled":
+      if (current === "suspended" || current === "completed") return current;
+      if (hasOtherActiveRuns) return current;
+      if (current === "running") return "open";
+      return current;
+    case "agent_archived":
+      if (hasOtherActiveRuns) return current;
+      if (current === "running") return "open";
+      return current;
+    case "review_exhausted":
+      return "suspended";
+    case "cleaned_up":
+      return current === "suspended" ? "suspended" : "completed";
+  }
 }

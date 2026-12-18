@@ -5,6 +5,7 @@ import {
   assertCanReview,
   countActiveByBucket,
   resolveResumeProfile,
+  transitionTicketStatus,
 } from "../server/policy.ts";
 import type { ActiveRun, RoleProfile, TicketRecord } from "../server/types.ts";
 
@@ -112,6 +113,25 @@ describe("assertCanDelegate", () => {
     );
   });
 
+  it("rejects delegating to completed or suspended tickets", () => {
+    assert.throws(
+      () =>
+        assertCanDelegate([], "research", limits, {
+          ticketId: "T-1",
+          existingTicket: makeTicket({ status: "completed" }),
+        }),
+      /已清理完成/,
+    );
+    assert.throws(
+      () =>
+        assertCanDelegate([], "research", limits, {
+          ticketId: "T-1",
+          existingTicket: makeTicket({ status: "suspended" }),
+        }),
+      /已挂起/,
+    );
+  });
+
   it("rejects re-delegating a role that already has a session", () => {
     const ticket = makeTicket({
       sessions: {
@@ -196,5 +216,104 @@ describe("resolveResumeProfile", () => {
       model: "other/model",
       thinkingOptionId: "high",
     });
+  });
+});
+
+describe("transitionTicketStatus", () => {
+  it("marks turn start as running or review by role", () => {
+    assert.equal(
+      transitionTicketStatus("open", { type: "turn_started", role: "impl" }, false),
+      "running",
+    );
+    assert.equal(
+      transitionTicketStatus("failed", { type: "turn_started", role: "research" }, false),
+      "running",
+    );
+    assert.equal(
+      transitionTicketStatus("open", { type: "turn_started", role: "review" }, false),
+      "review",
+    );
+    assert.equal(transitionTicketStatus("failed", "turn_started", false), "running");
+  });
+
+  it("keeps review during auxiliary turns and resumes running on impl", () => {
+    assert.equal(
+      transitionTicketStatus("review", { type: "turn_started", role: "research" }, false),
+      "review",
+    );
+    assert.equal(
+      transitionTicketStatus("review", { type: "turn_started", role: "plan" }, false),
+      "review",
+    );
+    assert.equal(
+      transitionTicketStatus("review", { type: "turn_started", role: "impl" }, false),
+      "running",
+    );
+    assert.equal(
+      transitionTicketStatus("review", { type: "turn_started", role: "review" }, false),
+      "review",
+    );
+  });
+
+  it("never overrides suspended or completed on turn start", () => {
+    assert.equal(
+      transitionTicketStatus("suspended", { type: "turn_started", role: "research" }, false),
+      "suspended",
+    );
+    assert.equal(
+      transitionTicketStatus("suspended", { type: "turn_started", role: "review" }, false),
+      "suspended",
+    );
+    assert.equal(
+      transitionTicketStatus("completed", { type: "turn_started", role: "impl" }, false),
+      "completed",
+    );
+    assert.equal(
+      transitionTicketStatus("completed", { type: "turn_started", role: "review" }, false),
+      "completed",
+    );
+  });
+
+  it("completes a turn without marking the ticket completed", () => {
+    assert.equal(transitionTicketStatus("running", "turn_completed", false), "open");
+    assert.equal(transitionTicketStatus("review", "turn_completed", false), "review");
+    assert.equal(transitionTicketStatus("suspended", "turn_completed", false), "suspended");
+    assert.equal(transitionTicketStatus("completed", "turn_completed", false), "completed");
+  });
+
+  it("does not downgrade status when other active runs remain", () => {
+    assert.equal(transitionTicketStatus("running", "turn_completed", true), "running");
+    assert.equal(transitionTicketStatus("review", "turn_completed", true), "review");
+    assert.equal(transitionTicketStatus("review", "turn_canceled", true), "review");
+    assert.equal(transitionTicketStatus("review", "agent_archived", true), "review");
+    assert.equal(transitionTicketStatus("running", "turn_failed", true), "running");
+    assert.equal(transitionTicketStatus("running", "turn_canceled", true), "running");
+    assert.equal(transitionTicketStatus("running", "agent_archived", true), "running");
+  });
+
+  it("marks a failed turn as failed unless suspended or completed", () => {
+    assert.equal(transitionTicketStatus("running", "turn_failed", false), "failed");
+    assert.equal(transitionTicketStatus("review", "turn_failed", false), "failed");
+    assert.equal(transitionTicketStatus("suspended", "turn_failed", false), "suspended");
+    assert.equal(transitionTicketStatus("completed", "turn_failed", false), "completed");
+  });
+
+  it("returns canceled and archived running tickets to open", () => {
+    assert.equal(transitionTicketStatus("running", "turn_canceled", false), "open");
+    assert.equal(transitionTicketStatus("review", "turn_canceled", false), "review");
+    assert.equal(transitionTicketStatus("running", "agent_archived", false), "open");
+    assert.equal(transitionTicketStatus("review", "agent_archived", false), "review");
+    assert.equal(transitionTicketStatus("suspended", "agent_archived", false), "suspended");
+  });
+
+  it("suspends on exhausted review rounds", () => {
+    assert.equal(transitionTicketStatus("review", "review_exhausted", false), "suspended");
+    assert.equal(transitionTicketStatus("running", "review_exhausted", true), "suspended");
+  });
+
+  it("only cleanup marks completed and preserves suspended", () => {
+    assert.equal(transitionTicketStatus("open", "cleaned_up", false), "completed");
+    assert.equal(transitionTicketStatus("failed", "cleaned_up", false), "completed");
+    assert.equal(transitionTicketStatus("suspended", "cleaned_up", false), "suspended");
   });
 });
