@@ -71,6 +71,8 @@ export interface RouterState {
   version: 1;
   tickets: Record<string, TicketRecord>;
   activeRuns: Record<string, ActiveRun>;
+  orchestratorForwardMap?: Record<string, string>;
+  handoffReminders?: Record<string, string>;
   updatedAt: string;
 }
 
@@ -123,6 +125,8 @@ export const routerStateSchema = z.strictObject({
   version: z.literal(1),
   tickets: z.record(z.string(), ticketRecordSchema),
   activeRuns: z.record(z.string(), activeRunSchema),
+  orchestratorForwardMap: z.record(z.string(), z.string().min(1)).optional(),
+  handoffReminders: z.record(z.string(), z.string().min(1)).optional(),
   updatedAt: z.string().min(1),
 }) satisfies z.ZodType<RouterState>;
 

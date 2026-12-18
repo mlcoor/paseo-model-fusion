@@ -65,6 +65,12 @@ const NUMBER_FIELD_DEFS = [
   { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "单轮运行超过后触发轮次超时告警", integer: false },
   { key: "watchdog.maxConsecutiveFailures", label: "连续失败阈值", hint: "连续失败达到该次数后升级告警", integer: true },
   { key: "watchdog.alertCooldownMinutes", label: "告警冷却（分钟）", hint: "同一告警在该时间窗内只发送一次", integer: false },
+  { key: "contextHandoff.cooldownMinutes", label: "Handoff 冷却（分钟）", hint: "同一会话在该时间窗内最多收到一次上下文提醒", integer: false },
+  { key: "contextHandoff.thresholds.orchestrator", label: "主控阈值 (%)", hint: "主控上下文占比达到该值时提醒交接；0 表示禁用", integer: true, allowZero: true, max: 100 },
+  { key: "contextHandoff.thresholds.research", label: "调研阈值 (%)", hint: "research 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
+  { key: "contextHandoff.thresholds.plan", label: "规划阈值 (%)", hint: "plan 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
+  { key: "contextHandoff.thresholds.impl", label: "实现阈值 (%)", hint: "impl 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
+  { key: "contextHandoff.thresholds.review", label: "审查阈值 (%)", hint: "review 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
 ] as const satisfies readonly NumberFieldDef[];
 
 type NumberKey = (typeof NUMBER_FIELD_DEFS)[number]["key"];
@@ -85,6 +91,12 @@ function readNumberField(values: RouterSettings, key: NumberKey): number {
     case "watchdog.maxTurnMinutes": return values.watchdog.maxTurnMinutes;
     case "watchdog.maxConsecutiveFailures": return values.watchdog.maxConsecutiveFailures;
     case "watchdog.alertCooldownMinutes": return values.watchdog.alertCooldownMinutes;
+    case "contextHandoff.cooldownMinutes": return values.contextHandoff.cooldownMinutes;
+    case "contextHandoff.thresholds.orchestrator": return values.contextHandoff.thresholds.orchestrator;
+    case "contextHandoff.thresholds.research": return values.contextHandoff.thresholds.research;
+    case "contextHandoff.thresholds.plan": return values.contextHandoff.thresholds.plan;
+    case "contextHandoff.thresholds.impl": return values.contextHandoff.thresholds.impl;
+    case "contextHandoff.thresholds.review": return values.contextHandoff.thresholds.review;
   }
 }
 
@@ -108,6 +120,51 @@ function writeNumberField(values: RouterSettings, key: NumberKey, parsed: number
       return { ...values, watchdog: { ...values.watchdog, maxConsecutiveFailures: parsed } };
     case "watchdog.alertCooldownMinutes":
       return { ...values, watchdog: { ...values.watchdog, alertCooldownMinutes: parsed } };
+    case "contextHandoff.cooldownMinutes":
+      return {
+        ...values,
+        contextHandoff: { ...values.contextHandoff, cooldownMinutes: parsed },
+      };
+    case "contextHandoff.thresholds.orchestrator":
+      return {
+        ...values,
+        contextHandoff: {
+          ...values.contextHandoff,
+          thresholds: { ...values.contextHandoff.thresholds, orchestrator: parsed },
+        },
+      };
+    case "contextHandoff.thresholds.research":
+      return {
+        ...values,
+        contextHandoff: {
+          ...values.contextHandoff,
+          thresholds: { ...values.contextHandoff.thresholds, research: parsed },
+        },
+      };
+    case "contextHandoff.thresholds.plan":
+      return {
+        ...values,
+        contextHandoff: {
+          ...values.contextHandoff,
+          thresholds: { ...values.contextHandoff.thresholds, plan: parsed },
+        },
+      };
+    case "contextHandoff.thresholds.impl":
+      return {
+        ...values,
+        contextHandoff: {
+          ...values.contextHandoff,
+          thresholds: { ...values.contextHandoff.thresholds, impl: parsed },
+        },
+      };
+    case "contextHandoff.thresholds.review":
+      return {
+        ...values,
+        contextHandoff: {
+          ...values.contextHandoff,
+          thresholds: { ...values.contextHandoff.thresholds, review: parsed },
+        },
+      };
   }
 }
 
@@ -312,6 +369,13 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
   const setWatchdogFlag = useCallback((key: "enabled" | "forwardCompletion", value: boolean) => {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
+  }, []);
+
+  const setContextHandoffEnabled = useCallback((value: boolean) => {
+    setDraft((current) => ({
+      ...current,
+      contextHandoff: { ...current.contextHandoff, enabled: value },
+    }));
   }, []);
 
   const setNumberFieldText = useCallback((key: NumberKey, text: string) => {
@@ -609,6 +673,33 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
             onValueChange={(value) => setWatchdogFlag("forwardCompletion", value)}
           />
           {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("watchdog.")).map((def) => (
+            <SettingsInput
+              key={`${formEpoch}:${def.key}`}
+              label={def.label}
+              hint={def.hint}
+              placeholder={
+                allowsZero(def)
+                  ? `0–${maxValue(def) ?? 100}`
+                  : def.integer
+                    ? "正整数"
+                    : "正数值"
+              }
+              initialValue={numberText[def.key]}
+              onChangeText={(text) => setNumberFieldText(def.key, text)}
+            />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="上下文 Handoff">
+        <SettingsCard>
+          <SettingsSwitch
+            label="启用上下文 Handoff"
+            hint="按角色阈值提醒主控交接或子会话续办；0 表示该角色禁用"
+            value={draft.contextHandoff.enabled}
+            onValueChange={setContextHandoffEnabled}
+          />
+          {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("contextHandoff.")).map((def) => (
             <SettingsInput
               key={`${formEpoch}:${def.key}`}
               label={def.label}

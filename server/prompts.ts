@@ -1,4 +1,4 @@
-import type { RouterRole, WatchdogAlertKind } from "./types";
+import type { ActiveRun, RouterRole, TicketRecord, WatchdogAlertKind } from "./types";
 
 export interface DelegatedPromptInput {
   ticketId: string;
@@ -39,6 +39,7 @@ export const ORCHESTRATOR_APPEND_PROMPT = [
   "派发后立即停止本轮并等待回调；同批只返回部分结果时继续停轮等待剩余。",
   "不要轮询、重复查询或重复修改同一工单。",
   "收到看门狗告警时先查 get_agent_activity，再决定继续等待、纠偏、cancel_agent 重建或挂起。",
+  "收到上下文阈值提醒时整理交接简报（目标、进展、决策、约束与待办），调用 route_handoff({ briefing }) 交接给新主控。",
   "遵守用户授权边界，不修改 ~/.paseo/config.json。",
 ].join("\n");
 
@@ -80,4 +81,31 @@ export function buildWatchdogAlert(alert: WatchdogAlertInput): string {
     "建议处置：先查 get_agent_activity 确认进展，再决定继续等待、纠偏、cancel_agent 重建或挂起工单。",
   );
   return lines.join("\n");
+}
+
+
+export interface HandoffPromptInput {
+  briefing: string;
+  oldAgentId: string;
+  tickets: readonly TicketRecord[];
+  activeRuns: readonly ActiveRun[];
+}
+
+export function buildHandoffPrompt(input: HandoffPromptInput): string {
+  const snapshot = JSON.stringify(
+    { tickets: input.tickets, activeRuns: input.activeRuns },
+    null,
+    2,
+  );
+  return [
+    "[Handoff] 独立接手主控",
+    `你是独立接手的新主控会话，原主控 agentId：${input.oldAgentId}。`,
+    "后续托管子会话的完成回调与看门狗告警已自动路由到本会话；已在运行的子会话无需重复派发。",
+    "",
+    "交接简报：",
+    input.briefing,
+    "",
+    "当前 route_status 快照（tickets 与 activeRuns）：",
+    snapshot,
+  ].join("\n");
 }

@@ -227,6 +227,55 @@ describe("createFileStateStore", () => {
     }
   });
 
+  it("persists orchestratorForwardMap and handoffReminders while staying v1 compatible", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const store = createFileStateStore(filePath);
+      const remindedAt = new Date().toISOString();
+      await store.update((state) => {
+        state.orchestratorForwardMap = { "old-orch": "new-orch" };
+        state.handoffReminders = { "agent-1": remindedAt };
+      });
+
+      const reloaded = createFileStateStore(filePath);
+      const loaded = await reloaded.load();
+      assert.deepEqual(loaded.orchestratorForwardMap, { "old-orch": "new-orch" });
+      assert.deepEqual(loaded.handoffReminders, { "agent-1": remindedAt });
+      const raw = JSON.parse(await readFile(filePath, "utf8")) as {
+        version: number;
+        orchestratorForwardMap?: Record<string, string>;
+        handoffReminders?: Record<string, string>;
+      };
+      assert.equal(raw.version, 1);
+      assert.deepEqual(raw.orchestratorForwardMap, { "old-orch": "new-orch" });
+      assert.deepEqual(raw.handoffReminders, { "agent-1": remindedAt });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("loads legacy v1 state without orchestratorForwardMap or handoffReminders", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const now = new Date().toISOString();
+      const legacy = {
+        version: 1,
+        tickets: {},
+        activeRuns: {},
+        updatedAt: now,
+      };
+      await writeFile(filePath, JSON.stringify(legacy), "utf8");
+      const loaded = await createFileStateStore(filePath).load();
+      assert.equal(loaded.version, 1);
+      assert.equal(loaded.orchestratorForwardMap, undefined);
+      assert.equal(loaded.handoffReminders, undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects a state file missing a required ticket field with path and reason", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {

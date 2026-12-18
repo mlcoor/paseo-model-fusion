@@ -7,6 +7,13 @@ import type {
 import { transitionTicketStatus } from "./policy";
 import { ORCHESTRATOR_APPEND_PROMPT } from "./prompts";
 import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
+import {
+  HANDOFF_REMINDER_MARKER,
+  computeContextUsagePct,
+  isHandoffReminderMessage,
+  resolveOrchestratorTarget,
+  shouldRemindHandoff,
+} from "../shared/handoff";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
@@ -87,13 +94,124 @@ async function readLatestTurnSummary(
   }
 }
 
-async function forwardTurnNotice(paseo: RouterPaseo, run: ActiveRun, text: string): Promise<void> {
+async function forwardTurnNotice(
+  stateStore: RouterStateStore,
+  paseo: RouterPaseo,
+  run: ActiveRun,
+  text: string,
+): Promise<void> {
   if (run.parentAgentId === null) return;
   try {
-    await paseo.agents.ref(run.parentAgentId).send(text, { activeTurnBehavior: "queue" });
+    const state = await stateStore.load();
+    const target = resolveOrchestratorTarget(run.parentAgentId, state.orchestratorForwardMap);
+    await paseo.agents.ref(target).send(text, { activeTurnBehavior: "queue" });
   } catch (error) {
     console.error("paseo-model-router forward completion failed", error);
   }
+}
+
+async function readAgentLastUsage(paseo: RouterPaseo, agentId: string) {
+  const handle = paseo.agents.ref(agentId);
+  try {
+    await handle.refresh();
+  } catch {
+    return undefined;
+  }
+  return handle.lastUsage ?? undefined;
+}
+
+async function isTurnConfirmedNonReminder(
+  paseo: RouterPaseo,
+  agentId: string,
+  turnId: string | null,
+): Promise<boolean> {
+  if (turnId === null) return false;
+  try {
+    const page = await paseo.agents
+      .ref(agentId)
+      .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+    const userMessages = page.entries.filter(
+      (entry) => entry.turnId === turnId && entry.item.type === "user_message",
+    );
+    if (userMessages.length === 0) return false;
+    return userMessages.every(
+      (entry) => entry.item.type === "user_message" && !isHandoffReminderMessage(entry.item.text),
+    );
+  } catch (error) {
+    console.error("paseo-model-router read handoff reminder marker failed", error);
+    return false;
+  }
+}
+
+async function maybeRemindOrchestratorHandoff(
+  deps: RouterHookDependencies,
+  paseo: RouterPaseo,
+  agentId: string,
+  settings: RouterSettings | undefined,
+  nowMs: number,
+): Promise<void> {
+  if (settings?.contextHandoff.enabled !== true) return;
+  const threshold = settings.contextHandoff.thresholds.orchestrator;
+  if (threshold <= 0) return;
+  const usage = await readAgentLastUsage(paseo, agentId);
+  const usagePct = computeContextUsagePct(usage);
+  if (usagePct === undefined) return;
+  const nowIso = new Date(nowMs).toISOString();
+  const remind = await deps.stateStore.update((current) => {
+    if (current.orchestratorForwardMap?.[agentId] !== undefined) return false;
+    const lastRemindedAt = current.handoffReminders?.[agentId];
+    const shouldRemind = shouldRemindHandoff({
+      pct: usagePct.pct,
+      threshold,
+      ...(lastRemindedAt !== undefined ? { lastRemindedAt } : {}),
+      cooldownMinutes: settings.contextHandoff.cooldownMinutes,
+      nowMs,
+    });
+    if (!shouldRemind) return false;
+    current.handoffReminders = { ...(current.handoffReminders ?? {}), [agentId]: nowIso };
+    return true;
+  });
+  if (!remind) return;
+  const message = `${HANDOFF_REMINDER_MARKER} [上下文提醒] 主控上下文已达 ${usagePct.pct}%（${usagePct.used}/${usagePct.max}，阈值 ${threshold}%），建议整理交接简报（含目标、进展、决策、约束与待办）后调用 route_handoff({ briefing }) 交接给新主控。`;
+  try {
+    await paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" });
+  } catch (error) {
+    console.error("paseo-model-router orchestrator handoff reminder failed", error);
+  }
+}
+
+async function buildSubagentHandoffReminder(
+  deps: RouterHookDependencies,
+  paseo: RouterPaseo,
+  agentId: string,
+  ticketId: string,
+  role: RouterRole,
+  settings: RouterSettings | undefined,
+  nowMs: number,
+): Promise<string> {
+  if (settings?.contextHandoff.enabled !== true) return "";
+  if (settings.watchdog.forwardCompletion !== true) return "";
+  const threshold = settings.contextHandoff.thresholds[role];
+  if (threshold <= 0) return "";
+  const usage = await readAgentLastUsage(paseo, agentId);
+  const usagePct = computeContextUsagePct(usage);
+  if (usagePct === undefined) return "";
+  const nowIso = new Date(nowMs).toISOString();
+  const remind = await deps.stateStore.update((current) => {
+    const lastRemindedAt = current.handoffReminders?.[agentId];
+    const shouldRemind = shouldRemindHandoff({
+      pct: usagePct.pct,
+      threshold,
+      ...(lastRemindedAt !== undefined ? { lastRemindedAt } : {}),
+      cooldownMinutes: settings.contextHandoff.cooldownMinutes,
+      nowMs,
+    });
+    if (!shouldRemind) return false;
+    current.handoffReminders = { ...(current.handoffReminders ?? {}), [agentId]: nowIso };
+    return true;
+  });
+  if (!remind) return "";
+  return `[上下文提醒] 该 ${role} 子会话上下文已达 ${usagePct.pct}%（${usagePct.used}/${usagePct.max}，阈值 ${threshold}%），建议下次续办使用 route_resume({ ticketId: "${ticketId}", role: "${role}", prompt: "...", recreate: true }) 在原工作区另起干净会话接手。`;
 }
 
 function fallbackResumeHint(
@@ -165,10 +283,19 @@ export function registerRouterHooks(
         const ticket = state.tickets[ticketId];
         const consecutiveFailures = ticket?.sessions[role]?.consecutiveFailures ?? 0;
         const existing = state.activeRuns[agent.id];
+        const sourceParent =
+          existing !== undefined && existing.parentAgentId !== null
+            ? existing.parentAgentId
+            : agent.parentAgentId;
+        const resolvedParent =
+          sourceParent === null
+            ? null
+            : resolveOrchestratorTarget(sourceParent, state.orchestratorForwardMap);
         const run: ActiveRun =
           existing !== undefined
             ? {
                 ...existing,
+                ...(resolvedParent !== null ? { parentAgentId: resolvedParent } : {}),
                 lastActivityAt: now,
                 turnStartedAt: now,
                 consecutiveFailures,
@@ -178,7 +305,7 @@ export function registerRouterHooks(
                 role,
                 agentId: agent.id,
                 ...(agent.workspaceId !== null ? { workspaceId: agent.workspaceId } : {}),
-                parentAgentId: agent.parentAgentId,
+                parentAgentId: resolvedParent,
                 startedAt: now,
                 lastActivityAt: now,
                 turnStartedAt: now,
@@ -198,12 +325,25 @@ export function registerRouterHooks(
   cleanups.push(
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, context) => {
       deps.paseoAccessor.set(context.paseo);
-      if (!isDelegated(agent)) return;
+      const settingsState = await deps.settings.read();
+      const settings = settingsState.status === "ready" ? settingsState.values : undefined;
+      const now = new Date().toISOString();
+      if (!isDelegated(agent)) {
+        if (outcome.kind !== "completed") return;
+        if (!(await isTurnConfirmedNonReminder(context.paseo, agent.id, turnId))) return;
+        await maybeRemindOrchestratorHandoff(
+          deps,
+          context.paseo,
+          agent.id,
+          settings,
+          Date.parse(now),
+        );
+        return;
+      }
       const ticketId = metadataString(agent, ROUTER_LABELS.ticket);
       const role = delegatedRole(agent);
       if (ticketId === undefined || role === undefined) return;
 
-      const now = new Date().toISOString();
       const existing = await deps.stateStore.getActiveRun(agent.id);
       const run: ActiveRun = existing ?? {
         ticketId,
@@ -215,8 +355,6 @@ export function registerRouterHooks(
         lastActivityAt: now,
         consecutiveFailures: 0,
       };
-      const settingsState = await deps.settings.read();
-      const settings = settingsState.status === "ready" ? settingsState.values : undefined;
       const ticket = await deps.stateStore.getTicket(ticketId);
       const session = ticket?.sessions[role];
 
@@ -245,13 +383,24 @@ export function registerRouterHooks(
             updatedAt: now,
           };
         });
+        const reminder = await buildSubagentHandoffReminder(
+          deps,
+          context.paseo,
+          agent.id,
+          ticketId,
+          role,
+          settings,
+          Date.parse(now),
+        );
         if (settings?.watchdog.forwardCompletion === true) {
           const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
           const body = summary.length > 0 ? `\n\n${summary}` : "";
+          const reminderLine = reminder.length > 0 ? `\n\n${reminder}` : "";
           await forwardTurnNotice(
+            deps.stateStore,
             context.paseo,
             run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已完成。${body}`,
+            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已完成。${body}${reminderLine}`,
           );
         }
         return;
@@ -276,6 +425,7 @@ export function registerRouterHooks(
         });
         if (settings?.watchdog.forwardCompletion === true) {
           await forwardTurnNotice(
+            deps.stateStore,
             context.paseo,
             run,
             `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已取消。`,
@@ -342,6 +492,7 @@ export function registerRouterHooks(
         const body = summary.length > 0 ? `\n\n${summary}` : "";
         const hint = fallbackResumeHint(settings, session, role, ticketId, summary);
         await forwardTurnNotice(
+          deps.stateStore,
           context.paseo,
           failedRun,
           `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}${hint}`,

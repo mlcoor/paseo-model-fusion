@@ -3,6 +3,7 @@ import type {
   PluginNotifications,
   PluginSettings,
 } from "@getpaseo/plugin/server";
+import { resolveOrchestratorTarget } from "../shared/handoff";
 import { buildWatchdogAlert } from "./prompts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
@@ -72,21 +73,32 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     timer = undefined;
   };
 
-  const updateActiveRun = async (
+  const mergeCursor = async (
     agentId: string,
-    mutate: (run: ActiveRun) => ActiveRun,
+    cursor: string | undefined,
+    changedAt: string,
   ): Promise<void> => {
-    const current = await deps.stateStore.getActiveRun(agentId);
-    if (current === undefined) return;
-    await deps.stateStore.setActiveRun(mutate(current));
+    await deps.stateStore.update((state) => {
+      const current = state.activeRuns[agentId];
+      if (current === undefined) return;
+      state.activeRuns[agentId] = {
+        ...current,
+        lastEndCursor: cursor,
+        lastCursorChangedAt: changedAt,
+      };
+    });
   };
 
   const recordAlert = async (run: ActiveRun, kind: WatchdogAlertKind, sentAt: string): Promise<void> => {
     run.lastAlertAt = { ...run.lastAlertAt, [kind]: sentAt };
-    await updateActiveRun(run.agentId, (current) => ({
-      ...current,
-      lastAlertAt: { ...current.lastAlertAt, [kind]: sentAt },
-    }));
+    await deps.stateStore.update((state) => {
+      const current = state.activeRuns[run.agentId];
+      if (current === undefined) return;
+      state.activeRuns[run.agentId] = {
+        ...current,
+        lastAlertAt: { ...current.lastAlertAt, [kind]: sentAt },
+      };
+    });
   };
 
   const dispatchAlert = async (
@@ -116,7 +128,12 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     const paseo = deps.paseo.get();
     if (paseo !== undefined && run.parentAgentId !== null) {
       try {
-        await paseo.agents.ref(run.parentAgentId).send(message, { activeTurnBehavior: "queue" });
+        const state = await deps.stateStore.load();
+        const target = resolveOrchestratorTarget(
+          run.parentAgentId,
+          state.orchestratorForwardMap,
+        );
+        await paseo.agents.ref(target).send(message, { activeTurnBehavior: "queue" });
         sent = true;
       } catch (error) {
         console.error("paseo-model-router watchdog parent send failed", error);
@@ -206,11 +223,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     if (cursor !== run.lastEndCursor) {
       run.lastEndCursor = cursor;
       run.lastCursorChangedAt = nowIso;
-      await updateActiveRun(run.agentId, (current) => ({
-        ...current,
-        lastEndCursor: cursor,
-        lastCursorChangedAt: nowIso,
-      }));
+      await mergeCursor(run.agentId, cursor, nowIso);
       return;
     }
     const lastChangeAt = run.lastCursorChangedAt ?? run.turnStartedAt ?? run.startedAt;
