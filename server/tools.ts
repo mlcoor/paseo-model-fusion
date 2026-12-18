@@ -101,14 +101,15 @@ interface CreateRouterAgentInput {
   title: string;
   prompt: string;
   profile: RoleProfile;
-  cwd: string;
+  workspaceId: string;
 }
 
 async function createRouterAgent(input: CreateRouterAgentInput): Promise<string> {
   const tags = routerTags(input.ticketId, input.role);
-  const handle = await input.paseo.agents.create({
+  // Use workspace-scoped create so the SDK includes placement.workspaceId;
+  // paseo.agents.create omits workspaceId and lets daemon bind to parent's workspace.
+  const handle = await input.paseo.workspaces.ref(input.workspaceId).agents.create({
     config: toAgentConfig(input.profile),
-    cwd: input.cwd,
     parent: input.context.agent.id,
     title: input.title,
     prompt: input.prompt,
@@ -194,12 +195,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const branchName = input.branchName ?? existingTicket?.branchName;
           const now = new Date().toISOString();
 
-          let workspaceId: string | undefined;
-          let cwd: string;
+          let workspaceId: string;
           if (input.role === "impl") {
             if (existingTicket?.workspaceId !== undefined) {
               workspaceId = existingTicket.workspaceId;
-              cwd = await resolveWorkspaceDirectory(context.paseo.workspaces.ref(workspaceId));
             } else {
               const handle = await context.paseo.workspaces.create({
                 source: {
@@ -214,14 +213,13 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               });
               workspaceId = handle.id;
               newWorkspaceId = handle.id;
-              cwd = await resolveWorkspaceDirectory(handle);
             }
           } else {
-            workspaceId = context.agent.workspaceId ?? undefined;
-            if (workspaceId === undefined) {
+            const callerWorkspaceId = context.agent.workspaceId ?? undefined;
+            if (callerWorkspaceId === undefined) {
               throw new Error("调用方缺少工作区，无法委派只读任务");
             }
-            cwd = context.agent.cwd;
+            workspaceId = callerWorkspaceId;
           }
 
           const prompt = buildDelegatedPrompt({
@@ -240,7 +238,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             title: input.title,
             prompt,
             profile,
-            cwd,
+            workspaceId,
           });
           newAgentId = agentId;
 
@@ -365,7 +363,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             session = existingSession;
           } else {
             const profile = settings.roles.review;
-            const cwd = await resolveWorkspaceDirectory(context.paseo.workspaces.ref(workspaceId));
             const prompt = buildDelegatedPrompt(ticketPromptInput(ticket, "review", input.prompt));
             agentId = await createRouterAgent({
               paseo: context.paseo,
@@ -375,7 +372,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               title: `${ticket.title} [review]`,
               prompt,
               profile,
-              cwd,
+              workspaceId,
             });
             newAgentId = agentId;
             session = { agentId, profile, workspaceId, consecutiveFailures: 0 };
@@ -552,10 +549,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ? { approvedUpgrade: input.approvedUpgrade }
               : {}),
           });
-          const cwd =
-            workspaceId !== undefined
-              ? await resolveWorkspaceDirectory(context.paseo.workspaces.ref(workspaceId))
-              : context.agent.cwd;
+          const targetWorkspaceId = workspaceId ?? context.agent.workspaceId ?? undefined;
+          if (targetWorkspaceId === undefined) {
+            throw new Error(`工单 ${input.ticketId} 缺少工作区，无法重建`);
+          }
           const prompt = buildDelegatedPrompt(ticketPromptInput(ticket, input.role, input.prompt));
           const agentId = await createRouterAgent({
             paseo: context.paseo,
@@ -565,7 +562,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             title: `${ticket.title} [${input.role}]`,
             prompt,
             profile,
-            cwd,
+            workspaceId: targetWorkspaceId,
           });
           newAgentId = agentId;
           const session: TicketSession = {
