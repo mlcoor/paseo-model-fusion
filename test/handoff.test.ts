@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  HANDOFF_REMINDER_MARKER,
   assertValidForwardEdge,
   computeContextUsagePct,
-  isHandoffReminderMessage,
   resolveOrchestratorTarget,
   shouldRemindHandoff,
 } from "../shared/handoff.ts";
@@ -54,16 +52,6 @@ describe("assertValidForwardEdge", () => {
   it("accepts acyclic forward edges", () => {
     assert.doesNotThrow(() => assertValidForwardEdge("A", "B", {}));
     assert.doesNotThrow(() => assertValidForwardEdge("A", "C", { A: "B", B: "C" }));
-  });
-});
-
-describe("isHandoffReminderMessage", () => {
-  it("detects messages prefixed with the handoff reminder marker", () => {
-    assert.equal(isHandoffReminderMessage(`${HANDOFF_REMINDER_MARKER} 提醒`), true);
-    assert.equal(isHandoffReminderMessage(`  ${HANDOFF_REMINDER_MARKER} 提醒`), true);
-    assert.equal(isHandoffReminderMessage("普通用户消息"), false);
-    assert.equal(isHandoffReminderMessage(`普通消息 ${HANDOFF_REMINDER_MARKER}`), false);
-    assert.equal(isHandoffReminderMessage(undefined), false);
   });
 });
 

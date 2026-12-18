@@ -85,6 +85,8 @@ describe("ORCHESTRATOR_APPEND_PROMPT", () => {
     assert.match(ORCHESTRATOR_APPEND_PROMPT, /route_delegate/);
     assert.match(ORCHESTRATOR_APPEND_PROMPT, /不.*轮询/);
     assert.match(ORCHESTRATOR_APPEND_PROMPT, /get_agent_activity/);
+    assert.match(ORCHESTRATOR_APPEND_PROMPT, /仅在用户明确要求交接时/);
+    assert.match(ORCHESTRATOR_APPEND_PROMPT, /不要自动交接/);
     assert.match(ORCHESTRATOR_APPEND_PROMPT, /config\.json/);
   });
 });

@@ -1,5 +1,10 @@
 import { defineAgentTool } from "@getpaseo/plugin/server";
-import type { AgentToolContext, AgentToolDefinition, PluginSettings } from "@getpaseo/plugin/server";
+import type {
+  AgentToolContext,
+  AgentToolDefinition,
+  PluginNotifications,
+  PluginSettings,
+} from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
   deleteMergedBranch,
@@ -10,7 +15,10 @@ import {
 import {
   assertCanDelegate,
   assertCanReview,
+  redirectTicketOrchestrators,
   resolveResumeProfile,
+  restoreTicketOrchestrators,
+  selectUnfinishedTickets,
   transitionTicketStatus,
 } from "./policy";
 import { buildDelegatedPrompt, buildHandoffPrompt } from "./prompts";
@@ -37,6 +45,7 @@ export interface RouterToolDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
   stateStore: RouterStateStore;
   paseoAccessor: RouterPaseoAccessor;
+  notifications: PluginNotifications;
   ensureReconciled: (paseo: RouterPaseo) => Promise<void>;
 }
 
@@ -133,6 +142,7 @@ async function rollbackHandoffState(
   oldId: string,
   newAgentId: string,
   previousParents: Record<string, string>,
+  previousOrchestratorAgents: Record<string, string>,
 ): Promise<void> {
   await stateStore.update((state) => {
     const map = state.orchestratorForwardMap;
@@ -145,6 +155,7 @@ async function rollbackHandoffState(
       if (run.parentAgentId !== newAgentId) continue;
       state.activeRuns[agentId] = { ...run, parentAgentId: previousParents[agentId] ?? oldId };
     }
+    state.tickets = restoreTicketOrchestrators(state.tickets, previousOrchestratorAgents);
   });
 }
 
@@ -488,6 +499,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ),
               sessions: { ...(current?.sessions ?? {}), [input.role]: session },
               ...(ticketWorkspaceId !== undefined ? { workspaceId: ticketWorkspaceId } : {}),
+              orchestratorAgentId: context.agent.id,
               reviewRounds: current?.reviewRounds ?? 0,
               ...(baseBranch !== undefined ? { baseBranch } : {}),
               ...(branchName !== undefined ? { branchName } : {}),
@@ -645,6 +657,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 { type: "turn_started", role: "review" },
                 false,
               ),
+              orchestratorAgentId: context.agent.id,
               sessions: { ...current.sessions, review: session },
               reviewRounds: current.reviewRounds + 1,
               updatedAt: now,
@@ -770,6 +783,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                   { type: "turn_started", role: input.role },
                   false,
                 ),
+                orchestratorAgentId: context.agent.id,
                 updatedAt: now,
               };
               state.activeRuns[existingSession.agentId] = run;
@@ -890,6 +904,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 false,
               ),
               sessions: { ...current.sessions, [input.role]: session },
+              orchestratorAgentId: context.agent.id,
               updatedAt: now,
             };
           });
@@ -1047,7 +1062,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     name: "route_handoff",
     title: "Handoff orchestrator",
     description:
-      "Create an independent successor orchestrator session in the same workspace and redirect managed subagent callbacks and watchdog alerts to it; the old orchestrator stays unarchived for manual archival.",
+      "Call only when the user explicitly requests a handoff; never trigger automatically. Create an independent successor orchestrator session in the same workspace and redirect managed subagent callbacks and watchdog alerts to it; the old orchestrator stays unarchived for manual archival.",
     input: z.object({
       briefing: z
         .string()
@@ -1069,6 +1084,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
       let newAgentId: string | undefined;
       let handoffCommitted = false;
       let previousParents: Record<string, string> = {};
+      let previousOrchestratorAgents: Record<string, string> = {};
       try {
         return await runExclusive(async () => {
           await deps.ensureReconciled(context.paseo);
@@ -1117,15 +1133,24 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             const nextMap = { ...currentMap, [oldId]: createdAgentId };
             state.orchestratorForwardMap = nextMap;
             const changedParents = redirectActiveRuns(state.activeRuns, nextMap, createdAgentId);
+            const redirectedTickets = redirectTicketOrchestrators(
+              state.tickets,
+              currentMap,
+              oldId,
+              createdAgentId,
+            );
+            state.tickets = redirectedTickets.tickets;
             return {
               redirectedActiveRuns: Object.keys(changedParents).length,
               previousParents: changedParents,
-              tickets: Object.values(state.tickets),
+              previousOrchestratorAgents: redirectedTickets.previousOrchestratorAgents,
+              tickets: selectUnfinishedTickets(state.tickets),
               activeRuns: Object.values(state.activeRuns),
             };
           });
           handoffCommitted = true;
           previousParents = switched.previousParents;
+          previousOrchestratorAgents = switched.previousOrchestratorAgents;
           const handoffPrompt = buildHandoffPrompt({
             briefing: input.briefing,
             oldAgentId: oldId,
@@ -1135,6 +1160,21 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           await context.paseo.agents.ref(createdAgentId).send(handoffPrompt, {
             activeTurnBehavior: "queue",
           });
+          const notificationBody = `已完成主控交接：旧主控 ${oldId} → 新主控 ${createdAgentId}，重定向活跃运行 ${switched.redirectedActiveRuns} 个。`;
+          try {
+            const result = await deps.notifications.send({
+              title: "paseo-model-router 已创建接手主控",
+              body: notificationBody,
+              open: { type: "agent", agentId: createdAgentId },
+            });
+            if (result.status !== "sent") {
+              console.warn(
+                `paseo-model-router handoff notification not sent: status=${result.status}, createdAgentId=${createdAgentId}`,
+              );
+            }
+          } catch (error) {
+            console.error("paseo-model-router handoff notification failed", error);
+          }
           return {
             text: JSON.stringify({
               oldAgentId: oldId,
@@ -1150,7 +1190,13 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         let canArchiveNewAgent = !handoffCommitted;
         if (handoffCommitted && newAgentId !== undefined) {
           try {
-            await rollbackHandoffState(deps.stateStore, oldId, newAgentId, previousParents);
+            await rollbackHandoffState(
+              deps.stateStore,
+              oldId,
+              newAgentId,
+              previousParents,
+              previousOrchestratorAgents,
+            );
             canArchiveNewAgent = true;
           } catch (rollbackError) {
             console.error("paseo-model-router handoff state rollback failed", rollbackError);

@@ -1,16 +1,19 @@
 import type {
   AgentToolContext,
   AgentToolDefinition,
+  PluginNotifications,
   PluginServerContext,
   PluginSettings,
 } from "@getpaseo/plugin/server";
-import { transitionTicketStatus } from "./policy";
+import {
+  isRoutingOrchestrator,
+  shouldKeepHandoffCooldown,
+  transitionTicketStatus,
+} from "./policy";
 import { ORCHESTRATOR_APPEND_PROMPT } from "./prompts";
 import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
 import {
-  HANDOFF_REMINDER_MARKER,
   computeContextUsagePct,
-  isHandoffReminderMessage,
   resolveOrchestratorTarget,
   shouldRemindHandoff,
 } from "../shared/handoff";
@@ -28,6 +31,7 @@ export interface RouterHookDependencies {
   watchdog: RouterWatchdog;
   tools: AgentToolDefinition[];
   paseoAccessor: RouterPaseoAccessor;
+  notifications: PluginNotifications;
 }
 
 interface MetadataCarrier {
@@ -120,29 +124,6 @@ async function readAgentLastUsage(paseo: RouterPaseo, agentId: string) {
   return handle.lastUsage ?? undefined;
 }
 
-async function isTurnConfirmedNonReminder(
-  paseo: RouterPaseo,
-  agentId: string,
-  turnId: string | null,
-): Promise<boolean> {
-  if (turnId === null) return false;
-  try {
-    const page = await paseo.agents
-      .ref(agentId)
-      .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
-    const userMessages = page.entries.filter(
-      (entry) => entry.turnId === turnId && entry.item.type === "user_message",
-    );
-    if (userMessages.length === 0) return false;
-    return userMessages.every(
-      (entry) => entry.item.type === "user_message" && !isHandoffReminderMessage(entry.item.text),
-    );
-  } catch (error) {
-    console.error("paseo-model-router read handoff reminder marker failed", error);
-    return false;
-  }
-}
-
 async function maybeRemindOrchestratorHandoff(
   deps: RouterHookDependencies,
   paseo: RouterPaseo,
@@ -153,12 +134,16 @@ async function maybeRemindOrchestratorHandoff(
   if (settings?.contextHandoff.enabled !== true) return;
   const threshold = settings.contextHandoff.thresholds.orchestrator;
   if (threshold <= 0) return;
+  const preflight = await deps.stateStore.load();
+  if (preflight.orchestratorForwardMap?.[agentId] !== undefined) return;
+  if (!isRoutingOrchestrator(preflight, agentId)) return;
   const usage = await readAgentLastUsage(paseo, agentId);
   const usagePct = computeContextUsagePct(usage);
-  if (usagePct === undefined) return;
+  if (usagePct === undefined || usagePct.pct < threshold) return;
   const nowIso = new Date(nowMs).toISOString();
-  const remind = await deps.stateStore.update((current) => {
+  const reservation = await deps.stateStore.update((current) => {
     if (current.orchestratorForwardMap?.[agentId] !== undefined) return false;
+    if (!isRoutingOrchestrator(current, agentId)) return false;
     const lastRemindedAt = current.handoffReminders?.[agentId];
     const shouldRemind = shouldRemindHandoff({
       pct: usagePct.pct,
@@ -169,15 +154,33 @@ async function maybeRemindOrchestratorHandoff(
     });
     if (!shouldRemind) return false;
     current.handoffReminders = { ...(current.handoffReminders ?? {}), [agentId]: nowIso };
-    return true;
+    return { previousRemindedAt: lastRemindedAt };
   });
-  if (!remind) return;
-  const message = `${HANDOFF_REMINDER_MARKER} [上下文提醒] 主控上下文已达 ${usagePct.pct}%（${usagePct.used}/${usagePct.max}，阈值 ${threshold}%），建议整理交接简报（含目标、进展、决策、约束与待办）后调用 route_handoff({ briefing }) 交接给新主控。`;
+  if (reservation === false) return;
+  const body = `[上下文提醒] 主控上下文已达 ${usagePct.pct}%（${usagePct.used}/${usagePct.max}，阈值 ${threshold}%）。可继续依赖 Provider 原生压缩、新开会话，或显式要求主控调用 route_handoff({ briefing }) 交接给新主控。`;
+  let keepCooldown = false;
   try {
-    await paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" });
+    const result = await deps.notifications.send({
+      title: "paseo-model-router 上下文提醒",
+      body,
+      open: { type: "agent", agentId },
+    });
+    keepCooldown = shouldKeepHandoffCooldown(result.status);
   } catch (error) {
     console.error("paseo-model-router orchestrator handoff reminder failed", error);
   }
+  if (keepCooldown) return;
+  await deps.stateStore.update((current) => {
+    const reminders = current.handoffReminders;
+    if (reminders === undefined || reminders[agentId] !== nowIso) return;
+    const { [agentId]: _reserved, ...rest } = reminders;
+    if (reservation.previousRemindedAt !== undefined) {
+      current.handoffReminders = { ...rest, [agentId]: reservation.previousRemindedAt };
+      return;
+    }
+    if (Object.keys(rest).length > 0) current.handoffReminders = rest;
+    else delete current.handoffReminders;
+  });
 }
 
 async function buildSubagentHandoffReminder(
@@ -330,7 +333,6 @@ export function registerRouterHooks(
       const now = new Date().toISOString();
       if (!isDelegated(agent)) {
         if (outcome.kind !== "completed") return;
-        if (!(await isTurnConfirmedNonReminder(context.paseo, agent.id, turnId))) return;
         await maybeRemindOrchestratorHandoff(
           deps,
           context.paseo,

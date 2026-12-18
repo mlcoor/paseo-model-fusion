@@ -39,7 +39,7 @@ export const ORCHESTRATOR_APPEND_PROMPT = [
   "派发后立即停止本轮并等待回调；同批只返回部分结果时继续停轮等待剩余。",
   "不要轮询、重复查询或重复修改同一工单。",
   "收到看门狗告警时先查 get_agent_activity，再决定继续等待、纠偏、cancel_agent 重建或挂起。",
-  "收到上下文阈值提醒时整理交接简报（目标、进展、决策、约束与待办），调用 route_handoff({ briefing }) 交接给新主控。",
+  "仅在用户明确要求交接时，整理交接简报（目标、进展、决策、约束与待办）并调用 route_handoff({ briefing }) 交接给新主控；不要自动交接。",
   "遵守用户授权边界，不修改 ~/.paseo/config.json。",
 ].join("\n");
 

@@ -24,6 +24,7 @@ export default function contribute(server: PluginServerContext) {
     settings,
     stateStore,
     paseoAccessor,
+    notifications: server.notifications,
     ensureReconciled: (paseo) => watchdog.ensureReconciled(paseo),
   });
   const disposeHooks = registerRouterHooks(server, {
@@ -32,6 +33,7 @@ export default function contribute(server: PluginServerContext) {
     watchdog,
     tools,
     paseoAccessor,
+    notifications: server.notifications,
   });
 
   watchdog.start();

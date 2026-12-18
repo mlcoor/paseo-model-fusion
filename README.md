@@ -18,7 +18,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 - `server/prompts.ts`：委派提示词、告警文案、主控追加提示词与交接提示词。
 - `server/cleanup.ts`：纯 git 核查与 `worktree list --porcelain` 解析。
 - `server/tools.ts`：`route_delegate`、`route_review`、`route_resume`、`route_cleanup`、`route_status`、`route_handoff` 六个工具。
-- `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；转发回调与看门狗告警按 `orchestratorForwardMap` 解析最新主控，并按角色阈值触发上下文 handoff 提醒。
+- `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；转发回调与看门狗告警按 `orchestratorForwardMap` 解析最新主控，主控达阈值时发送桌面通知，子会话达阈值时在完成摘要附带续办提醒。
 - `server/watchdog.ts`：看门狗定时器、静默/超时/失败检测与告警发送。
 
 ## 工单状态语义
@@ -65,14 +65,14 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 ### 上下文 Handoff
 
-- 主控在 `agent.turn.after` 完成且上下文占比达到 `contextHandoff.thresholds.orchestrator`（默认 80%，`0` 表示禁用）时，通过排队消息提醒整理交接简报并调用 `route_handoff({ briefing })`；同一会话在 `cooldownMinutes`（默认 10）内只提醒一次。
-- 已通过 `route_handoff` 移交的旧主控（`orchestratorForwardMap` 中已存在）不再收到重复提醒。子会话在完成摘要末尾按各自角色阈值（`research` / `plan` / `impl` / `review`，默认 80%，`0` 表示禁用）附带 `route_resume(..., recreate: true)` 续办提醒。
-- `route_handoff` 读取当前主控快照并在同一工作区通过 `paseo.workspaces.ref(workspaceId).agents.create(...)` 创建独立新主控（省略 `parent`、不写 `delegated` 标签），再原子更新 `state.json` 的 `orchestratorForwardMap` 与 `activeRuns.parentAgentId`，使后续子会话回调与看门狗告警自动转给新主控，并在结果中返回重定向的 `redirectedActiveRuns` 数量。
+- 主控在 `agent.turn.after` 完成且上下文占比达到 `contextHandoff.thresholds.orchestrator`（默认 80%，`0` 表示禁用）时，仅发送桌面通知（标题 `paseo-model-router 上下文提醒`），提示当前用量与阈值，可选择依赖 Provider 原生压缩、新开会话，或显式要求主控调用 `route_handoff({ briefing })`；不会向主控注入消息、自动唤醒或自动交接。通知仅在参与路由的主控（存在活跃子运行、未完成工单归属或继任映射，且尚未移交）上触发，并在 `cooldownMinutes`（默认 10）内至多发送一次。主控提醒受 Paseo 通知状态影响：仅在 `sent` 或 `deduplicated` 时消耗冷却；窗口聚焦导致 `suppressed`、限流 `rate_limited` 或发送异常时，会按 CAS 校验回滚冷却占位以便后续重试（慢失败不会覆盖后续通知写入的新时间戳）。
+- 已通过 `route_handoff` 移交的旧主控（`orchestratorForwardMap` 中已存在）不再收到重复通知。子会话完成回合后在转发摘要末尾按各自角色阈值（`research` / `plan` / `impl` / `review`，默认 80%，`0` 表示禁用）附带 `route_resume(..., recreate: true)` 续办提醒。
+- `route_handoff` 仅在用户明确要求交接时调用，工具描述已禁止自动触发。它读取当前主控快照并在同一工作区通过 `paseo.workspaces.ref(workspaceId).agents.create(...)` 创建独立新主控（省略 `parent`、不写 `delegated` 标签），再原子更新 `state.json` 的 `orchestratorForwardMap`、`activeRuns.parentAgentId` 以及指向原主控链路的未完成工单 `orchestratorAgentId`，使后续子会话回调与看门狗告警自动转给新主控，并在结果中返回重定向的 `redirectedActiveRuns` 数量。交接简报快照只包含未完成工单，不包含历史 `completed` 工单；交接成功后发送 `paseo-model-router 已创建接手主控` 桌面通知（含旧/新 `agentId` 与重定向活跃运行数）。该完成通知仅在 `sent` 时确认送达，返回 `suppressed` / `deduplicated` / `rate_limited` 时记录告警日志，发送异常时记录错误日志；通知未送达均不触发交接状态回滚，交接结果保留。
 - 与 Paseo 原生行为隔离：不调用 `detach()`，不修改 `paseo.parent-agent-id` 标签，不修改 `finish-subscriptions.json`，不拦截原生 `create_agent` 或 `/paseo-handoff`，也不归档旧主控或其工作区；旧主控需手动归档，UI 上已运行的 Subagents 轨道仍留在旧主控下。
 
 ## 配置
 
-配置由插件设置管理，包含 `limits`、`watchdog`、`roles`、`roleFallbacks` 与 `contextHandoff` 五组；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖，`contextHandoff` 的 `enabled` 默认开启、`cooldownMinutes` 默认 10，5 个角色阈值默认均为 80 且支持 0–100 局部覆盖（0 表示该角色禁用）。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值、各角色备用模型列表（添加、上移、下移、删除）与上下文 Handoff 开关、冷却和角色阈值，并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod schema 严格校验 v1 格式，新增的 `fallbackUsed`、`fallbackReason`、`triedProfiles` 均为可选字段，兼容既有 v1 状态文件；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
+配置由插件设置管理，包含 `limits`、`watchdog`、`roles`、`roleFallbacks` 与 `contextHandoff` 五组；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖，`contextHandoff` 的 `enabled` 默认开启、`cooldownMinutes` 默认 10，5 个角色阈值默认均为 80 且支持 0–100 局部覆盖（0 表示该角色禁用）。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值、各角色备用模型列表（添加、上移、下移、删除）与上下文 Handoff 开关、冷却和角色阈值，并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod schema 严格校验 v1 格式，新增的 `fallbackUsed`、`fallbackReason`、`triedProfiles` 及工单 `orchestratorAgentId` 均为可选字段，兼容既有 v1 状态文件；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
 
 ## 开发
 

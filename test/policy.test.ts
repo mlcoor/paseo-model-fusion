@@ -4,10 +4,15 @@ import {
   assertCanDelegate,
   assertCanReview,
   countActiveByBucket,
+  isRoutingOrchestrator,
+  redirectTicketOrchestrators,
   resolveResumeProfile,
+  restoreTicketOrchestrators,
+  selectUnfinishedTickets,
+  shouldKeepHandoffCooldown,
   transitionTicketStatus,
 } from "../server/policy.ts";
-import type { ActiveRun, RoleProfile, TicketRecord } from "../server/types.ts";
+import type { ActiveRun, RoleProfile, RouterState, TicketRecord } from "../server/types.ts";
 
 const limits = {
   maxConcurrentWriteReview: 2,
@@ -45,6 +50,16 @@ function makeTicket(overrides: Partial<TicketRecord> = {}): TicketRecord {
   };
 }
 
+function makeState(overrides: Partial<RouterState> = {}): RouterState {
+  return {
+    version: 1,
+    tickets: {},
+    activeRuns: {},
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
 const baseProfile: RoleProfile = {
   provider: "pi",
   model: "magpie/group/deepseep-flash",
@@ -60,6 +75,187 @@ describe("countActiveByBucket", () => {
       makeRun("d", "review"),
     ];
     assert.deepEqual(countActiveByBucket(runs), { research: 2, writeReview: 2 });
+  });
+});
+
+describe("isRoutingOrchestrator", () => {
+  it("returns false for a plain non-routing conversation", () => {
+    assert.equal(isRoutingOrchestrator(makeState(), "plain"), false);
+  });
+
+  it("matches an active run whose resolved parent is the agent", () => {
+    const run = { ...makeRun("a", "research"), parentAgentId: "orch" };
+    assert.equal(
+      isRoutingOrchestrator(makeState({ activeRuns: { a: run } }), "orch"),
+      true,
+    );
+    assert.equal(
+      isRoutingOrchestrator(
+        makeState({
+          activeRuns: { a: run },
+          orchestratorForwardMap: { orch: "successor" },
+        }),
+        "orch",
+      ),
+      false,
+    );
+    assert.equal(
+      isRoutingOrchestrator(
+        makeState({
+          activeRuns: { a: run },
+          orchestratorForwardMap: { orch: "successor" },
+        }),
+        "successor",
+      ),
+      true,
+    );
+  });
+
+  it("ignores runs without a parent and matches non-completed ticket ownership", () => {
+    const rootRun = { ...makeRun("a", "research"), parentAgentId: null };
+    assert.equal(
+      isRoutingOrchestrator(makeState({ activeRuns: { a: rootRun } }), "orch"),
+      false,
+    );
+    const openTicket = makeTicket({ status: "running", orchestratorAgentId: "orch" });
+    assert.equal(
+      isRoutingOrchestrator(makeState({ tickets: { "T-1": openTicket } }), "orch"),
+      true,
+    );
+    assert.equal(
+      isRoutingOrchestrator(
+        makeState({
+          tickets: { "T-1": openTicket },
+          orchestratorForwardMap: { orch: "successor" },
+        }),
+        "orch",
+      ),
+      false,
+    );
+    assert.equal(
+      isRoutingOrchestrator(
+        makeState({
+          tickets: { "T-1": openTicket },
+          orchestratorForwardMap: { orch: "successor" },
+        }),
+        "successor",
+      ),
+      true,
+    );
+  });
+
+  it("ignores completed tickets and tickets without ownership", () => {
+    const completed = makeTicket({ status: "completed", orchestratorAgentId: "orch" });
+    const unowned = makeTicket({ status: "running" });
+    assert.equal(
+      isRoutingOrchestrator(makeState({ tickets: { "T-1": completed, "T-2": unowned } }), "orch"),
+      false,
+    );
+  });
+
+  it("matches successors referenced by orchestratorForwardMap values", () => {
+    const state = makeState({ orchestratorForwardMap: { old: "new" } });
+    assert.equal(isRoutingOrchestrator(state, "new"), true);
+    assert.equal(isRoutingOrchestrator(state, "old"), false);
+    assert.equal(isRoutingOrchestrator(state, "other"), false);
+  });
+
+  it("excludes transferred orchestrators in a multi-hop chain", () => {
+    const run = { ...makeRun("a", "research"), parentAgentId: "A" };
+    const ticket = makeTicket({ status: "running", orchestratorAgentId: "A" });
+    const state = makeState({
+      activeRuns: { a: run },
+      tickets: { "T-1": ticket },
+      orchestratorForwardMap: { A: "B", B: "C" },
+    });
+    assert.equal(isRoutingOrchestrator(state, "A"), false);
+    assert.equal(isRoutingOrchestrator(state, "B"), false);
+    assert.equal(isRoutingOrchestrator(state, "C"), true);
+  });
+});
+
+describe("shouldKeepHandoffCooldown", () => {
+  it("keeps cooldown only for sent and deduplicated notifications", () => {
+    assert.equal(shouldKeepHandoffCooldown("sent"), true);
+    assert.equal(shouldKeepHandoffCooldown("deduplicated"), true);
+    assert.equal(shouldKeepHandoffCooldown("suppressed"), false);
+    assert.equal(shouldKeepHandoffCooldown("rate_limited"), false);
+  });
+});
+
+describe("selectUnfinishedTickets", () => {
+  it("keeps every status except completed", () => {
+    const tickets = {
+      "T-open": makeTicket({ ticketId: "T-open", status: "open" }),
+      "T-running": makeTicket({ ticketId: "T-running", status: "running" }),
+      "T-review": makeTicket({ ticketId: "T-review", status: "review" }),
+      "T-suspended": makeTicket({ ticketId: "T-suspended", status: "suspended" }),
+      "T-failed": makeTicket({ ticketId: "T-failed", status: "failed" }),
+      "T-completed": makeTicket({ ticketId: "T-completed", status: "completed" }),
+    };
+    assert.deepEqual(
+      selectUnfinishedTickets(tickets).map((ticket) => ticket.ticketId),
+      ["T-open", "T-running", "T-review", "T-suspended", "T-failed"],
+    );
+  });
+});
+
+describe("redirectTicketOrchestrators", () => {
+  it("redirects unfinished tickets owned by the old orchestrator chain only", () => {
+    const tickets = {
+      "T-running": makeTicket({
+        ticketId: "T-running",
+        status: "running",
+        orchestratorAgentId: "A",
+      }),
+      "T-open": makeTicket({
+        ticketId: "T-open",
+        status: "open",
+        orchestratorAgentId: "B",
+      }),
+      "T-completed": makeTicket({
+        ticketId: "T-completed",
+        status: "completed",
+        orchestratorAgentId: "A",
+      }),
+      "T-other": makeTicket({
+        ticketId: "T-other",
+        status: "running",
+        orchestratorAgentId: "X",
+      }),
+      "T-unowned": makeTicket({ ticketId: "T-unowned", status: "running" }),
+    };
+    const result = redirectTicketOrchestrators(tickets, { A: "B" }, "B", "C");
+    assert.equal(result.tickets["T-running"]?.orchestratorAgentId, "C");
+    assert.equal(result.tickets["T-open"]?.orchestratorAgentId, "C");
+    assert.equal(result.tickets["T-completed"]?.orchestratorAgentId, "A");
+    assert.equal(result.tickets["T-other"]?.orchestratorAgentId, "X");
+    assert.equal(result.tickets["T-unowned"]?.orchestratorAgentId, undefined);
+    assert.deepEqual(result.previousOrchestratorAgents, {
+      "T-running": "A",
+      "T-open": "B",
+    });
+  });
+});
+
+describe("restoreTicketOrchestrators", () => {
+  it("restores previous owners and removes keys that were previously absent", () => {
+    const redirected = makeTicket({
+      ticketId: "T-1",
+      status: "running",
+      orchestratorAgentId: "C",
+    });
+    const previouslyAbsent = makeTicket({
+      ticketId: "T-2",
+      status: "running",
+      orchestratorAgentId: "C",
+    });
+    const restored = restoreTicketOrchestrators(
+      { "T-1": redirected, "T-2": previouslyAbsent },
+      { "T-1": "A", "T-2": undefined },
+    );
+    assert.equal(restored["T-1"]?.orchestratorAgentId, "A");
+    assert.equal("orchestratorAgentId" in (restored["T-2"] ?? {}), false);
   });
 });
 

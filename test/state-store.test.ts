@@ -193,6 +193,7 @@ describe("createFileStateStore", () => {
               },
             },
             workspaceId: "ws-1",
+            orchestratorAgentId: "agent-orchestrator",
             reviewRounds: 2,
             baseBranch: "refs/heads/main",
             branchName: "feat/x",
@@ -271,6 +272,26 @@ describe("createFileStateStore", () => {
       assert.equal(loaded.version, 1);
       assert.equal(loaded.orchestratorForwardMap, undefined);
       assert.equal(loaded.handoffReminders, undefined);
+      assert.deepEqual(loaded.tickets, {});
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads and writes optional orchestratorAgentId while keeping legacy tickets valid", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const store = createFileStateStore(filePath);
+      await store.upsertTicket({
+        ...makeTicket("T-owned"),
+        orchestratorAgentId: "orch-1",
+      });
+      await store.upsertTicket(makeTicket("T-legacy"));
+
+      const reloaded = createFileStateStore(filePath);
+      assert.equal((await reloaded.getTicket("T-owned"))?.orchestratorAgentId, "orch-1");
+      assert.equal((await reloaded.getTicket("T-legacy"))?.orchestratorAgentId, undefined);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

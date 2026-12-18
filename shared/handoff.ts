@@ -1,10 +1,3 @@
-export const HANDOFF_REMINDER_MARKER = "[paseo-model-router:handoff-reminder]";
-
-export function isHandoffReminderMessage(text: string | undefined | null): boolean {
-  if (typeof text !== "string") return false;
-  return text.trimStart().startsWith(HANDOFF_REMINDER_MARKER);
-}
-
 export interface ContextUsageLike {
   contextWindowUsedTokens?: number | null;
   contextWindowMaxTokens?: number | null;

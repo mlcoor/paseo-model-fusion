@@ -65,8 +65,8 @@ const NUMBER_FIELD_DEFS = [
   { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "单轮运行超过后触发轮次超时告警", integer: false },
   { key: "watchdog.maxConsecutiveFailures", label: "连续失败阈值", hint: "连续失败达到该次数后升级告警", integer: true },
   { key: "watchdog.alertCooldownMinutes", label: "告警冷却（分钟）", hint: "同一告警在该时间窗内只发送一次", integer: false },
-  { key: "contextHandoff.cooldownMinutes", label: "Handoff 冷却（分钟）", hint: "同一会话在该时间窗内最多收到一次上下文提醒", integer: false },
-  { key: "contextHandoff.thresholds.orchestrator", label: "主控阈值 (%)", hint: "主控上下文占比达到该值时提醒交接；0 表示禁用", integer: true, allowZero: true, max: 100 },
+  { key: "contextHandoff.cooldownMinutes", label: "Handoff 冷却（分钟）", hint: "同一主控或子会话在该时间窗内最多收到一次上下文提醒", integer: false },
+  { key: "contextHandoff.thresholds.orchestrator", label: "主控阈值 (%)", hint: "仅参与路由的主控上下文占比达到该值时发送桌面通知，不自动唤醒或交接；0 表示禁用", integer: true, allowZero: true, max: 100 },
   { key: "contextHandoff.thresholds.research", label: "调研阈值 (%)", hint: "research 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
   { key: "contextHandoff.thresholds.plan", label: "规划阈值 (%)", hint: "plan 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
   { key: "contextHandoff.thresholds.impl", label: "实现阈值 (%)", hint: "impl 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
@@ -649,7 +649,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="启用上下文 Handoff"
-            hint="按角色阈值提醒主控交接或子会话续办；0 表示该角色禁用"
+            hint="仅参与路由的主控达阈值时发送桌面通知，不自动唤醒或交接；子会话达阈值时在完成摘要附带续办提醒；0 表示该角色禁用"
             value={draft.contextHandoff.enabled}
             onValueChange={setContextHandoffEnabled}
           />
