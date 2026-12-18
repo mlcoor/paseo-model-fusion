@@ -1,12 +1,16 @@
 # paseo-model-router
 
-Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务路由到不同模型，并通过看门狗监控活跃运行。当前已实现路由工具、状态持久化、生命周期 Hook 与看门狗检测。
+Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务路由到不同模型，并通过看门狗监控活跃运行。当前已实现路由工具、状态持久化、生命周期 Hook、看门狗检测与设置页面。
 
 ## 目录结构
 
-- `index.server.ts`：组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
-- `server/types.ts`：领域类型与标签常量。
-- `server/settings.ts`：v1 配置 schema 与默认值。
+- `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
+- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面。
+- `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId，并编辑 `limits` 与 `watchdog`。
+- `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与默认值。
+- `shared/role-options.ts`：角色下拉级联纯函数（provider/model 切换回退与自定义值保留）。
+- `server/types.ts`：领域类型与标签常量（再导出共享角色类型）。
+- `server/settings.ts`：再导出共享配置定义，保持服务端既有导入路径。
 - `server/state-store.ts`：状态存储接口与原子文件实现。
 - `server/policy.ts`：并发、审查与恢复升级策略纯函数。
 - `server/prompts.ts`：委派提示词、告警文案与主控追加提示词。
@@ -25,7 +29,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 ## 配置
 
-配置由插件设置管理，包含 `limits`、`watchdog` 与 `roles` 三组；`roles` 支持只覆盖单个角色。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。
+配置由插件设置管理，包含 `limits`、`watchdog` 与 `roles` 三组；`roles` 支持只覆盖单个角色。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。
 
 ## 开发
 

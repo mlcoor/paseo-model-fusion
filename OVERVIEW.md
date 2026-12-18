@@ -1,14 +1,18 @@
 # 模型路由
 
-`paseo-model-router` 是 Paseo 的服务端插件，按角色把委派任务路由到不同模型，并对活跃运行做看门狗监控。当前已实现 Phase 1（路由工具、状态持久化、Hook）、Phase 2（看门狗）与 Phase 3（`route_cleanup` 安全回收），并提供基础单元测试。
+`paseo-model-router` 是 Paseo 的服务端插件，按角色把委派任务路由到不同模型，并对活跃运行做看门狗监控。当前已实现 Phase 1（路由工具、状态持久化、Hook）、Phase 2（看门狗）与 Phase 3（`route_cleanup` 安全回收），并提供设置页面与基础单元测试。
 
 ## 模块结构
 
 | 模块 | 职责 |
 | --- | --- |
-| `index.server.ts` | 组合根：注册配置、创建状态存储/工具/看门狗、挂载 hook，返回统一清理函数 |
+| `index.server.ts` | 服务端组合根：注册配置、创建状态存储/工具/看门狗、挂载 hook，返回统一清理函数 |
+| `index.client.tsx` | 客户端入口：向 Paseo 注册“模型路由”设置页面 |
+| `client/views/RouterSettingsScreen.tsx` | 设置页面：4 个角色的 provider/model/modeId/thinkingOptionId 级联配置，以及 `limits`、`watchdog` 编辑、保存与恢复默认 |
+| `shared/settings.ts` | 客户端与服务端共享的 v1 配置 schema、角色常量、`RoleProfile` 与默认值 |
+| `shared/role-options.ts` | 角色下拉选项与级联回退纯函数 |
 | `server/types.ts` | 领域类型与常量：角色、工单、会话、活跃运行、状态、告警类型、标签键 |
-| `server/settings.ts` | 基于 `defineSettings` 与 Zod 的 v1 配置定义，支持单角色局部覆盖 |
+| `server/settings.ts` | 再导出共享配置定义，兼容服务端既有导入路径 |
 | `server/state-store.ts` | `RouterStateStore` 接口与原子文件存储实现（目录自动创建、串行队列） |
 | `server/policy.ts` | 纯函数策略：并发分桶、委派/审查校验、恢复 Profile 锁定与升级确认 |
 | `server/prompts.ts` | 委派提示词、看门狗告警与主控追加提示词 |
@@ -33,7 +37,7 @@
 - `watchdog`：`enabled`（true）、`pollIntervalMinutes`（2）、`silenceTimeoutMinutes`（20）、`maxTurnMinutes`（120）、`maxConsecutiveFailures`（3）、`alertCooldownMinutes`（30）、`forwardCompletion`（true）
 - `roles`：`research`、`plan`、`impl`、`review` 各自的 `provider`、`model`、可选 `modeId`、`thinkingOptionId`、`features`
 
-插件状态保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，不自动修改 `~/.paseo/config.json`。
+插件状态保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，不自动修改 `~/.paseo/config.json`。设置页面位于 `Settings → Plugins → 模型路由`，可读取当前主机的 provider/模型/模式/思考档位目录，按角色级联配置并保存或恢复默认。
 
 ## 开发与测试
 

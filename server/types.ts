@@ -1,14 +1,6 @@
-export const ROUTER_ROLES = ["research", "plan", "impl", "review"] as const;
+import type { RoleProfile, RouterRole } from "../shared/settings.ts";
 
-export type RouterRole = (typeof ROUTER_ROLES)[number];
-
-export interface RoleProfile {
-  provider: string;
-  model: string;
-  modeId?: string;
-  thinkingOptionId?: string;
-  features?: Record<string, unknown>;
-}
+export { ROUTER_ROLES, type RoleProfile, type RouterRole } from "../shared/settings.ts";
 
 export interface TicketSession {
   agentId: string;
