@@ -6,10 +6,8 @@ import type {
 } from "@getpaseo/plugin/server";
 import { transitionTicketStatus } from "./policy";
 import {
-  buildCompactOrchestratorInstructions,
-  buildFullOrchestratorInstructions,
+  buildOrchestratorInstructions,
   REPORT_LIMITS,
-  resolveEffectiveInstructionMode,
 } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
@@ -176,18 +174,10 @@ export function registerRouterHooks(
       const settings = await readSettingsOrDefault(deps.settings);
       // Paseo 0.21.6 reports capabilities.tools=false for pi even though pi receives mcp__paseo tools.
       const tools = [...request.tools, ...deps.tools];
-      let appendSystemPrompt = request.appendSystemPrompt;
-      if (request.capabilities.appendSystemPrompt) {
-        const mode = resolveEffectiveInstructionMode(
-          settings.instructionMode,
-          request.metadata[ROUTER_LABELS.fullGuide],
-        );
-        if (mode === "full") {
-          appendSystemPrompt = [...(request.appendSystemPrompt ?? []), buildFullOrchestratorInstructions(settings)];
-        } else if (mode === "compact") {
-          appendSystemPrompt = [...(request.appendSystemPrompt ?? []), buildCompactOrchestratorInstructions(settings)];
-        }
-      }
+      const appendSystemPrompt =
+        settings.autoInstructions && request.capabilities.appendSystemPrompt
+          ? [...(request.appendSystemPrompt ?? []), buildOrchestratorInstructions(settings)]
+          : request.appendSystemPrompt;
       return { ...request, tools, appendSystemPrompt };
     }),
   );

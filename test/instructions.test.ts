@@ -6,15 +6,10 @@ import {
   ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
   ROUTER_TOOL_NAMES,
-  buildCompactOrchestratorInstructions,
-  buildFullOrchestratorInstructions,
+  buildOrchestratorInstructions,
   buildSlashCommandPrompt,
-  formatInstructionModeName,
-  formatInstructionModePillLabel,
   formatReportLimitText,
   parseRouterSettingsOrDefault,
-  resolveEffectiveInstructionMode,
-  toggleFullGuideOverride,
 } from "../shared/instructions.ts";
 import {
   DEFAULT_ROUTER_SETTINGS,
@@ -24,7 +19,7 @@ import {
 } from "../shared/settings.ts";
 
 const customSettings: RouterSettings = routerSettingsSchema.parse({
-  instructionMode: "off",
+  autoInstructions: false,
   limits: {
     maxConcurrentWriteReview: 3,
     maxConcurrentResearch: 4,
@@ -68,50 +63,8 @@ describe("formatReportLimitText", () => {
   });
 });
 
-describe("instruction mode labels", () => {
-  it("renders pill labels by effective level", () => {
-    assert.equal(formatInstructionModePillLabel("full"), "路由指引：完整");
-    assert.equal(formatInstructionModePillLabel("compact"), "路由指引：精简");
-    assert.equal(formatInstructionModePillLabel("off"), "路由指引：关");
-  });
-
-  it("renders mode names for toasts", () => {
-    assert.equal(formatInstructionModeName("full"), "完整");
-    assert.equal(formatInstructionModeName("compact"), "精简");
-    assert.equal(formatInstructionModeName("off"), "关闭");
-  });
-});
-
-describe("buildCompactOrchestratorInstructions", () => {
-  it("stays compact and embeds dynamic limits and report text", () => {
-    const text = buildCompactOrchestratorInstructions(customSettings);
-    const lines = text.split("\n");
-    assert.ok(lines.length >= 8 && lines.length <= 12, `unexpected line count ${lines.length}`);
-    assertAllToolNames(text);
-    assert.ok(text.includes(String(customSettings.limits.maxConcurrentWriteReview)));
-    assert.ok(text.includes(String(customSettings.limits.maxConcurrentResearch)));
-    assert.ok(text.includes(String(customSettings.limits.maxReviewRounds)));
-    assert.ok(text.includes(formatReportLimitText()));
-    assert.ok(text.includes(`/${ROUTER_SLASH_COMMAND_NAME}`));
-  });
-
-  it("covers delegation, waiting, watchdog, upgrade, and recovery rules", () => {
-    const text = buildCompactOrchestratorInstructions(customSettings);
-    assert.ok(text.includes("[Delegated Subagent]"));
-    assert.match(text, /不轮询/);
-    assert.match(text, /get_agent_activity/);
-    assert.match(text, /approvedUpgrade: true/);
-    assert.match(text, /config\.json/);
-  });
-
-  it("reflects custom concurrency numbers", () => {
-    const text = buildCompactOrchestratorInstructions(customSettings);
-    assert.match(text, /单主控写入与审查并发上限 3/);
-    assert.match(text, /调研并发上限 4/);
-    assert.match(text, /复审上限 2 轮/);
-  });
-
-  it("exposes the five router tools and the full-guide metadata label", () => {
+describe("shared instruction constants", () => {
+  it("exposes the five router tools, labels, and slash command name", () => {
     assert.deepEqual(ROUTER_TOOL_NAMES, {
       delegate: "route_delegate",
       review: "route_review",
@@ -119,13 +72,18 @@ describe("buildCompactOrchestratorInstructions", () => {
       status: "route_status",
       cleanup: "route_cleanup",
     });
-    assert.equal(ROUTER_LABELS.fullGuide, "paseo-model-router.full-guide");
+    assert.deepEqual(ROUTER_LABELS, {
+      delegated: "paseo-model-router.delegated",
+      ticket: "paseo-model-router.ticket",
+      role: "paseo-model-router.role",
+    });
+    assert.equal(ROUTER_SLASH_COMMAND_NAME, "paseo-model-routing");
   });
 });
 
-describe("buildFullOrchestratorInstructions", () => {
+describe("buildOrchestratorInstructions", () => {
   it("includes every tool name and role with a rendered role table", () => {
-    const text = buildFullOrchestratorInstructions(customSettings);
+    const text = buildOrchestratorInstructions(customSettings);
     assertAllToolNames(text);
     assertAllRoles(text);
     for (const role of ROUTER_ROLES) {
@@ -138,7 +96,7 @@ describe("buildFullOrchestratorInstructions", () => {
   });
 
   it("derives every number from settings instead of hardcoding defaults", () => {
-    const text = buildFullOrchestratorInstructions(customSettings);
+    const text = buildOrchestratorInstructions(customSettings);
     assert.match(text, /单主控写入与审查并发上限 3/);
     assert.match(text, /调研并发上限 4/);
     assert.match(text, /复审上限 2 轮/);
@@ -146,22 +104,24 @@ describe("buildFullOrchestratorInstructions", () => {
     assert.match(text, /单轮超过 90 分钟/);
     assert.match(text, /连续失败 4 次/);
     assert.match(text, /配额阈值 15%/);
+    assert.match(text, /config\.json/);
   });
 
   it("marks the watchdog as disabled when settings disable it", () => {
-    const text = buildFullOrchestratorInstructions(disabledSettings);
+    const text = buildOrchestratorInstructions(disabledSettings);
     assert.match(text, /看门狗已关闭/);
     assert.doesNotMatch(text, /看门狗已启用/);
   });
 
   it("omits the fallback hint without fallbacks or a quota threshold", () => {
-    const text = buildFullOrchestratorInstructions(disabledSettings);
+    const text = buildOrchestratorInstructions(disabledSettings);
     assert.doesNotMatch(text, /useFallback: true/);
   });
 
-  it("mentions useFallback only when fallbacks or a quota threshold are configured", () => {
-    const text = buildFullOrchestratorInstructions(customSettings);
-    assert.match(text, /useFallback: true/);
+  it("mentions useFallback and review-specific recovery paths when configured", () => {
+    const text = buildOrchestratorInstructions(customSettings);
+    assert.match(text, /route_review\(\.\.\., recreate: true, useFallback: true\)/);
+    assert.match(text, /route_review\(\.\.\., recreate: true\)/);
     assert.match(text, /refs\/heads\/<branch>/);
     assert.match(text, /origin\/<branch>/);
     assert.match(text, /\.planning\/<PLAN_ID>\//);
@@ -172,16 +132,16 @@ describe("buildFullOrchestratorInstructions", () => {
 });
 
 describe("buildSlashCommandPrompt", () => {
-  it("appends trimmed args to the full instructions", () => {
+  it("appends trimmed args to the instructions", () => {
     const text = buildSlashCommandPrompt(customSettings, "  修复登录流程  ");
-    assert.ok(text.startsWith(buildFullOrchestratorInstructions(customSettings)));
+    assert.ok(text.startsWith(buildOrchestratorInstructions(customSettings)));
     assert.ok(text.endsWith("\n\n修复登录流程"));
     assert.doesNotMatch(text, /请简短确认已加载模型路由指引/);
   });
 
   it("falls back to an acknowledgement request for empty args", () => {
     const text = buildSlashCommandPrompt(customSettings, "   ");
-    assert.ok(text.startsWith(buildFullOrchestratorInstructions(customSettings)));
+    assert.ok(text.startsWith(buildOrchestratorInstructions(customSettings)));
     assert.ok(text.endsWith("\n\n请简短确认已加载模型路由指引，并等待下一步任务。"));
   });
 });
@@ -205,39 +165,14 @@ describe("parseRouterSettingsOrDefault", () => {
     const fromRpc = parseRouterSettingsOrDefault({
       status: "ready",
       revision: "r1",
-      values: { limits: { maxReviewRounds: 3 }, instructionMode: "full" },
+      values: { limits: { maxReviewRounds: 3 }, autoInstructions: false },
     });
     assert.equal(fromRpc.limits.maxReviewRounds, 3);
-    assert.equal(fromRpc.instructionMode, "full");
+    assert.equal(fromRpc.autoInstructions, false);
 
     const fromRaw = parseRouterSettingsOrDefault({ limits: { maxConcurrentResearch: 9 } });
     assert.equal(fromRaw.limits.maxConcurrentResearch, 9);
-    assert.equal(fromRaw.instructionMode, "compact");
+    assert.equal(fromRaw.autoInstructions, true);
     assert.equal(fromRaw.limits.maxConcurrentWriteReview, 5);
-  });
-});
-
-describe("resolveEffectiveInstructionMode and toggleFullGuideOverride", () => {
-  it("resolves metadata true/false overrides and falls back to settings mode", () => {
-    assert.equal(resolveEffectiveInstructionMode("off", true), "full");
-    assert.equal(resolveEffectiveInstructionMode("compact", true), "full");
-    assert.equal(resolveEffectiveInstructionMode("full", false), "off");
-    assert.equal(resolveEffectiveInstructionMode("compact", false), "off");
-    assert.equal(resolveEffectiveInstructionMode("off", undefined), "off");
-    assert.equal(resolveEffectiveInstructionMode("compact", null), "compact");
-    assert.equal(resolveEffectiveInstructionMode("full", "unexpected"), "full");
-  });
-
-  it("toggles between full and non-full in one step for every default mode", () => {
-    assert.equal(toggleFullGuideOverride("off", undefined), true);
-    assert.equal(toggleFullGuideOverride("off", true), null);
-
-    assert.equal(toggleFullGuideOverride("compact", undefined), true);
-    assert.equal(toggleFullGuideOverride("compact", true), null);
-    assert.equal(toggleFullGuideOverride("compact", false), true);
-
-    assert.equal(toggleFullGuideOverride("full", undefined), false);
-    assert.equal(toggleFullGuideOverride("full", false), true);
-    assert.equal(toggleFullGuideOverride("full", true), false);
   });
 });

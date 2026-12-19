@@ -19,7 +19,6 @@ import {
   DEFAULT_ROUTER_SETTINGS,
   routerSettings,
   routerSettingsSchema,
-  type InstructionMode,
   type RoleProfile,
   type RouterRole,
   type RouterSettings,
@@ -43,12 +42,6 @@ interface NumberFieldDef {
   allowZero?: boolean;
   max?: number;
 }
-
-const INSTRUCTION_MODE_OPTIONS: readonly SelectOption[] = [
-  { value: "off", label: "关闭（仅按需开启）" },
-  { value: "compact", label: "精简（默认，自动注入核心约束）" },
-  { value: "full", label: "完整（自动注入完整编排指引）" },
-];
 
 const NUMBER_FIELD_DEFS = [
   { key: "limits.maxConcurrentWriteReview", label: "单主控写入/审查并发上限", hint: "单个主控同时活跃的实现与审查子会话数量", integer: true },
@@ -279,10 +272,8 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
   }, []);
 
-  const setInstructionMode = useCallback((value: string) => {
-    if (value !== "off" && value !== "compact" && value !== "full") return;
-    const mode: InstructionMode = value;
-    setDraft((current) => ({ ...current, instructionMode: mode }));
+  const setAutoInstructions = useCallback((value: boolean) => {
+    setDraft((current) => ({ ...current, autoInstructions: value }));
   }, []);
 
   const setNumberFieldText = useCallback((key: NumberKey, text: string) => {
@@ -392,12 +383,11 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
       <SettingsSection title="常规">
         <SettingsCard>
-          <SettingsSelect
-            label="默认路由指引"
-            hint="控制非委派交互会话打开时的默认系统提示注入级别；关闭后仍保留路由工具，可在会话上方点「路由指引」胶囊 1 下切换，或用 /paseo-model-routing 按需注入"
-            value={draft.instructionMode}
-            options={INSTRUCTION_MODE_OPTIONS}
-            onValueChange={setInstructionMode}
+          <SettingsSwitch
+            label="默认启用路由指引"
+            hint="开启后在非委派交互会话打开时自动注入路由编排指引；关闭后仍保留 5 个路由工具，需要时可用 /paseo-model-routing 临时注入"
+            value={draft.autoInstructions}
+            onValueChange={setAutoInstructions}
           />
         </SettingsCard>
       </SettingsSection>

@@ -5,10 +5,6 @@ export const ROUTER_ROLES = ["research", "plan", "impl", "review"] as const;
 
 export type RouterRole = (typeof ROUTER_ROLES)[number];
 
-export const INSTRUCTION_MODES = ["off", "compact", "full"] as const;
-
-export type InstructionMode = (typeof INSTRUCTION_MODES)[number];
-
 export interface RoleProfile {
   provider: string;
   model: string;
@@ -51,7 +47,7 @@ const defaultRoles = {
 } satisfies Record<RouterRole, RoleProfile>;
 
 export const routerSettingsSchema = z.object({
-  instructionMode: z.enum(INSTRUCTION_MODES).default("compact"),
+  autoInstructions: z.boolean().default(true),
   limits: z
     .object({
       maxConcurrentWriteReview: z.number().int().positive().default(5),
