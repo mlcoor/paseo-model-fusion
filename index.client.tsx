@@ -1,6 +1,12 @@
-import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useCallback, useState } from "react";
+import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import type {
+  PluginClientContext,
+  PluginComposerItemProps,
+  PluginSurfaceProps,
+} from "@getpaseo/plugin/client";
 import { useComposer, useSettings } from "@getpaseo/plugin/client";
-import { Toggle } from "@getpaseo/plugin/client/ui";
+import { Icon, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
@@ -17,10 +23,11 @@ function SettingsScreen(props: PluginSurfaceProps) {
   return <RouterSettingsScreen {...props} />;
 }
 
-function RoutingInstructionsToggle() {
+function RoutingInstructionsToggle(props: PluginComposerItemProps) {
   const composer = useComposer();
   const settings = useSettings(routerSettings);
-  if (composer.agent.metadata[ROUTER_LABELS.delegated] !== undefined) return null;
+  const toast = useToast();
+  const [pending, setPending] = useState(false);
 
   const defaultEnabled =
     settings.status === "ready"
@@ -31,19 +38,93 @@ function RoutingInstructionsToggle() {
     composer.agent.metadata[ROUTER_LABELS.instructions],
   );
 
-  return (
-    <Toggle
-      title="路由指引"
-      icon="Route"
-      value={enabled}
-      onValueChange={({ value }) =>
-        composer.setMetadata({
-          [ROUTER_LABELS.instructions]: toggleInstructionsOverride(defaultEnabled, value),
-        })
+  const applyValue = useCallback(
+    async (nextValue: boolean) => {
+      if (pending) return;
+      setPending(true);
+      try {
+        await composer.setMetadata({
+          [ROUTER_LABELS.instructions]: toggleInstructionsOverride(defaultEnabled, nextValue),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        toast.error(message);
+      } finally {
+        setPending(false);
       }
-    />
+    },
+    [composer, defaultEnabled, pending, toast],
+  );
+
+  if (composer.agent.metadata[ROUTER_LABELS.delegated] !== undefined) return null;
+
+  if (!props.layout.compact) {
+    return (
+      <Toggle
+        title="路由指引"
+        icon="Route"
+        disabled={pending}
+        value={enabled}
+        onValueChange={({ value }) => applyValue(value)}
+      />
+    );
+  }
+
+  // Paseo's built-in Toggle opens a nested On/Off picker inside mobile overflow sheets.
+  const colors = props.theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityState={{ checked: enabled, disabled: pending }}
+      disabled={pending}
+      onPress={() => void applyValue(!enabled)}
+      style={({ pressed }) => [
+        styles.sheetRow,
+        pressed ? { backgroundColor: colors.surface2 } : undefined,
+        pending ? styles.sheetRowDisabled : undefined,
+      ]}
+    >
+      <View style={styles.sheetLabelGroup}>
+        <Icon
+          name="Route"
+          size={16}
+          color={enabled ? colors.accent : colors.foregroundMuted}
+        />
+        <Text style={[styles.sheetLabel, { color: colors.foreground }]}>路由指引</Text>
+      </View>
+      <Switch
+        value={enabled}
+        disabled={pending}
+        onValueChange={(value) => void applyValue(value)}
+        trackColor={{ false: colors.surface2, true: colors.accent }}
+        thumbColor={colors.foreground}
+      />
+    </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  sheetRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  sheetRowDisabled: {
+    opacity: 0.6,
+  },
+  sheetLabelGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  sheetLabel: {
+    fontSize: 15,
+    fontWeight: "500",
+  },
+});
 
 export default function contribute(client: PluginClientContext) {
   const removeSettingsScreen = client.addSettingsScreen({
