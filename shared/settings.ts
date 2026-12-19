@@ -83,21 +83,6 @@ export const routerSettingsSchema = z.object({
       review: z.array(roleProfileSchema).default([]),
     })
     .prefault({}),
-  contextHandoff: z
-    .object({
-      enabled: z.boolean().default(true),
-      cooldownMinutes: z.number().positive().default(10),
-      thresholds: z
-        .object({
-          orchestrator: z.number().int().min(0).max(100).default(80),
-          research: z.number().int().min(0).max(100).default(80),
-          plan: z.number().int().min(0).max(100).default(80),
-          impl: z.number().int().min(0).max(100).default(80),
-          review: z.number().int().min(0).max(100).default(80),
-        })
-        .prefault({}),
-    })
-    .prefault({}),
 });
 
 export type RouterSettings = z.infer<typeof routerSettingsSchema>;

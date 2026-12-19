@@ -2,7 +2,6 @@ import { defineAgentTool } from "@getpaseo/plugin/server";
 import type {
   AgentToolContext,
   AgentToolDefinition,
-  PluginNotifications,
   PluginSettings,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -15,14 +14,10 @@ import {
 import {
   assertCanDelegate,
   assertCanReview,
-  redirectTicketOrchestrators,
   resolveResumeProfile,
-  restoreTicketOrchestrators,
-  selectUnfinishedTickets,
   transitionTicketStatus,
 } from "./policy";
-import { buildDelegatedPrompt, buildHandoffPrompt } from "./prompts";
-import { assertValidForwardEdge, resolveOrchestratorTarget } from "../shared/handoff";
+import { buildDelegatedPrompt } from "./prompts";
 import {
   buildRoleCandidates,
   evaluateProfileAvailability,
@@ -46,55 +41,11 @@ export interface RouterToolDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
   stateStore: RouterStateStore;
   paseoAccessor: RouterPaseoAccessor;
-  notifications: PluginNotifications;
   ensureReconciled: (paseo: RouterPaseo) => Promise<void>;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-interface HandoffSnapshotLike {
-  provider: string;
-  model: string | null;
-  currentModeId: string | null;
-  thinkingOptionId?: string | null;
-  options?: Record<string, unknown> | null;
-  workspaceId?: string;
-}
-
-async function refreshAgentSnapshot(
-  paseo: RouterPaseo,
-  agentId: string,
-): Promise<HandoffSnapshotLike> {
-  const handle = paseo.agents.ref(agentId);
-  const refreshed = await handle.refresh();
-  const snapshot = refreshed?.agent ?? handle.current();
-  if (snapshot === null || snapshot === undefined) {
-    throw new Error(`无法读取主控 ${agentId} 的快照`);
-  }
-  return snapshot;
-}
-
-function buildHandoffAgentConfig(
-  snapshot: HandoffSnapshotLike,
-  overrides: {
-    provider: string;
-    model: string;
-    modeId?: string;
-    thinkingOptionId?: string;
-  },
-) {
-  return {
-    provider: `${overrides.provider}/${overrides.model}`,
-    ...(overrides.modeId !== undefined ? { modeId: overrides.modeId } : {}),
-    ...(overrides.thinkingOptionId !== undefined
-      ? { thinkingOptionId: overrides.thinkingOptionId }
-      : {}),
-    ...(snapshot.options !== undefined && snapshot.options !== null
-      ? { options: snapshot.options }
-      : {}),
-  };
 }
 
 async function rollbackCreatedResources(
@@ -121,43 +72,6 @@ async function rollbackCreatedResources(
     }
   }
   return text;
-}
-
-function redirectActiveRuns(
-  activeRuns: Record<string, ActiveRun>,
-  forwardMap: Record<string, string>,
-  targetId: string,
-): Record<string, string> {
-  const previousParents: Record<string, string> = {};
-  for (const [agentId, run] of Object.entries(activeRuns)) {
-    if (run.parentAgentId === null) continue;
-    if (resolveOrchestratorTarget(run.parentAgentId, forwardMap) !== targetId) continue;
-    previousParents[agentId] = run.parentAgentId;
-    activeRuns[agentId] = { ...run, parentAgentId: targetId };
-  }
-  return previousParents;
-}
-
-async function rollbackHandoffState(
-  stateStore: RouterStateStore,
-  oldId: string,
-  newAgentId: string,
-  previousParents: Record<string, string>,
-  previousOrchestratorAgents: Record<string, string>,
-): Promise<void> {
-  await stateStore.update((state) => {
-    const map = state.orchestratorForwardMap;
-    if (map !== undefined && map[oldId] === newAgentId) {
-      const { [oldId]: _removed, ...rest } = map;
-      if (Object.keys(rest).length > 0) state.orchestratorForwardMap = rest;
-      else delete state.orchestratorForwardMap;
-    }
-    for (const [agentId, run] of Object.entries(state.activeRuns)) {
-      if (run.parentAgentId !== newAgentId) continue;
-      state.activeRuns[agentId] = { ...run, parentAgentId: previousParents[agentId] ?? oldId };
-    }
-    state.tickets = restoreTicketOrchestrators(state.tickets, previousOrchestratorAgents);
-  });
 }
 
 async function readSettings(settings: PluginSettings<RouterSettingsSchema>): Promise<RouterSettings> {
@@ -500,7 +414,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ),
               sessions: { ...(current?.sessions ?? {}), [input.role]: session },
               ...(ticketWorkspaceId !== undefined ? { workspaceId: ticketWorkspaceId } : {}),
-              orchestratorAgentId: context.agent.id,
               reviewRounds: current?.reviewRounds ?? 0,
               ...(baseBranch !== undefined ? { baseBranch } : {}),
               ...(branchName !== undefined ? { branchName } : {}),
@@ -658,7 +571,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 { type: "turn_started", role: "review" },
                 false,
               ),
-              orchestratorAgentId: context.agent.id,
               sessions: { ...current.sessions, review: session },
               reviewRounds: current.reviewRounds + 1,
               updatedAt: now,
@@ -784,7 +696,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                   { type: "turn_started", role: input.role },
                   false,
                 ),
-                orchestratorAgentId: context.agent.id,
                 updatedAt: now,
               };
               state.activeRuns[existingSession.agentId] = run;
@@ -905,7 +816,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 false,
               ),
               sessions: { ...current.sessions, [input.role]: session },
-              orchestratorAgentId: context.agent.id,
               updatedAt: now,
             };
           });
@@ -1059,159 +969,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     },
   });
 
-  const routeHandoffTool = defineAgentTool({
-    name: ROUTER_TOOL_NAMES.handoff,
-    title: "Handoff orchestrator",
-    description:
-      "Call only when the user explicitly requests a handoff; never trigger automatically. Create an independent successor orchestrator session in the same workspace and redirect managed subagent callbacks and watchdog alerts to it; the old orchestrator stays unarchived for manual archival.",
-    input: z.object({
-      briefing: z
-        .string()
-        .min(1)
-        .describe("Handoff briefing: goals, progress, decisions, constraints, and pending items."),
-      title: z.string().min(1).optional().describe("Title for the new orchestrator session."),
-      targetProvider: z.string().min(1).optional().describe("Override provider for the new orchestrator."),
-      targetModel: z.string().min(1).optional().describe("Override model for the new orchestrator."),
-      targetModeId: z.string().min(1).optional().describe("Override mode for the new orchestrator."),
-      targetThinkingOptionId: z
-        .string()
-        .min(1)
-        .optional()
-        .describe("Override thinking option for the new orchestrator."),
-    }),
-    execute: async (input, context) => {
-      deps.paseoAccessor.set(context.paseo);
-      const oldId = context.agent.id;
-      let newAgentId: string | undefined;
-      let handoffCommitted = false;
-      let previousParents: Record<string, string> = {};
-      let previousOrchestratorAgents: Record<string, string> = {};
-      try {
-        return await runExclusive(async () => {
-          await deps.ensureReconciled(context.paseo);
-          const before = await deps.stateStore.load();
-          const existingTarget = before.orchestratorForwardMap?.[oldId];
-          if (existingTarget !== undefined) {
-            throw new Error(`主控 ${oldId} 已交接给 ${existingTarget}，不能重复交接`);
-          }
-          const snapshot = await refreshAgentSnapshot(context.paseo, oldId);
-          const provider = input.targetProvider ?? snapshot.provider;
-          const model = input.targetModel ?? snapshot.model;
-          if (model === null || model === undefined || model.length === 0) {
-            throw new Error(`主控 ${oldId} 缺少模型信息，无法创建接手主控`);
-          }
-          const config = buildHandoffAgentConfig(snapshot, {
-            provider,
-            model,
-            ...(input.targetModeId !== undefined || snapshot.currentModeId !== null
-              ? { modeId: input.targetModeId ?? snapshot.currentModeId ?? undefined }
-              : {}),
-            ...(input.targetThinkingOptionId !== undefined ||
-            (snapshot.thinkingOptionId !== undefined && snapshot.thinkingOptionId !== null)
-              ? {
-                  thinkingOptionId:
-                    input.targetThinkingOptionId ?? snapshot.thinkingOptionId ?? undefined,
-                }
-              : {}),
-          });
-          const workspaceId = snapshot.workspaceId ?? context.agent.workspaceId ?? undefined;
-          if (workspaceId === undefined) {
-            throw new Error(`主控 ${oldId} 缺少工作区，无法创建接手主控`);
-          }
-          const created = await context.paseo.workspaces.ref(workspaceId).agents.create({
-            config,
-            title: input.title ?? "[Handoff] 主控接手",
-          });
-          const createdAgentId = created.id;
-          newAgentId = createdAgentId;
-          const switched = await deps.stateStore.update((state) => {
-            const currentMap = state.orchestratorForwardMap ?? {};
-            const currentTarget = currentMap[oldId];
-            if (currentTarget !== undefined) {
-              throw new Error(`主控 ${oldId} 已交接给 ${currentTarget}，不能重复交接`);
-            }
-            assertValidForwardEdge(oldId, createdAgentId, currentMap);
-            const nextMap = { ...currentMap, [oldId]: createdAgentId };
-            state.orchestratorForwardMap = nextMap;
-            const changedParents = redirectActiveRuns(state.activeRuns, nextMap, createdAgentId);
-            const redirectedTickets = redirectTicketOrchestrators(
-              state.tickets,
-              currentMap,
-              oldId,
-              createdAgentId,
-            );
-            state.tickets = redirectedTickets.tickets;
-            return {
-              redirectedActiveRuns: Object.keys(changedParents).length,
-              previousParents: changedParents,
-              previousOrchestratorAgents: redirectedTickets.previousOrchestratorAgents,
-              tickets: selectUnfinishedTickets(state.tickets),
-              activeRuns: Object.values(state.activeRuns),
-            };
-          });
-          handoffCommitted = true;
-          previousParents = switched.previousParents;
-          previousOrchestratorAgents = switched.previousOrchestratorAgents;
-          const handoffPrompt = buildHandoffPrompt({
-            briefing: input.briefing,
-            oldAgentId: oldId,
-            tickets: switched.tickets,
-            activeRuns: switched.activeRuns,
-          });
-          await context.paseo.agents.ref(createdAgentId).send(handoffPrompt, {
-            activeTurnBehavior: "queue",
-          });
-          const notificationBody = `已完成主控交接：旧主控 ${oldId} → 新主控 ${createdAgentId}，重定向活跃运行 ${switched.redirectedActiveRuns} 个。`;
-          try {
-            const result = await deps.notifications.send({
-              title: "paseo-model-router 已创建接手主控",
-              body: notificationBody,
-              open: { type: "agent", agentId: createdAgentId },
-            });
-            if (result.status !== "sent") {
-              console.warn(
-                `paseo-model-router handoff notification not sent: status=${result.status}, createdAgentId=${createdAgentId}`,
-              );
-            }
-          } catch (error) {
-            console.error("paseo-model-router handoff notification failed", error);
-          }
-          return {
-            text: JSON.stringify({
-              oldAgentId: oldId,
-              newAgentId: createdAgentId,
-              workspaceId,
-              redirectedActiveRuns: switched.redirectedActiveRuns,
-              note: "旧主控已保留未归档，后续托管子会话回调与看门狗告警已自动路由至新主控。",
-            }),
-          };
-        });
-      } catch (error) {
-        let text = errorMessage(error);
-        let canArchiveNewAgent = !handoffCommitted;
-        if (handoffCommitted && newAgentId !== undefined) {
-          try {
-            await rollbackHandoffState(
-              deps.stateStore,
-              oldId,
-              newAgentId,
-              previousParents,
-              previousOrchestratorAgents,
-            );
-            canArchiveNewAgent = true;
-          } catch (rollbackError) {
-            console.error("paseo-model-router handoff state rollback failed", rollbackError);
-            text = `${text}（回滚交接状态失败，残留映射 ${oldId} → ${newAgentId}，已保留新主控未归档）`;
-          }
-        }
-        if (canArchiveNewAgent && newAgentId !== undefined) {
-          text = await rollbackCreatedResources(context.paseo, { agentId: newAgentId }, text);
-        }
-        return { isError: true, text };
-      }
-    },
-  });
-
   const routeStatusTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.status,
     title: "Routing status",
@@ -1249,6 +1006,5 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     routeResumeTool,
     routeCleanupTool,
     routeStatusTool,
-    routeHandoffTool,
   ];
 }

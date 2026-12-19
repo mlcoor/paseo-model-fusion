@@ -1,7 +1,10 @@
 import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useComposer } from "@getpaseo/plugin/client";
+import { Toggle } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
+  ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
   buildSlashCommandPrompt,
   parseRouterSettingsOrDefault,
@@ -10,6 +13,21 @@ import { DEFAULT_ROUTER_SETTINGS, routerSettings } from "./shared/settings";
 
 function SettingsScreen(props: PluginSurfaceProps) {
   return <RouterSettingsScreen {...props} />;
+}
+
+function RoutingGuideToggle() {
+  const composer = useComposer();
+  if (composer.agent.metadata[ROUTER_LABELS.delegated] !== undefined) return null;
+  return (
+    <Toggle
+      title="完整路由指引"
+      icon="Route"
+      value={composer.agent.metadata[ROUTER_LABELS.fullGuide] === true}
+      onValueChange={({ value }) =>
+        composer.setMetadata({ [ROUTER_LABELS.fullGuide]: value ? true : null })
+      }
+    />
+  );
 }
 
 export default function contribute(client: PluginClientContext) {
@@ -41,8 +59,13 @@ export default function contribute(client: PluginClientContext) {
       }
     },
   });
+  const removeComposerItem = client.addComposerItem({
+    id: "routing-guide-toggle",
+    Component: RoutingGuideToggle,
+  });
   return () => {
     removeSettingsScreen();
     removeSlashCommand();
+    removeComposerItem();
   };
 }

@@ -3,7 +3,6 @@ import type {
   PluginNotifications,
   PluginSettings,
 } from "@getpaseo/plugin/server";
-import { resolveOrchestratorTarget } from "../shared/handoff";
 import { buildWatchdogAlert } from "./prompts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
@@ -128,12 +127,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     const paseo = deps.paseo.get();
     if (paseo !== undefined && run.parentAgentId !== null) {
       try {
-        const state = await deps.stateStore.load();
-        const target = resolveOrchestratorTarget(
-          run.parentAgentId,
-          state.orchestratorForwardMap,
-        );
-        await paseo.agents.ref(target).send(message, { activeTurnBehavior: "queue" });
+        await paseo.agents.ref(run.parentAgentId).send(message, { activeTurnBehavior: "queue" });
         sent = true;
       } catch (error) {
         console.error("paseo-model-router watchdog parent send failed", error);

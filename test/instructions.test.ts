@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   REPORT_LIMITS,
   ROLE_CATALOG,
+  ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
   ROUTER_TOOL_NAMES,
   buildCompactOrchestratorInstructions,
@@ -36,22 +37,10 @@ const customSettings: RouterSettings = routerSettingsSchema.parse({
   roleFallbacks: {
     impl: [{ provider: "codex", model: "company/gpt-6.2-sol" }],
   },
-  contextHandoff: {
-    enabled: true,
-    cooldownMinutes: 12,
-    thresholds: {
-      orchestrator: 65,
-      research: 61,
-      plan: 62,
-      impl: 63,
-      review: 64,
-    },
-  },
 });
 
 const disabledSettings: RouterSettings = routerSettingsSchema.parse({
   watchdog: { enabled: false },
-  contextHandoff: { enabled: false },
 });
 
 function assertAllToolNames(text: string): void {
@@ -88,30 +77,31 @@ describe("buildCompactOrchestratorInstructions", () => {
     assert.ok(text.includes(`/${ROUTER_SLASH_COMMAND_NAME}`));
   });
 
-  it("covers delegation, waiting, watchdog, upgrade, handoff, and recovery rules", () => {
+  it("covers delegation, waiting, watchdog, upgrade, and recovery rules", () => {
     const text = buildCompactOrchestratorInstructions(customSettings);
     assert.ok(text.includes("[Delegated Subagent]"));
     assert.match(text, /不轮询/);
     assert.match(text, /get_agent_activity/);
     assert.match(text, /approvedUpgrade: true/);
-    assert.match(text, /不要自动交接/);
     assert.match(text, /config\.json/);
   });
 
-  it("reflects custom concurrency numbers and the handoff threshold", () => {
+  it("reflects custom concurrency numbers", () => {
     const text = buildCompactOrchestratorInstructions(customSettings);
     assert.match(text, /写入与审查并发上限 3/);
     assert.match(text, /调研并发上限 4/);
     assert.match(text, /复审上限 2 轮/);
-    assert.match(text, /65%/);
   });
 
-  it("omits the handoff note when context handoff is disabled", () => {
-    const enabled = buildCompactOrchestratorInstructions(DEFAULT_ROUTER_SETTINGS);
-    const disabled = buildCompactOrchestratorInstructions(disabledSettings);
-    assert.match(enabled, /仅发送桌面通知/);
-    assert.doesNotMatch(disabled, /仅发送桌面通知/);
-    assert.equal(disabled.split("\n").length, enabled.split("\n").length - 1);
+  it("exposes the five router tools and the full-guide metadata label", () => {
+    assert.deepEqual(ROUTER_TOOL_NAMES, {
+      delegate: "route_delegate",
+      review: "route_review",
+      resume: "route_resume",
+      status: "route_status",
+      cleanup: "route_cleanup",
+    });
+    assert.equal(ROUTER_LABELS.fullGuide, "paseo-model-router.full-guide");
   });
 });
 
@@ -137,10 +127,6 @@ describe("buildFullOrchestratorInstructions", () => {
     assert.match(text, /静默超过 33 分钟/);
     assert.match(text, /单轮超过 90 分钟/);
     assert.match(text, /连续失败 4 次/);
-    assert.match(text, /冷却 12 分钟/);
-    assert.match(text, /主控阈值 65%/);
-    assert.match(text, /research 61%/);
-    assert.match(text, /review 64%/);
     assert.match(text, /配额阈值 15%/);
   });
 
@@ -150,9 +136,8 @@ describe("buildFullOrchestratorInstructions", () => {
     assert.doesNotMatch(text, /看门狗已启用/);
   });
 
-  it("marks context handoff as disabled and omits the fallback hint without fallbacks", () => {
+  it("omits the fallback hint without fallbacks or a quota threshold", () => {
     const text = buildFullOrchestratorInstructions(disabledSettings);
-    assert.match(text, /上下文 Handoff 已关闭/);
     assert.doesNotMatch(text, /useFallback: true/);
   });
 

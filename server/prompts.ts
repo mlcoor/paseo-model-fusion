@@ -1,4 +1,4 @@
-import type { ActiveRun, RouterRole, TicketRecord, WatchdogAlertKind } from "./types";
+import type { RouterRole, WatchdogAlertKind } from "./types";
 import { DELEGATED_TAIL, formatReportLimitText } from "../shared/instructions.ts";
 
 export interface DelegatedPromptInput {
@@ -71,31 +71,4 @@ export function buildWatchdogAlert(alert: WatchdogAlertInput): string {
     "建议处置：先查 get_agent_activity 确认进展，再决定继续等待、纠偏、cancel_agent 重建或挂起工单。",
   );
   return lines.join("\n");
-}
-
-
-export interface HandoffPromptInput {
-  briefing: string;
-  oldAgentId: string;
-  tickets: readonly TicketRecord[];
-  activeRuns: readonly ActiveRun[];
-}
-
-export function buildHandoffPrompt(input: HandoffPromptInput): string {
-  const snapshot = JSON.stringify(
-    { tickets: input.tickets, activeRuns: input.activeRuns },
-    null,
-    2,
-  );
-  return [
-    "[Handoff] 独立接手主控",
-    `你是独立接手的新主控会话，原主控 agentId：${input.oldAgentId}。`,
-    "后续托管子会话的完成回调与看门狗告警已自动路由到本会话；已在运行的子会话无需重复派发。",
-    "",
-    "交接简报：",
-    input.briefing,
-    "",
-    "当前 route_status 快照（tickets 与 activeRuns）：",
-    snapshot,
-  ].join("\n");
 }

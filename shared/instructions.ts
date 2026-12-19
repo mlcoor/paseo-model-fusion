@@ -12,7 +12,13 @@ export const ROUTER_TOOL_NAMES = {
   resume: "route_resume",
   status: "route_status",
   cleanup: "route_cleanup",
-  handoff: "route_handoff",
+} as const;
+
+export const ROUTER_LABELS = {
+  delegated: "paseo-model-router.delegated",
+  ticket: "paseo-model-router.ticket",
+  role: "paseo-model-router.role",
+  fullGuide: "paseo-model-router.full-guide",
 } as const;
 
 export const ROUTER_SLASH_COMMAND_NAME = "paseo-model-routing";
@@ -86,12 +92,8 @@ export function buildCompactOrchestratorInstructions(settings: RouterSettings): 
     "收到看门狗告警时先查 get_agent_activity 确认进展，再决定继续等待、纠偏、cancel_agent 重建或挂起工单。",
     `写入与审查并发上限 ${settings.limits.maxConcurrentWriteReview}、调研并发上限 ${settings.limits.maxConcurrentResearch}，复审上限 ${settings.limits.maxReviewRounds} 轮。`,
     `升级更高成本模型前先询问用户，并在 ${ROUTER_TOOL_NAMES.resume} 显式传 approvedUpgrade: true。`,
-    `仅在用户明确要求交接时调用 ${ROUTER_TOOL_NAMES.handoff}({ briefing })，不要自动交接。`,
     `中断恢复先查 ${ROUTER_TOOL_NAMES.status}，再决定续办或按原 Profile 重建。`,
     "遵守用户授权边界，不修改 ~/.paseo/config.json。",
-    ...(settings.contextHandoff.enabled
-      ? [`主控上下文达阈值（${settings.contextHandoff.thresholds.orchestrator}%）仅发送桌面通知，不自动交接。`]
-      : []),
     `子会话回报控制在 ${formatReportLimitText()}；需完整编排规范时可执行 /${ROUTER_SLASH_COMMAND_NAME}。`,
   ];
   return lines.join("\n");
@@ -109,14 +111,6 @@ function buildRoleTable(): string {
 function watchdogStatusText(settings: RouterSettings): string {
   const enabledText = settings.watchdog.enabled ? "已启用" : "已关闭";
   return `看门狗${enabledText}，每 ${settings.watchdog.pollIntervalMinutes} 分钟巡检一次；静默超过 ${settings.watchdog.silenceTimeoutMinutes} 分钟、单轮超过 ${settings.watchdog.maxTurnMinutes} 分钟或连续失败 ${settings.watchdog.maxConsecutiveFailures} 次触发告警。`;
-}
-
-function handoffStatusText(settings: RouterSettings): string {
-  if (!settings.contextHandoff.enabled) return "上下文 Handoff 已关闭。";
-  const thresholds = ROUTER_ROLES.map(
-    (role) => `${role} ${settings.contextHandoff.thresholds[role]}%`,
-  ).join("、");
-  return `上下文 Handoff 已启用，冷却 ${settings.contextHandoff.cooldownMinutes} 分钟；主控阈值 ${settings.contextHandoff.thresholds.orchestrator}%（达阈值仅发送桌面通知，不自动交接），子会话阈值 ${thresholds}（达阈值时在完成摘要附带续办提醒，0 表示该角色禁用）。`;
 }
 
 function fallbackHintText(settings: RouterSettings): string | undefined {
@@ -142,7 +136,6 @@ export function buildFullOrchestratorInstructions(settings: RouterSettings): str
     "- **baseBranch**：本地分支写 `refs/heads/<branch>`，远端分支写 `origin/<branch>`；依赖环境的验证待 `paseo.json` setup 完成后运行。",
     `- **安全回收**：确认真正交付完成后调用 ${ROUTER_TOOL_NAMES.cleanup} 安全回收；若因未跟踪的 \`.planning/<PLAN_ID>/\`、目录仍在或 \`git branch -d\` 被拒而中止，不要强制删除，确认后清理或直接报告。`,
     ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
-    "- **上下文 Handoff**：" + handoffStatusText(settings),
     "## 计划与恢复",
     "- **独立计划**：跨会话持久化遵循 `/skill:planning-with-files-zh`；主控以主项目为 `PWF_PLAN_ROOT`，`impl` 以 worktree 根目录为 `PWF_PLAN_ROOT`，各自独立绑定 `PLAN_ID`；主控在 `progress.md` 记录委派标识、状态与验收摘要，日常回报省略计划路径与过程日志。",
     `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或不可续用则用 ${ROUTER_TOOL_NAMES.resume}(..., recreate: true) 原 Profile 重建，由接手者结合 \`git status\`、\`git diff\` 与候选计划核对剩余工作。`,

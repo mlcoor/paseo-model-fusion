@@ -1,10 +1,7 @@
-import type { PluginNotificationSendResult } from "@getpaseo/plugin/server";
 import type { RouterSettings } from "./settings";
-import { resolveOrchestratorTarget } from "../shared/handoff.ts";
 import type {
   ActiveRun,
   RoleProfile,
-  RouterState,
   RouterRole,
   TicketRecord,
   TicketStatus,
@@ -37,82 +34,6 @@ export interface ResumeUpgradeRequest {
 export interface DelegateCheckContext {
   ticketId: string;
   existingTicket?: TicketRecord;
-}
-
-export function shouldKeepHandoffCooldown(
-  status: PluginNotificationSendResult["status"],
-): boolean {
-  return status === "sent" || status === "deduplicated";
-}
-
-export function isRoutingOrchestrator(state: RouterState, agentId: string): boolean {
-  if (state.orchestratorForwardMap?.[agentId] !== undefined) return false;
-  const forwards = state.orchestratorForwardMap ?? {};
-  const activeParentMatch = Object.values(state.activeRuns).some(
-    (run) =>
-      run.parentAgentId !== null &&
-      resolveOrchestratorTarget(run.parentAgentId, state.orchestratorForwardMap) === agentId,
-  );
-  if (activeParentMatch) return true;
-  const ticketMatch = Object.values(state.tickets).some(
-    (ticket) =>
-      ticket.status !== "completed" &&
-      ticket.orchestratorAgentId !== undefined &&
-      resolveOrchestratorTarget(ticket.orchestratorAgentId, state.orchestratorForwardMap) ===
-        agentId,
-  );
-  if (ticketMatch) return true;
-  return Object.values(forwards).includes(agentId);
-}
-
-export function selectUnfinishedTickets(
-  tickets: Readonly<Record<string, TicketRecord>>,
-): TicketRecord[] {
-  return Object.values(tickets).filter((ticket) => ticket.status !== "completed");
-}
-
-export interface TicketOrchestratorRedirect {
-  tickets: Record<string, TicketRecord>;
-  previousOrchestratorAgents: Record<string, string>;
-}
-
-export function redirectTicketOrchestrators(
-  tickets: Readonly<Record<string, TicketRecord>>,
-  forwardMap: Readonly<Record<string, string>> | undefined,
-  oldOrchestratorId: string,
-  newOrchestratorId: string,
-): TicketOrchestratorRedirect {
-  const nextTickets: Record<string, TicketRecord> = { ...tickets };
-  const previousOrchestratorAgents: Record<string, string> = {};
-  for (const [ticketId, ticket] of Object.entries(tickets)) {
-    if (ticket.status === "completed") continue;
-    if (ticket.orchestratorAgentId === undefined) continue;
-    const resolved = resolveOrchestratorTarget(ticket.orchestratorAgentId, forwardMap);
-    if (resolved !== oldOrchestratorId) continue;
-    previousOrchestratorAgents[ticketId] = ticket.orchestratorAgentId;
-    nextTickets[ticketId] = { ...ticket, orchestratorAgentId: newOrchestratorId };
-  }
-  return { tickets: nextTickets, previousOrchestratorAgents };
-}
-
-export function restoreTicketOrchestrators(
-  tickets: Readonly<Record<string, TicketRecord>>,
-  previousOrchestratorAgents: Readonly<Record<string, string | undefined>>,
-): Record<string, TicketRecord> {
-  const nextTickets: Record<string, TicketRecord> = { ...tickets };
-  for (const [ticketId, previousOrchestratorAgentId] of Object.entries(
-    previousOrchestratorAgents,
-  )) {
-    const ticket = tickets[ticketId];
-    if (ticket === undefined) continue;
-    if (previousOrchestratorAgentId === undefined) {
-      const { orchestratorAgentId: _removed, ...rest } = ticket;
-      nextTickets[ticketId] = rest;
-      continue;
-    }
-    nextTickets[ticketId] = { ...ticket, orchestratorAgentId: previousOrchestratorAgentId };
-  }
-  return nextTickets;
 }
 
 function isWriteReviewRole(role: RouterRole): boolean {

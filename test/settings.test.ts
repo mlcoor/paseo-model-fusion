@@ -29,17 +29,6 @@ describe("routerSettingsSchema", () => {
       impl: [],
       review: [],
     });
-    assert.deepEqual(values.contextHandoff, {
-      enabled: true,
-      cooldownMinutes: 10,
-      thresholds: {
-        orchestrator: 80,
-        research: 80,
-        plan: 80,
-        impl: 80,
-        review: 80,
-      },
-    });
     assert.deepEqual(values.watchdog, {
       enabled: true,
       pollIntervalMinutes: 2,
@@ -171,35 +160,5 @@ describe("routerSettingsSchema", () => {
       impl: [],
       review: [],
     });
-  });
-
-  it("fills partial contextHandoff overrides with defaults", () => {
-    const values = routerSettingsSchema.parse({
-      contextHandoff: {
-        enabled: false,
-        thresholds: { orchestrator: 70, impl: 0 },
-      },
-    });
-    assert.equal(values.contextHandoff.enabled, false);
-    assert.equal(values.contextHandoff.cooldownMinutes, 10);
-    assert.deepEqual(values.contextHandoff.thresholds, {
-      orchestrator: 70,
-      research: 80,
-      plan: 80,
-      impl: 0,
-      review: 80,
-    });
-  });
-
-  it("accepts contextHandoff thresholds within 0-100 integers and rejects invalid values", () => {
-    const zero = routerSettingsSchema.parse({ contextHandoff: { thresholds: { review: 0 } } });
-    assert.equal(zero.contextHandoff.thresholds.review, 0);
-    const hundred = routerSettingsSchema.parse({ contextHandoff: { thresholds: { review: 100 } } });
-    assert.equal(hundred.contextHandoff.thresholds.review, 100);
-    assert.equal(routerSettingsSchema.safeParse({ contextHandoff: { thresholds: { review: -1 } } }).success, false);
-    assert.equal(routerSettingsSchema.safeParse({ contextHandoff: { thresholds: { review: 101 } } }).success, false);
-    assert.equal(routerSettingsSchema.safeParse({ contextHandoff: { thresholds: { review: 80.5 } } }).success, false);
-    assert.equal(routerSettingsSchema.safeParse({ contextHandoff: { cooldownMinutes: 0 } }).success, false);
-    assert.equal(routerSettingsSchema.safeParse({ contextHandoff: { cooldownMinutes: -1 } }).success, false);
   });
 });

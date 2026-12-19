@@ -53,12 +53,6 @@ const NUMBER_FIELD_DEFS = [
   { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "单轮运行超过后触发轮次超时告警", integer: false },
   { key: "watchdog.maxConsecutiveFailures", label: "连续失败阈值", hint: "连续失败达到该次数后升级告警", integer: true },
   { key: "watchdog.alertCooldownMinutes", label: "告警冷却（分钟）", hint: "同一告警在该时间窗内只发送一次", integer: false },
-  { key: "contextHandoff.cooldownMinutes", label: "Handoff 冷却（分钟）", hint: "同一主控或子会话在该时间窗内最多收到一次上下文提醒", integer: false },
-  { key: "contextHandoff.thresholds.orchestrator", label: "主控阈值 (%)", hint: "仅参与路由的主控上下文占比达到该值时发送桌面通知，不自动唤醒或交接；0 表示禁用", integer: true, allowZero: true, max: 100 },
-  { key: "contextHandoff.thresholds.research", label: "调研阈值 (%)", hint: "research 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
-  { key: "contextHandoff.thresholds.plan", label: "规划阈值 (%)", hint: "plan 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
-  { key: "contextHandoff.thresholds.impl", label: "实现阈值 (%)", hint: "impl 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
-  { key: "contextHandoff.thresholds.review", label: "审查阈值 (%)", hint: "review 子会话上下文占比达到该值时附带续办提醒；0 表示禁用", integer: true, allowZero: true, max: 100 },
 ] as const satisfies readonly NumberFieldDef[];
 
 type NumberKey = (typeof NUMBER_FIELD_DEFS)[number]["key"];
@@ -77,12 +71,6 @@ function readNumberField(values: RouterSettings, key: NumberKey): number {
     case "watchdog.maxTurnMinutes": return values.watchdog.maxTurnMinutes;
     case "watchdog.maxConsecutiveFailures": return values.watchdog.maxConsecutiveFailures;
     case "watchdog.alertCooldownMinutes": return values.watchdog.alertCooldownMinutes;
-    case "contextHandoff.cooldownMinutes": return values.contextHandoff.cooldownMinutes;
-    case "contextHandoff.thresholds.orchestrator": return values.contextHandoff.thresholds.orchestrator;
-    case "contextHandoff.thresholds.research": return values.contextHandoff.thresholds.research;
-    case "contextHandoff.thresholds.plan": return values.contextHandoff.thresholds.plan;
-    case "contextHandoff.thresholds.impl": return values.contextHandoff.thresholds.impl;
-    case "contextHandoff.thresholds.review": return values.contextHandoff.thresholds.review;
   }
 }
 
@@ -106,51 +94,6 @@ function writeNumberField(values: RouterSettings, key: NumberKey, parsed: number
       return { ...values, watchdog: { ...values.watchdog, maxConsecutiveFailures: parsed } };
     case "watchdog.alertCooldownMinutes":
       return { ...values, watchdog: { ...values.watchdog, alertCooldownMinutes: parsed } };
-    case "contextHandoff.cooldownMinutes":
-      return {
-        ...values,
-        contextHandoff: { ...values.contextHandoff, cooldownMinutes: parsed },
-      };
-    case "contextHandoff.thresholds.orchestrator":
-      return {
-        ...values,
-        contextHandoff: {
-          ...values.contextHandoff,
-          thresholds: { ...values.contextHandoff.thresholds, orchestrator: parsed },
-        },
-      };
-    case "contextHandoff.thresholds.research":
-      return {
-        ...values,
-        contextHandoff: {
-          ...values.contextHandoff,
-          thresholds: { ...values.contextHandoff.thresholds, research: parsed },
-        },
-      };
-    case "contextHandoff.thresholds.plan":
-      return {
-        ...values,
-        contextHandoff: {
-          ...values.contextHandoff,
-          thresholds: { ...values.contextHandoff.thresholds, plan: parsed },
-        },
-      };
-    case "contextHandoff.thresholds.impl":
-      return {
-        ...values,
-        contextHandoff: {
-          ...values.contextHandoff,
-          thresholds: { ...values.contextHandoff.thresholds, impl: parsed },
-        },
-      };
-    case "contextHandoff.thresholds.review":
-      return {
-        ...values,
-        contextHandoff: {
-          ...values.contextHandoff,
-          thresholds: { ...values.contextHandoff.thresholds, review: parsed },
-        },
-      };
   }
 }
 
@@ -329,13 +272,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
   }, []);
 
-  const setContextHandoffEnabled = useCallback((value: boolean) => {
-    setDraft((current) => ({
-      ...current,
-      contextHandoff: { ...current.contextHandoff, enabled: value },
-    }));
-  }, []);
-
   const setAutoInstructions = useCallback((value: boolean) => {
     setDraft((current) => ({ ...current, autoInstructions: value }));
   }, []);
@@ -449,7 +385,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="自动注入路由指引"
-            hint="开启后在非委派交互会话打开时自动注入精简路由指令；关闭后仍保留路由工具，可通过 $paseo-model-routing 按需注入完整指引"
+            hint="开启后在非委派交互会话打开时自动注入精简路由指令；关闭后仍保留路由工具，可通过 /paseo-model-routing 按需注入完整指引；在草稿页或带附件时可使用输入框工具栏的「完整路由指引」开关"
             value={draft.autoInstructions}
             onValueChange={setAutoInstructions}
           />
@@ -628,33 +564,6 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
             onValueChange={(value) => setWatchdogFlag("forwardCompletion", value)}
           />
           {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("watchdog.")).map((def) => (
-            <SettingsInput
-              key={`${formEpoch}:${def.key}`}
-              label={def.label}
-              hint={def.hint}
-              placeholder={
-                allowsZero(def)
-                  ? `0–${maxValue(def) ?? 100}`
-                  : def.integer
-                    ? "正整数"
-                    : "正数值"
-              }
-              initialValue={numberText[def.key]}
-              onChangeText={(text) => setNumberFieldText(def.key, text)}
-            />
-          ))}
-        </SettingsCard>
-      </SettingsSection>
-
-      <SettingsSection title="上下文 Handoff">
-        <SettingsCard>
-          <SettingsSwitch
-            label="启用上下文 Handoff"
-            hint="仅参与路由的主控达阈值时发送桌面通知，不自动唤醒或交接；子会话达阈值时在完成摘要附带续办提醒；0 表示该角色禁用"
-            value={draft.contextHandoff.enabled}
-            onValueChange={setContextHandoffEnabled}
-          />
-          {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("contextHandoff.")).map((def) => (
             <SettingsInput
               key={`${formEpoch}:${def.key}`}
               label={def.label}

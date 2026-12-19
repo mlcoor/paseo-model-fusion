@@ -36,7 +36,6 @@ export interface TicketRecord {
   status: TicketStatus;
   sessions: Partial<Record<RouterRole, TicketSession>>;
   workspaceId?: string;
-  orchestratorAgentId?: string;
   reviewRounds: number;
   baseBranch?: string;
   branchName?: string;
@@ -72,8 +71,6 @@ export interface RouterState {
   version: 1;
   tickets: Record<string, TicketRecord>;
   activeRuns: Record<string, ActiveRun>;
-  orchestratorForwardMap?: Record<string, string>;
-  handoffReminders?: Record<string, string>;
   updatedAt: string;
 }
 
@@ -96,7 +93,6 @@ const ticketRecordSchema = z
     status: z.enum(TICKET_STATUSES),
     sessions: z.partialRecord(z.enum(ROUTER_ROLES), ticketSessionSchema),
     workspaceId: z.string().min(1).optional(),
-    orchestratorAgentId: z.string().min(1).optional(),
     reviewRounds: z.number().int().min(0),
     baseBranch: z.string().min(1).optional(),
     branchName: z.string().min(1).optional(),
@@ -127,13 +123,7 @@ export const routerStateSchema = z.strictObject({
   version: z.literal(1),
   tickets: z.record(z.string(), ticketRecordSchema),
   activeRuns: z.record(z.string(), activeRunSchema),
-  orchestratorForwardMap: z.record(z.string(), z.string().min(1)).optional(),
-  handoffReminders: z.record(z.string(), z.string().min(1)).optional(),
   updatedAt: z.string().min(1),
 }) satisfies z.ZodType<RouterState>;
 
-export const ROUTER_LABELS = {
-  delegated: "paseo-model-router.delegated",
-  ticket: "paseo-model-router.ticket",
-  role: "paseo-model-router.role",
-} as const;
+export { ROUTER_LABELS } from "../shared/instructions.ts";
