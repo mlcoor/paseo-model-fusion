@@ -8,6 +8,7 @@ import { transitionTicketStatus } from "./policy";
 import {
   buildOrchestratorInstructions,
   REPORT_LIMITS,
+  resolveInstructionsEnabled,
 } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
@@ -174,8 +175,12 @@ export function registerRouterHooks(
       const settings = await readSettingsOrDefault(deps.settings);
       // Paseo 0.21.6 reports capabilities.tools=false for pi even though pi receives mcp__paseo tools.
       const tools = [...request.tools, ...deps.tools];
+      const instructionsEnabled = resolveInstructionsEnabled(
+        settings.autoInstructions,
+        request.metadata[ROUTER_LABELS.instructions],
+      );
       const appendSystemPrompt =
-        settings.autoInstructions && request.capabilities.appendSystemPrompt
+        instructionsEnabled && request.capabilities.appendSystemPrompt
           ? [...(request.appendSystemPrompt ?? []), buildOrchestratorInstructions(settings)]
           : request.appendSystemPrompt;
       return { ...request, tools, appendSystemPrompt };

@@ -10,6 +10,8 @@ import {
   buildSlashCommandPrompt,
   formatReportLimitText,
   parseRouterSettingsOrDefault,
+  resolveInstructionsEnabled,
+  toggleInstructionsOverride,
 } from "../shared/instructions.ts";
 import {
   DEFAULT_ROUTER_SETTINGS,
@@ -76,8 +78,27 @@ describe("shared instruction constants", () => {
       delegated: "paseo-model-router.delegated",
       ticket: "paseo-model-router.ticket",
       role: "paseo-model-router.role",
+      instructions: "paseo-model-router.instructions",
     });
     assert.equal(ROUTER_SLASH_COMMAND_NAME, "paseo-model-routing");
+  });
+});
+
+describe("resolveInstructionsEnabled and toggleInstructionsOverride", () => {
+  it("respects boolean metadata overrides and falls back to default", () => {
+    assert.equal(resolveInstructionsEnabled(true, undefined), true);
+    assert.equal(resolveInstructionsEnabled(true, null), true);
+    assert.equal(resolveInstructionsEnabled(true, false), false);
+    assert.equal(resolveInstructionsEnabled(false, undefined), false);
+    assert.equal(resolveInstructionsEnabled(false, true), true);
+    assert.equal(resolveInstructionsEnabled(false, "other"), false);
+  });
+
+  it("writes null when matching default and explicit boolean when overriding", () => {
+    assert.equal(toggleInstructionsOverride(true, false), false);
+    assert.equal(toggleInstructionsOverride(true, true), null);
+    assert.equal(toggleInstructionsOverride(false, true), true);
+    assert.equal(toggleInstructionsOverride(false, false), null);
   });
 });
 

@@ -385,7 +385,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="默认启用路由指引"
-            hint="开启后在非委派交互会话打开时自动注入路由编排指引；关闭后仍保留 5 个路由工具，需要时可用 /paseo-model-routing 临时注入"
+            hint="开启后在非委派交互会话打开时自动注入路由编排指引；可在输入框「路由指引」开关随时按会话切换开/关（支持草稿页与带附件），关闭后仍保留 5 个路由工具，也可用 /paseo-model-routing 临时注入"
             value={draft.autoInstructions}
             onValueChange={setAutoInstructions}
           />

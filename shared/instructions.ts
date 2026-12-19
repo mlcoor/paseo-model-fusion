@@ -18,6 +18,7 @@ export const ROUTER_LABELS = {
   delegated: "paseo-model-router.delegated",
   ticket: "paseo-model-router.ticket",
   role: "paseo-model-router.role",
+  instructions: "paseo-model-router.instructions",
 } as const;
 
 export const ROUTER_SLASH_COMMAND_NAME = "paseo-model-routing";
@@ -67,6 +68,22 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
       "在对应 impl worktree 只读审查；忽略本地计划及自动注入计划；报问题位置、影响与验证缺口",
   },
 };
+
+export function resolveInstructionsEnabled(
+  defaultEnabled: boolean,
+  metadataOverride: unknown,
+): boolean {
+  if (metadataOverride === true) return true;
+  if (metadataOverride === false) return false;
+  return defaultEnabled;
+}
+
+export function toggleInstructionsOverride(
+  defaultEnabled: boolean,
+  nextEnabled: boolean,
+): boolean | null {
+  return nextEnabled === defaultEnabled ? null : nextEnabled;
+}
 
 export function formatReportLimitText(): string {
   return `${REPORT_LIMITS.minLines}–${REPORT_LIMITS.maxLines} 行且不超过 ${REPORT_LIMITS.maxChars.toLocaleString("en-US")} 字`;

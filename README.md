@@ -5,7 +5,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 ## 目录结构
 
 - `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
-- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面并注册 `/paseo-model-routing` 斜杠命令。
+- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，注册 `/paseo-model-routing` 斜杠命令，并在输入框注册「路由指引」开关（支持草稿页、新建工作区页与带附件）。
 - `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `autoInstructions`、`limits` 与 `watchdog`。
 - `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与 `DEFAULT_ROUTER_SETTINGS` 默认值。
 - `shared/instructions.ts`：路由指引的单一真相源，导出工具名、斜杠命令名、回报长度常量、`ROLE_CATALOG`、统一编排指引、斜杠命令提示词构造与配置安全解析；不依赖 `server/` 或 Node 内置模块。
@@ -18,7 +18,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 - `server/prompts.ts`：委派提示词与告警文案；复用 `shared/instructions.ts` 的 `DELEGATED_TAIL` 与回报长度文本。
 - `server/cleanup.ts`：纯 git 核查与 `worktree list --porcelain` 解析。
 - `server/tools.ts`：`route_delegate`、`route_review`、`route_resume`、`route_status`、`route_cleanup` 五个工具。
-- `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；完成回调与看门狗告警直接发送到 `run.parentAgentId`；`agent.open.before` 按 `autoInstructions` 开关自动注入路由编排指引。
+- `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；完成回调与看门狗告警直接发送到 `run.parentAgentId`；`agent.open.before` 按 `autoInstructions` 与会话 `paseo-model-router.instructions` 覆写决定是否注入路由编排指引。
 - `server/watchdog.ts`：看门狗定时器、静默/超时/失败检测与告警发送。
 
 ## 工单状态语义
@@ -71,21 +71,21 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 配置由插件设置管理，包含 `autoInstructions`、`limits`、`watchdog`、`roles` 与 `roleFallbacks` 五组；并发上限（`maxConcurrentWriteReview`、`maxConcurrentResearch`）按主控（`parentAgentId`）分别计数，同工单与同工作区写审互斥保持全局生效；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值与各角色备用模型列表（添加、上移、下移、删除），并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod `strictObject` 严格校验 v1 格式，未知字段会导致校验失败；`fallbackUsed`、`fallbackReason` 与 `triedProfiles` 为可选字段；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
 
-### 默认启用路由指引（`autoInstructions`）
+### 默认启用路由指引（`autoInstructions`）与输入框开关
 
 `autoInstructions` 为布尔开关，默认开启（`true`）。交互会话（`agent.open.before` 中 `purpose === "interactive"` 且未带委派标签）打开时：
 
 - 始终挂载 `route_delegate`、`route_review`、`route_resume`、`route_status`、`route_cleanup` 五个工具，与 `autoInstructions` 无关。
-- 当 `autoInstructions` 为 `true` 且请求声明 `capabilities.appendSystemPrompt` 时，自动追加 `buildOrchestratorInstructions(settings)`；关闭时不追加。不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
+- 当请求声明 `capabilities.appendSystemPrompt` 时，由 `resolveInstructionsEnabled(settings.autoInstructions, request.metadata["paseo-model-router.instructions"])` 决定是否追加 `buildOrchestratorInstructions(settings)`：`true` 强制开启、`false` 强制关闭、`null` 或缺省沿用全局 `autoInstructions`。不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
 - 指引中的工具名、单主控并发上限、复审轮数、看门狗阈值与回报长度全部来自 `shared/instructions.ts` 常量与当前配置。
 
-默认开启后，新建草稿页、带附件发送、桌面端与手机端无需手动点击任何开关即可自动获得路由编排指引；关闭后仍保留 5 个路由工具，需要时可在已有会话执行 `/paseo-model-routing` 临时注入。
+`index.client.tsx` 通过 `client.addComposerItem({ id: "routing-instructions-toggle", Component: RoutingInstructionsToggle })` 注册「路由指引」布尔开关（图标 `Route`），覆盖 `agent`、`draft` 与 `new-workspace` 三种上下文且不受附件限制。点击仅写入 `metadata["paseo-model-router.instructions"]`（与全局默认一致时写 `null` 清除覆写，不一致时写 `true`/`false`），不调用 `reload()`，零重启等待：新建草稿页与新建工作区页切好后发送首条消息即一次性生效；已有会话中如需立刻注入可调用 `/paseo-model-routing`。委派子会话隐藏该开关；返回的清理函数同时释放设置页面、斜杠命令与输入框开关三项注册。
 
 ### 斜杠命令 `/paseo-model-routing`
 
-客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-routing`）、`context: "agent"`。执行时用 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" })`。`args` 非空时拼为路由指引加任务说明，为空时追加一句“请简短确认已加载模型路由指引，并等待下一步任务”。返回的清理函数释放设置页面与斜杠命令两项注册。
+客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-routing`）、`context: "agent"`。执行时用 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" })`。`args` 非空时拼为路由指引加任务说明，为空时追加一句“请简短确认已加载模型路由指引，并等待下一步任务”。
 
-- 已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景直接由默认开启的 `autoInstructions` 覆盖。命令名需避免与外部同名 Skill 冲突。
+- 已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景使用输入框「路由指引」开关。命令名需避免与外部同名 Skill 冲突。
 
 ## 开发
 
