@@ -6,13 +6,12 @@ import {
 } from "../server/settings.ts";
 
 describe("routerSettingsSchema", () => {
-  it("defaults autoInstructions to true and allows disabling it", () => {
-    assert.equal(routerSettingsSchema.parse({}).autoInstructions, true);
-    assert.equal(DEFAULT_ROUTER_SETTINGS.autoInstructions, true);
-    assert.equal(
-      routerSettingsSchema.parse({ autoInstructions: false }).autoInstructions,
-      false,
-    );
+  it("defaults instructionMode to compact and validates allowed modes", () => {
+    assert.equal(routerSettingsSchema.parse({}).instructionMode, "compact");
+    assert.equal(DEFAULT_ROUTER_SETTINGS.instructionMode, "compact");
+    assert.equal(routerSettingsSchema.parse({ instructionMode: "off" }).instructionMode, "off");
+    assert.equal(routerSettingsSchema.parse({ instructionMode: "full" }).instructionMode, "full");
+    assert.equal(routerSettingsSchema.safeParse({ instructionMode: "invalid" }).success, false);
   });
 
   it("applies all v1 defaults when config is empty", () => {
@@ -153,7 +152,7 @@ describe("routerSettingsSchema", () => {
       },
     });
     assert.equal(values.limits.minRemainingQuotaPct, 0);
-    assert.equal(values.autoInstructions, true);
+    assert.equal(values.instructionMode, "compact");
     assert.deepEqual(values.roleFallbacks, {
       research: [],
       plan: [],

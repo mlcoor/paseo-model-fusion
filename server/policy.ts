@@ -56,6 +56,7 @@ export function assertCanDelegate(
   runs: ActiveRun[],
   role: RouterRole,
   limits: RouterSettings["limits"],
+  parentAgentId: string,
   context?: DelegateCheckContext,
 ): void {
   if (context !== undefined) {
@@ -82,16 +83,17 @@ export function assertCanDelegate(
       }
     }
   }
-  const counts = countActiveByBucket(runs);
+  const scopedRuns = runs.filter((run) => run.parentAgentId === parentAgentId);
+  const counts = countActiveByBucket(scopedRuns);
   const isWriteReview = isWriteReviewRole(role);
-  const bucketRuns = runs.filter((run) => isWriteReviewRole(run.role) === isWriteReview);
+  const bucketRuns = scopedRuns.filter((run) => isWriteReviewRole(run.role) === isWriteReview);
   const active = isWriteReview ? counts.writeReview : counts.research;
   const limit = isWriteReview ? limits.maxConcurrentWriteReview : limits.maxConcurrentResearch;
   if (active < limit) return;
 
   const agentIds = bucketRuns.map((run) => run.agentId).join(", ") || "无";
   throw new Error(
-    `并发已达上限：${isWriteReview ? "写入/审查" : "只读"}活跃 ${active}/${limit}，当前 agentId：${agentIds}`,
+    `当前主控并发已达上限：${isWriteReview ? "写入/审查" : "只读"}活跃 ${active}/${limit}，当前 agentId：${agentIds}`,
   );
 }
 

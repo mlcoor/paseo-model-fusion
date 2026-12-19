@@ -19,6 +19,7 @@ import {
   DEFAULT_ROUTER_SETTINGS,
   routerSettings,
   routerSettingsSchema,
+  type InstructionMode,
   type RoleProfile,
   type RouterRole,
   type RouterSettings,
@@ -43,9 +44,15 @@ interface NumberFieldDef {
   max?: number;
 }
 
+const INSTRUCTION_MODE_OPTIONS: readonly SelectOption[] = [
+  { value: "off", label: "关闭（仅按需开启）" },
+  { value: "compact", label: "精简（默认，自动注入核心约束）" },
+  { value: "full", label: "完整（自动注入完整编排指引）" },
+];
+
 const NUMBER_FIELD_DEFS = [
-  { key: "limits.maxConcurrentWriteReview", label: "写入/审查并发上限", hint: "同时活跃的实现与审查子会话数量", integer: true },
-  { key: "limits.maxConcurrentResearch", label: "调研并发上限", hint: "同时活跃的只读调研子会话数量", integer: true },
+  { key: "limits.maxConcurrentWriteReview", label: "单主控写入/审查并发上限", hint: "单个主控同时活跃的实现与审查子会话数量", integer: true },
+  { key: "limits.maxConcurrentResearch", label: "单主控调研并发上限", hint: "单个主控同时活跃的只读调研子会话数量", integer: true },
   { key: "limits.maxReviewRounds", label: "复审轮数上限", hint: "超过后挂起并转推其他工单", integer: true },
   { key: "limits.minRemainingQuotaPct", label: "配额回退阈值 (%)", hint: "剩余配额百分比小于等于该阈值时视为耗尽并回退备用模型；0 表示仅在 0% 耗尽时回退", integer: false, allowZero: true, max: 100 },
   { key: "watchdog.pollIntervalMinutes", label: "轮询间隔（分钟）", hint: "看门狗巡检活跃运行的周期", integer: false },
@@ -272,8 +279,10 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
   }, []);
 
-  const setAutoInstructions = useCallback((value: boolean) => {
-    setDraft((current) => ({ ...current, autoInstructions: value }));
+  const setInstructionMode = useCallback((value: string) => {
+    if (value !== "off" && value !== "compact" && value !== "full") return;
+    const mode: InstructionMode = value;
+    setDraft((current) => ({ ...current, instructionMode: mode }));
   }, []);
 
   const setNumberFieldText = useCallback((key: NumberKey, text: string) => {
@@ -383,11 +392,12 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
       <SettingsSection title="常规">
         <SettingsCard>
-          <SettingsSwitch
-            label="自动注入路由指引"
-            hint="开启后在非委派交互会话打开时自动注入精简路由指令；关闭后仍保留路由工具，可通过 /paseo-model-routing 按需注入完整指引；在草稿页或带附件时可使用输入框工具栏的「完整路由指引」开关"
-            value={draft.autoInstructions}
-            onValueChange={setAutoInstructions}
+          <SettingsSelect
+            label="默认路由指引"
+            hint="控制非委派交互会话打开时的默认系统提示注入级别；关闭后仍保留路由工具，可在会话上方点「完整路由」胶囊 1 下切换，或用 /paseo-model-routing 按需注入"
+            value={draft.instructionMode}
+            options={INSTRUCTION_MODE_OPTIONS}
+            onValueChange={setInstructionMode}
           />
         </SettingsCard>
       </SettingsSection>

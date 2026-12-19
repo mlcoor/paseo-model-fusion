@@ -9,6 +9,7 @@ import {
   buildCompactOrchestratorInstructions,
   buildFullOrchestratorInstructions,
   REPORT_LIMITS,
+  resolveEffectiveInstructionMode,
 } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
@@ -170,10 +171,13 @@ export function registerRouterHooks(
       const tools = [...request.tools, ...deps.tools];
       let appendSystemPrompt = request.appendSystemPrompt;
       if (request.capabilities.appendSystemPrompt) {
-        const fullGuide = request.metadata[ROUTER_LABELS.fullGuide] === true;
-        if (fullGuide) {
+        const mode = resolveEffectiveInstructionMode(
+          settings.instructionMode,
+          request.metadata[ROUTER_LABELS.fullGuide],
+        );
+        if (mode === "full") {
           appendSystemPrompt = [...(request.appendSystemPrompt ?? []), buildFullOrchestratorInstructions(settings)];
-        } else if (settings.autoInstructions) {
+        } else if (mode === "compact") {
           appendSystemPrompt = [...(request.appendSystemPrompt ?? []), buildCompactOrchestratorInstructions(settings)];
         }
       }

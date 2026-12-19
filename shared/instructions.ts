@@ -2,6 +2,7 @@ import {
   ROUTER_ROLES,
   DEFAULT_ROUTER_SETTINGS,
   routerSettingsSchema,
+  type InstructionMode,
   type RouterRole,
   type RouterSettings,
 } from "./settings.ts";
@@ -69,6 +70,26 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
   },
 };
 
+export function resolveEffectiveInstructionMode(
+  defaultMode: InstructionMode,
+  metadataOverride: unknown,
+): InstructionMode {
+  if (metadataOverride === true) return "full";
+  if (metadataOverride === false) return "off";
+  return defaultMode;
+}
+
+export function toggleFullGuideOverride(
+  defaultMode: InstructionMode,
+  metadataOverride: unknown,
+): boolean | null {
+  const effective = resolveEffectiveInstructionMode(defaultMode, metadataOverride);
+  if (effective === "full") {
+    return defaultMode === "full" ? false : null;
+  }
+  return true;
+}
+
 export function formatReportLimitText(): string {
   return `${REPORT_LIMITS.minLines}–${REPORT_LIMITS.maxLines} 行且不超过 ${REPORT_LIMITS.maxChars.toLocaleString("en-US")} 字`;
 }
@@ -90,7 +111,7 @@ export function buildCompactOrchestratorInstructions(settings: RouterSettings): 
     `主控定目标、做取舍、拆 ticketId 并验收；已有信息可答或单文件微调直接完成，其余按 ${roleListText()} 委派。`,
     `派发后立即结束本轮等待回调；同批仅部分返回时继续停轮等待，不轮询（仅恢复、追问或回报截断时查 ${ROUTER_TOOL_NAMES.status} 或 get_agent_activity）。`,
     "收到看门狗告警时先查 get_agent_activity 确认进展，再决定继续等待、纠偏、cancel_agent 重建或挂起工单。",
-    `写入与审查并发上限 ${settings.limits.maxConcurrentWriteReview}、调研并发上限 ${settings.limits.maxConcurrentResearch}，复审上限 ${settings.limits.maxReviewRounds} 轮。`,
+    `单主控写入与审查并发上限 ${settings.limits.maxConcurrentWriteReview}、调研并发上限 ${settings.limits.maxConcurrentResearch}，复审上限 ${settings.limits.maxReviewRounds} 轮。`,
     `升级更高成本模型前先询问用户，并在 ${ROUTER_TOOL_NAMES.resume} 显式传 approvedUpgrade: true。`,
     `中断恢复先查 ${ROUTER_TOOL_NAMES.status}，再决定续办或按原 Profile 重建。`,
     "遵守用户授权边界，不修改 ~/.paseo/config.json。",
@@ -129,7 +150,7 @@ export function buildFullOrchestratorInstructions(settings: RouterSettings): str
     "主控定目标、做取舍、拆 `ticketId`、派发并验收。已有信息可答、单文件微调或无需完整构建测试的小改动由主控直接完成，其余按职责委派。单会话只承担一种角色，写入与审查隔离。",
     buildRoleTable(),
     "## 委派、等待与异常处置",
-    `- **工具调用**：统一使用 ${toolNamesText()}。写入与审查并发上限 ${settings.limits.maxConcurrentWriteReview}，调研并发上限 ${settings.limits.maxConcurrentResearch}，复审上限 ${settings.limits.maxReviewRounds} 轮。升级更高成本模型前先问用户，并在 ${ROUTER_TOOL_NAMES.resume} 显式传 approvedUpgrade: true。`,
+    `- **工具调用**：统一使用 ${toolNamesText()}。单主控写入与审查并发上限 ${settings.limits.maxConcurrentWriteReview}，调研并发上限 ${settings.limits.maxConcurrentResearch}，复审上限 ${settings.limits.maxReviewRounds} 轮。升级更高成本模型前先问用户，并在 ${ROUTER_TOOL_NAMES.resume} 显式传 approvedUpgrade: true。`,
     `- **异步等待**：本轮可并行子任务一次派发后简报 ticketId、角色与 agentId 并立即结束本轮回复等待回调；同批仅回部分时简短确认并继续停轮等待剩余；不轮询 get_agent_status / get_agent_activity（仅用于恢复、用户追问或回报带 [已截断]/truncated 标记时取全量），也不在本会话重复查改已委派范围。`,
     `- **看门狗告警处置**：${watchdogStatusText(settings)}收到告警时先调 get_agent_activity 查看最近进展——正常推进则继续等待；卡在权限则经 list_pending_permissions 按授权放行；重复试错或偏离范围则发 send_agent_prompt 纠偏一次；僵死或连续报错则调 cancel_agent（无响应再 kill_agent）并用 ${ROUTER_TOOL_NAMES.resume}(..., recreate: true) 原 Profile 重建；重建后再次失败即挂起工单交用户裁决。`,
     `- **验收与批次**：收到结果后按风险抽核关键 diff 与验收输出；复审第 ${settings.limits.maxReviewRounds} 轮仍有阻断即停并挂起该工单，转推其他无依赖工单后汇总交用户裁决。超过 5 张票的大型 spec 按批推进，每收齐 4–5 张票落盘协调计划后开启新主控会话承接下一批。`,

@@ -319,7 +319,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const settings = await readSettings(deps.settings);
           const existingTicket = await deps.stateStore.getTicket(input.ticketId);
           const runs = await deps.stateStore.listActiveRuns();
-          assertCanDelegate(runs, input.role, settings.limits, {
+          assertCanDelegate(runs, input.role, settings.limits, context.agent.id, {
             ticketId: input.ticketId,
             ...(existingTicket !== undefined ? { existingTicket } : {}),
           });
@@ -491,13 +491,20 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           }
           const runs = await deps.stateStore.listActiveRuns();
           assertCanReview(ticket, runs, settings.limits.maxReviewRounds);
+          const existingSession = ticket.sessions.review;
+          const existingReviewRun =
+            existingSession !== undefined
+              ? runs.find((run) => run.agentId === existingSession.agentId)
+              : undefined;
+          if (existingReviewRun === undefined) {
+            assertCanDelegate(runs, "review", settings.limits, context.agent.id);
+          }
           const workspaceId = ticket.workspaceId;
           if (workspaceId === undefined) {
             throw new Error(`工单 ${input.ticketId} 缺少 impl 托管工作区，无法发起审查`);
           }
 
           const now = new Date().toISOString();
-          const existingSession = ticket.sessions.review;
           let agentId: string;
           let session: TicketSession;
           if (existingSession !== undefined) {
@@ -648,7 +655,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           }
           const runs = await deps.stateStore.listActiveRuns();
           const existingRun = runs.find((run) => run.agentId === existingSession.agentId);
-          if (existingRun === undefined) assertCanDelegate(runs, input.role, settings.limits);
+          if (existingRun === undefined) {
+            assertCanDelegate(runs, input.role, settings.limits, context.agent.id);
+          }
 
           const now = new Date().toISOString();
           const workspaceId = existingSession.workspaceId ?? ticket.workspaceId;

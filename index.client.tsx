@@ -1,6 +1,11 @@
-import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { useComposer } from "@getpaseo/plugin/client";
-import { Toggle } from "@getpaseo/plugin/client/ui";
+import { useCallback, useState } from "react";
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginSurfaceProps,
+} from "@getpaseo/plugin/client";
+import { getPaseoClient, useAgent, useSettings } from "@getpaseo/plugin/client";
+import { ComposerPill, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
@@ -8,6 +13,8 @@ import {
   ROUTER_SLASH_COMMAND_NAME,
   buildSlashCommandPrompt,
   parseRouterSettingsOrDefault,
+  resolveEffectiveInstructionMode,
+  toggleFullGuideOverride,
 } from "./shared/instructions";
 import { DEFAULT_ROUTER_SETTINGS, routerSettings } from "./shared/settings";
 
@@ -15,17 +22,54 @@ function SettingsScreen(props: PluginSurfaceProps) {
   return <RouterSettingsScreen {...props} />;
 }
 
-function RoutingGuideToggle() {
-  const composer = useComposer();
-  if (composer.agent.metadata[ROUTER_LABELS.delegated] !== undefined) return null;
-  return (
-    <Toggle
-      title="完整路由指引"
-      icon="Route"
-      value={composer.agent.metadata[ROUTER_LABELS.fullGuide] === true}
-      onValueChange={({ value }) =>
-        composer.setMetadata({ [ROUTER_LABELS.fullGuide]: value ? true : null })
+function RoutingGuidePill(props: PluginComposerPillItemProps) {
+  const agent = useAgent(props.agentId);
+  const settings = useSettings(routerSettings);
+  const toast = useToast();
+  const [pending, setPending] = useState(false);
+
+  const defaultMode =
+    settings.status === "ready"
+      ? settings.values.instructionMode
+      : DEFAULT_ROUTER_SETTINGS.instructionMode;
+  const currentOverride = agent?.metadata[ROUTER_LABELS.fullGuide];
+  const effectiveMode = resolveEffectiveInstructionMode(defaultMode, currentOverride);
+  const isFull = effectiveMode === "full";
+
+  const handlePress = useCallback(async () => {
+    if (agent === null || pending) return;
+    setPending(true);
+    try {
+      const nextOverride = toggleFullGuideOverride(defaultMode, currentOverride);
+      const nextIsFull = resolveEffectiveInstructionMode(defaultMode, nextOverride) === "full";
+      const handle = getPaseoClient(props.host.id).agents.ref(props.agentId);
+      await handle.setMetadata({ [ROUTER_LABELS.fullGuide]: nextOverride });
+      if (agent.status !== "running" && agent.status !== "initializing") {
+        await handle.reload();
+        toast.show(nextIsFull ? "已开启完整路由指引" : "已关闭完整路由指引", {
+          variant: "success",
+        });
+        return;
       }
+      toast.show("已保存切换，将在下次重开会话时生效");
+    } catch (error) {
+      console.error("paseo-model-router routing pill toggle failed", error);
+      toast.show("切换完整路由指引失败", { variant: "error" });
+    } finally {
+      setPending(false);
+    }
+  }, [agent, currentOverride, defaultMode, pending, props.agentId, props.host.id, toast]);
+
+  if (agent === null) return null;
+  if (agent.metadata[ROUTER_LABELS.delegated] !== undefined) return null;
+
+  return (
+    <ComposerPill
+      icon="Route"
+      label={isFull ? "完整路由：开" : "完整路由：关"}
+      title="点击切换本会话的完整路由指引"
+      disabled={pending}
+      onPress={() => void handlePress()}
     />
   );
 }
@@ -59,13 +103,14 @@ export default function contribute(client: PluginClientContext) {
       }
     },
   });
-  const removeComposerItem = client.addComposerItem({
-    id: "routing-guide-toggle",
-    Component: RoutingGuideToggle,
+  const removeComposerPill = client.addComposerPillItem({
+    id: "routing-guide-pill",
+    title: "完整路由",
+    Component: RoutingGuidePill,
   });
   return () => {
     removeSettingsScreen();
     removeSlashCommand();
-    removeComposerItem();
+    removeComposerPill();
   };
 }

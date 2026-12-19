@@ -11,6 +11,8 @@ import {
   buildSlashCommandPrompt,
   formatReportLimitText,
   parseRouterSettingsOrDefault,
+  resolveEffectiveInstructionMode,
+  toggleFullGuideOverride,
 } from "../shared/instructions.ts";
 import {
   DEFAULT_ROUTER_SETTINGS,
@@ -20,7 +22,7 @@ import {
 } from "../shared/settings.ts";
 
 const customSettings: RouterSettings = routerSettingsSchema.parse({
-  autoInstructions: false,
+  instructionMode: "off",
   limits: {
     maxConcurrentWriteReview: 3,
     maxConcurrentResearch: 4,
@@ -88,7 +90,7 @@ describe("buildCompactOrchestratorInstructions", () => {
 
   it("reflects custom concurrency numbers", () => {
     const text = buildCompactOrchestratorInstructions(customSettings);
-    assert.match(text, /写入与审查并发上限 3/);
+    assert.match(text, /单主控写入与审查并发上限 3/);
     assert.match(text, /调研并发上限 4/);
     assert.match(text, /复审上限 2 轮/);
   });
@@ -121,7 +123,7 @@ describe("buildFullOrchestratorInstructions", () => {
 
   it("derives every number from settings instead of hardcoding defaults", () => {
     const text = buildFullOrchestratorInstructions(customSettings);
-    assert.match(text, /写入与审查并发上限 3/);
+    assert.match(text, /单主控写入与审查并发上限 3/);
     assert.match(text, /调研并发上限 4/);
     assert.match(text, /复审上限 2 轮/);
     assert.match(text, /静默超过 33 分钟/);
@@ -187,14 +189,39 @@ describe("parseRouterSettingsOrDefault", () => {
     const fromRpc = parseRouterSettingsOrDefault({
       status: "ready",
       revision: "r1",
-      values: { limits: { maxReviewRounds: 3 }, autoInstructions: false },
+      values: { limits: { maxReviewRounds: 3 }, instructionMode: "full" },
     });
     assert.equal(fromRpc.limits.maxReviewRounds, 3);
-    assert.equal(fromRpc.autoInstructions, false);
+    assert.equal(fromRpc.instructionMode, "full");
 
     const fromRaw = parseRouterSettingsOrDefault({ limits: { maxConcurrentResearch: 9 } });
     assert.equal(fromRaw.limits.maxConcurrentResearch, 9);
-    assert.equal(fromRaw.autoInstructions, true);
+    assert.equal(fromRaw.instructionMode, "compact");
     assert.equal(fromRaw.limits.maxConcurrentWriteReview, 5);
+  });
+});
+
+describe("resolveEffectiveInstructionMode and toggleFullGuideOverride", () => {
+  it("resolves metadata true/false overrides and falls back to settings mode", () => {
+    assert.equal(resolveEffectiveInstructionMode("off", true), "full");
+    assert.equal(resolveEffectiveInstructionMode("compact", true), "full");
+    assert.equal(resolveEffectiveInstructionMode("full", false), "off");
+    assert.equal(resolveEffectiveInstructionMode("compact", false), "off");
+    assert.equal(resolveEffectiveInstructionMode("off", undefined), "off");
+    assert.equal(resolveEffectiveInstructionMode("compact", null), "compact");
+    assert.equal(resolveEffectiveInstructionMode("full", "unexpected"), "full");
+  });
+
+  it("toggles between full and non-full in one step for every default mode", () => {
+    assert.equal(toggleFullGuideOverride("off", undefined), true);
+    assert.equal(toggleFullGuideOverride("off", true), null);
+
+    assert.equal(toggleFullGuideOverride("compact", undefined), true);
+    assert.equal(toggleFullGuideOverride("compact", true), null);
+    assert.equal(toggleFullGuideOverride("compact", false), true);
+
+    assert.equal(toggleFullGuideOverride("full", undefined), false);
+    assert.equal(toggleFullGuideOverride("full", false), true);
+    assert.equal(toggleFullGuideOverride("full", true), false);
   });
 });

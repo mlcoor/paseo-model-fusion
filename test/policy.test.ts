@@ -16,14 +16,19 @@ const limits = {
   minRemainingQuotaPct: 0,
 };
 
-function makeRun(agentId: string, role: ActiveRun["role"], workspaceId?: string): ActiveRun {
+function makeRun(
+  agentId: string,
+  role: ActiveRun["role"],
+  workspaceId?: string,
+  parentAgentId = "parent",
+): ActiveRun {
   const now = new Date().toISOString();
   return {
     ticketId: `T-${agentId}`,
     role,
     agentId,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
-    parentAgentId: "parent",
+    parentAgentId,
     startedAt: now,
     lastActivityAt: now,
     consecutiveFailures: 0,
@@ -65,13 +70,30 @@ describe("countActiveByBucket", () => {
 
 describe("assertCanDelegate", () => {
   it("allows delegation below the limit", () => {
-    assert.doesNotThrow(() => assertCanDelegate([makeRun("a", "research")], "research", limits));
+    assert.doesNotThrow(() =>
+      assertCanDelegate([makeRun("a", "research")], "research", limits, "parent"),
+    );
+  });
+
+  it("scopes concurrency limits per orchestrator parentAgentId", () => {
+    const runs = [
+      makeRun("agent-i1", "impl", undefined, "orch-a"),
+      makeRun("agent-v1", "review", undefined, "orch-a"),
+      makeRun("agent-r1", "research", undefined, "orch-a"),
+      makeRun("agent-p1", "plan", undefined, "orch-a"),
+    ];
+    assert.throws(
+      () => assertCanDelegate(runs, "impl", limits, "orch-a"),
+      /当前主控并发已达上限.*2\/2/,
+    );
+    assert.doesNotThrow(() => assertCanDelegate(runs, "impl", limits, "orch-b"));
+    assert.doesNotThrow(() => assertCanDelegate(runs, "research", limits, "orch-b"));
   });
 
   it("throws with active count and agent ids when research is full", () => {
     const runs = [makeRun("agent-r1", "research"), makeRun("agent-p1", "plan")];
     assert.throws(
-      () => assertCanDelegate(runs, "research", limits),
+      () => assertCanDelegate(runs, "research", limits, "parent"),
       (error: unknown) => {
         assert.ok(error instanceof Error);
         assert.match(error.message, /2\/2/);
@@ -85,7 +107,7 @@ describe("assertCanDelegate", () => {
   it("throws when writeReview bucket is full", () => {
     const runs = [makeRun("agent-i1", "impl"), makeRun("agent-v1", "review")];
     assert.throws(
-      () => assertCanDelegate(runs, "impl", limits),
+      () => assertCanDelegate(runs, "impl", limits, "parent"),
       (error: unknown) => {
         assert.ok(error instanceof Error);
         assert.match(error.message, /2\/2/);
@@ -95,19 +117,19 @@ describe("assertCanDelegate", () => {
     );
   });
 
-  it("rejects duplicate impl delegation for the same ticket", () => {
-    const runs = [makeRun("agent-i1", "impl")];
+  it("rejects duplicate impl delegation for the same ticket even from another orchestrator", () => {
+    const runs = [makeRun("agent-i1", "impl", undefined, "orch-a")];
     assert.throws(
       () =>
-        assertCanDelegate(runs, "impl", limits, {
+        assertCanDelegate(runs, "impl", limits, "orch-b", {
           ticketId: "T-agent-i1",
         }),
       /不能重复委派 impl/,
     );
-    const reviewRun = { ...makeRun("agent-v1", "review"), ticketId: "T-shared" };
+    const reviewRun = { ...makeRun("agent-v1", "review", undefined, "orch-a"), ticketId: "T-shared" };
     assert.throws(
       () =>
-        assertCanDelegate([reviewRun], "impl", limits, {
+        assertCanDelegate([reviewRun], "impl", limits, "orch-b", {
           ticketId: "T-shared",
         }),
       /已有运行中的 review/,
@@ -117,7 +139,7 @@ describe("assertCanDelegate", () => {
   it("rejects delegating to completed or suspended tickets", () => {
     assert.throws(
       () =>
-        assertCanDelegate([], "research", limits, {
+        assertCanDelegate([], "research", limits, "parent", {
           ticketId: "T-1",
           existingTicket: makeTicket({ status: "completed" }),
         }),
@@ -125,7 +147,7 @@ describe("assertCanDelegate", () => {
     );
     assert.throws(
       () =>
-        assertCanDelegate([], "research", limits, {
+        assertCanDelegate([], "research", limits, "parent", {
           ticketId: "T-1",
           existingTicket: makeTicket({ status: "suspended" }),
         }),
@@ -146,14 +168,14 @@ describe("assertCanDelegate", () => {
     });
     assert.throws(
       () =>
-        assertCanDelegate([], "impl", limits, {
+        assertCanDelegate([], "impl", limits, "parent", {
           ticketId: "T-1",
           existingTicket: ticket,
         }),
       /改用 route_resume 续办/,
     );
     assert.doesNotThrow(() =>
-      assertCanDelegate([], "research", limits, {
+      assertCanDelegate([], "research", limits, "parent", {
         ticketId: "T-1",
         existingTicket: ticket,
       }),
