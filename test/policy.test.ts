@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   assertCanDelegate,
-  assertCanReview,
+  assertCanResume,
+  assertReviewDispatchGate,
+  assertTicketNotTerminal,
+  assertWithinConcurrencyLimit,
   countActiveByBucket,
+  filterStatusView,
   resolveResumeProfile,
   transitionTicketStatus,
 } from "../server/policy.ts";
-import type { ActiveRun, RoleProfile, TicketRecord } from "../server/types.ts";
+import type {
+  ActiveRun,
+  RoleProfile,
+  RouterState,
+  TicketRecord,
+} from "../server/types.ts";
 
 const limits = {
   maxConcurrentWriteReview: 2,
@@ -69,6 +78,13 @@ describe("countActiveByBucket", () => {
 });
 
 describe("assertCanDelegate", () => {
+  it("rejects the review role and points to route_review", () => {
+    assert.throws(
+      () => assertCanDelegate([], "review", limits, "parent"),
+      /审查请改用 route_review 工具/,
+    );
+  });
+
   it("allows delegation below the limit", () => {
     assert.doesNotThrow(() =>
       assertCanDelegate([makeRun("a", "research")], "research", limits, "parent"),
@@ -183,10 +199,41 @@ describe("assertCanDelegate", () => {
   });
 });
 
-describe("assertCanReview", () => {
+describe("assertTicketNotTerminal and assertReviewDispatchGate", () => {
+  it("rejects completed and suspended tickets", () => {
+    assert.throws(
+      () => assertTicketNotTerminal(makeTicket({ status: "completed" })),
+      /已清理完成/,
+    );
+    assert.throws(
+      () => assertTicketNotTerminal(makeTicket({ status: "suspended" })),
+      /已挂起/,
+    );
+  });
+
+  it("blocks a second review while any review runs in the same workspace", () => {
+    const runs = [makeRun("agent-review-a", "review", "ws-1")];
+    assert.throws(
+      () => assertReviewDispatchGate(makeTicket(), runs, undefined, false),
+      /需等待当前审查结束后再发起复审/,
+    );
+    assert.throws(
+      () => assertReviewDispatchGate(makeTicket(), runs, "agent-review-a", false),
+      /需等待当前审查结束后再发起复审/,
+    );
+  });
+
+  it("rejects recreate while the old review session is still running", () => {
+    const runs = [makeRun("agent-review-a", "review", "ws-1")];
+    assert.throws(
+      () => assertReviewDispatchGate(makeTicket(), runs, "agent-review-a", true),
+      /请先停止旧审查会话后再传 recreate: true 重建/,
+    );
+  });
+
   it("requires a ticket workspace", () => {
     assert.throws(
-      () => assertCanReview(makeTicket({ workspaceId: undefined }), [], 2),
+      () => assertReviewDispatchGate(makeTicket({ workspaceId: undefined }), [], undefined, false),
       /缺少 impl 托管工作区/,
     );
   });
@@ -194,21 +241,316 @@ describe("assertCanReview", () => {
   it("blocks review while an impl writer runs in the same workspace", () => {
     const runs = [makeRun("agent-impl", "impl", "ws-1")];
     assert.throws(
-      () => assertCanReview(makeTicket(), runs, 2),
+      () => assertReviewDispatchGate(makeTicket(), runs, undefined, false),
       /agent-impl/,
     );
   });
 
   it("allows impl runs in another workspace", () => {
     const runs = [makeRun("agent-impl", "impl", "ws-2")];
-    assert.doesNotThrow(() => assertCanReview(makeTicket(), runs, 2));
+    assert.doesNotThrow(() => assertReviewDispatchGate(makeTicket(), runs, undefined, false));
+  });
+});
+
+describe("assertWithinConcurrencyLimit", () => {
+  it("counts only runs of the same parentAgentId", () => {
+    const runs = [
+      makeRun("agent-r1", "research", undefined, "orch-a"),
+      makeRun("agent-p1", "plan", undefined, "orch-a"),
+      makeRun("agent-r2", "research", undefined, "orch-b"),
+    ];
+    assert.throws(
+      () => assertWithinConcurrencyLimit(runs, "research", limits, "orch-a"),
+      /只读.*2\/2/,
+    );
+    assert.doesNotThrow(() => assertWithinConcurrencyLimit(runs, "research", limits, "orch-b"));
+    assert.doesNotThrow(() => assertWithinConcurrencyLimit(runs, "impl", limits, "orch-a"));
+  });
+});
+
+describe("assertCanResume", () => {
+  it("rejects recreate while the old session is still running", () => {
+    const runs = [makeRun("agent-impl", "impl", "ws-1")];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket(),
+          "impl",
+          runs,
+          limits,
+          "parent",
+          "agent-impl",
+          true,
+          "ws-1",
+        ),
+      /仍在运行中，请先等待结束或 cancel_agent 后再传 recreate: true 重建/,
+    );
   });
 
-  it("blocks review when rounds are exhausted and suggests suspension", () => {
+  it("applies caller limits when reusing another orchestrator's active session", () => {
+    const full = [
+      makeRun("agent-r1", "research", undefined, "orch-other"),
+      makeRun("agent-p1", "plan", undefined, "parent"),
+      makeRun("agent-p2", "plan", undefined, "parent"),
+    ];
     assert.throws(
-      () => assertCanReview(makeTicket({ reviewRounds: 2 }), [], 2),
-      /挂起该工单交用户裁决/,
+      () =>
+        assertCanResume(
+          makeTicket(),
+          "research",
+          full,
+          limits,
+          "parent",
+          "agent-r1",
+          false,
+          undefined,
+        ),
+      /只读活跃 2\/2/,
     );
+  });
+
+  it("rejects completed and suspended tickets", () => {
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket({ status: "completed" }),
+          "impl",
+          [],
+          limits,
+          "parent",
+          "agent-impl",
+          false,
+          "ws-1",
+        ),
+      /已清理完成/,
+    );
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket({ status: "suspended" }),
+          "impl",
+          [],
+          limits,
+          "parent",
+          "agent-impl",
+          false,
+          "ws-1",
+        ),
+      /已挂起/,
+    );
+  });
+
+  it("rejects the review role with routing guidance", () => {
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket(),
+          "review",
+          [],
+          limits,
+          "parent",
+          "agent-review",
+          false,
+          undefined,
+        ),
+      /route_review/,
+    );
+  });
+
+  it("blocks impl resume while a review runs in the same workspace", () => {
+    const runs = [makeRun("agent-review", "review", "ws-1")];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket(),
+          "impl",
+          runs,
+          limits,
+          "parent",
+          "agent-impl",
+          false,
+          "ws-1",
+        ),
+      /同工作区仍有 review 运行中/,
+    );
+  });
+
+  it("checks workspace exclusion against the target workspace", () => {
+    const runs = [makeRun("agent-review", "review", "ws-session")];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket({ workspaceId: "ws-ticket" }),
+          "impl",
+          runs,
+          limits,
+          "parent",
+          "agent-impl",
+          false,
+          "ws-session",
+        ),
+      /同工作区仍有 review 运行中/,
+    );
+    assert.doesNotThrow(() =>
+      assertCanResume(
+        makeTicket({ workspaceId: "ws-ticket" }),
+        "impl",
+        runs,
+        limits,
+        "parent",
+        "agent-impl",
+        false,
+        "ws-other",
+      ),
+    );
+  });
+
+  it("keeps impl exclusion when the ticket has no workspace", () => {
+    const runs = [{ ...makeRun("agent-other", "impl"), ticketId: "T-1" }];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket({ workspaceId: undefined }),
+          "impl",
+          runs,
+          limits,
+          "parent",
+          "agent-impl",
+          false,
+          undefined,
+        ),
+      /另一运行中的 impl/,
+    );
+  });
+
+  it("blocks impl resume when another impl of the same ticket is running", () => {
+    const runs = [{ ...makeRun("agent-other", "impl", "ws-1"), ticketId: "T-1" }];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket(),
+          "impl",
+          runs,
+          limits,
+          "parent",
+          "agent-impl",
+          false,
+          "ws-1",
+        ),
+      /另一运行中的 impl/,
+    );
+  });
+
+  it("skips the concurrency check when reusing the caller's active session", () => {
+    const runs = [
+      makeRun("agent-r1", "research"),
+      makeRun("agent-p1", "plan"),
+      makeRun("agent-impl", "impl", "ws-1"),
+    ];
+    assert.doesNotThrow(() =>
+      assertCanResume(
+        makeTicket(),
+        "research",
+        runs,
+        limits,
+        "parent",
+        "agent-r1",
+        false,
+        undefined,
+      ),
+    );
+  });
+
+  it("applies the concurrency check when the session is not active", () => {
+    const runs = [makeRun("agent-r1", "research"), makeRun("agent-p1", "plan")];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket(),
+          "research",
+          runs,
+          limits,
+          "parent",
+          "agent-gone",
+          false,
+          undefined,
+        ),
+      /只读.*2\/2/,
+    );
+    assert.doesNotThrow(() =>
+      assertCanResume(
+        makeTicket(),
+        "impl",
+        [],
+        limits,
+        "parent",
+        "agent-gone",
+        false,
+        "ws-1",
+      ),
+    );
+  });
+});
+
+describe("filterStatusView", () => {
+  function makeState(): RouterState {
+    const now = new Date().toISOString();
+    const tickets: Record<string, TicketRecord> = {
+      "T-mine": makeTicket({ ticketId: "T-mine", parentAgentId: "orch-a", status: "running" }),
+      "T-theirs": makeTicket({ ticketId: "T-theirs", parentAgentId: "orch-b", status: "open" }),
+      "T-done": makeTicket({ ticketId: "T-done", parentAgentId: "orch-a", status: "completed" }),
+      "T-legacy": makeTicket({ ticketId: "T-legacy", status: "open" }),
+    };
+    const activeRuns: Record<string, ActiveRun> = {
+      "agent-a": { ...makeRun("agent-a", "research", undefined, "orch-a"), ticketId: "T-mine" },
+      "agent-b": { ...makeRun("agent-b", "impl", "ws-legacy", "orch-b"), ticketId: "T-legacy" },
+    };
+    return { version: 1, tickets, activeRuns, updatedAt: now };
+  }
+
+  it("filters mine to the caller's runs and tickets", () => {
+    const view = filterStatusView(makeState(), {
+      callerAgentId: "orch-a",
+      scope: "mine",
+      includeCompleted: false,
+    });
+    assert.deepEqual(
+      view.tickets.map((ticket) => ticket.ticketId).sort(),
+      ["T-mine"],
+    );
+    assert.deepEqual(view.activeRuns.map((run) => run.agentId), ["agent-a"]);
+  });
+
+  it("keeps tickets that have an active run owned by the caller", () => {
+    const state = makeState();
+    state.activeRuns["agent-a"] = {
+      ...state.activeRuns["agent-a"],
+      ticketId: "T-legacy",
+    };
+    const view = filterStatusView(state, {
+      callerAgentId: "orch-a",
+      scope: "mine",
+      includeCompleted: true,
+    });
+    assert.ok(view.tickets.some((ticket) => ticket.ticketId === "T-legacy"));
+  });
+
+  it("hides completed tickets unless requested and returns all for scope all", () => {
+    const state = makeState();
+    const mine = filterStatusView(state, {
+      callerAgentId: "orch-a",
+      scope: "mine",
+      includeCompleted: false,
+    });
+    assert.ok(!mine.tickets.some((ticket) => ticket.ticketId === "T-done"));
+
+    const all = filterStatusView(state, {
+      callerAgentId: "orch-a",
+      scope: "all",
+      includeCompleted: true,
+    });
+    assert.equal(all.tickets.length, 4);
+    assert.equal(all.activeRuns.length, 2);
   });
 });
 

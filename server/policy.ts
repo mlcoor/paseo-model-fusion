@@ -3,6 +3,7 @@ import type {
   ActiveRun,
   RoleProfile,
   RouterRole,
+  RouterState,
   TicketRecord,
   TicketStatus,
 } from "./types";
@@ -52,6 +53,53 @@ export function countActiveByBucket(runs: ActiveRun[]): ActiveRunCounts {
   return counts;
 }
 
+export function filterStatusView(
+  state: RouterState,
+  options: { callerAgentId: string; scope: "mine" | "all"; includeCompleted: boolean },
+): { tickets: TicketRecord[]; activeRuns: ActiveRun[] } {
+  const allRuns = Object.values(state.activeRuns);
+  const activeRuns =
+    options.scope === "mine"
+      ? allRuns.filter((run) => run.parentAgentId === options.callerAgentId)
+      : allRuns;
+  const tickets = Object.values(state.tickets).filter((ticket) => {
+    if (!options.includeCompleted && ticket.status === "completed") return false;
+    if (options.scope === "all") return true;
+    if (ticket.parentAgentId === options.callerAgentId) return true;
+    return activeRuns.some((run) => run.ticketId === ticket.ticketId);
+  });
+  return { tickets, activeRuns };
+}
+
+export function assertWithinConcurrencyLimit(
+  runs: ActiveRun[],
+  role: RouterRole,
+  limits: RouterSettings["limits"],
+  parentAgentId: string,
+): void {
+  const scopedRuns = runs.filter((run) => run.parentAgentId === parentAgentId);
+  const counts = countActiveByBucket(scopedRuns);
+  const isWriteReview = isWriteReviewRole(role);
+  const bucketRuns = scopedRuns.filter((run) => isWriteReviewRole(run.role) === isWriteReview);
+  const active = isWriteReview ? counts.writeReview : counts.research;
+  const limit = isWriteReview ? limits.maxConcurrentWriteReview : limits.maxConcurrentResearch;
+  if (active < limit) return;
+
+  const agentIds = bucketRuns.map((run) => run.agentId).join(", ") || "无";
+  throw new Error(
+    `当前主控并发已达上限：${isWriteReview ? "写入/审查" : "只读"}活跃 ${active}/${limit}，当前 agentId：${agentIds}`,
+  );
+}
+
+export function assertTicketNotTerminal(ticket: TicketRecord): void {
+  if (ticket.status === "completed") {
+    throw new Error(`工单 ${ticket.ticketId} 已清理完成，请使用新的 ticketId 重新派发`);
+  }
+  if (ticket.status === "suspended") {
+    throw new Error(`工单 ${ticket.ticketId} 已挂起，待用户裁决后再继续`);
+  }
+}
+
 export function assertCanDelegate(
   runs: ActiveRun[],
   role: RouterRole,
@@ -59,6 +107,9 @@ export function assertCanDelegate(
   parentAgentId: string,
   context?: DelegateCheckContext,
 ): void {
+  if (role === "review") {
+    throw new Error("审查请改用 route_review 工具");
+  }
   if (context !== undefined) {
     if (context.existingTicket?.status === "completed") {
       throw new Error(`工单 ${context.ticketId} 已清理完成，请使用新的 ticketId 重新派发`);
@@ -83,24 +134,65 @@ export function assertCanDelegate(
       }
     }
   }
-  const scopedRuns = runs.filter((run) => run.parentAgentId === parentAgentId);
-  const counts = countActiveByBucket(scopedRuns);
-  const isWriteReview = isWriteReviewRole(role);
-  const bucketRuns = scopedRuns.filter((run) => isWriteReviewRole(run.role) === isWriteReview);
-  const active = isWriteReview ? counts.writeReview : counts.research;
-  const limit = isWriteReview ? limits.maxConcurrentWriteReview : limits.maxConcurrentResearch;
-  if (active < limit) return;
-
-  const agentIds = bucketRuns.map((run) => run.agentId).join(", ") || "无";
-  throw new Error(
-    `当前主控并发已达上限：${isWriteReview ? "写入/审查" : "只读"}活跃 ${active}/${limit}，当前 agentId：${agentIds}`,
-  );
+  assertWithinConcurrencyLimit(runs, role, limits, parentAgentId);
 }
 
-export function assertCanReview(
+export function assertCanResume(
+  ticket: TicketRecord,
+  role: RouterRole,
+  runs: ActiveRun[],
+  limits: RouterSettings["limits"],
+  parentAgentId: string,
+  existingSessionAgentId: string,
+  recreate: boolean,
+  targetWorkspaceId: string | undefined,
+): void {
+  assertTicketNotTerminal(ticket);
+  if (role === "review") {
+    throw new Error(
+      "复审请改用 route_review（会话失效时可传 recreate: true），不要用 route_resume 绕过复审轮次与写审互斥",
+    );
+  }
+  if (recreate && runs.some((run) => run.agentId === existingSessionAgentId)) {
+    throw new Error(
+      `工单 ${ticket.ticketId} 的 ${role} 会话 ${existingSessionAgentId} 仍在运行中，请先等待结束或 cancel_agent 后再传 recreate: true 重建`,
+    );
+  }
+  if (role === "impl" && targetWorkspaceId !== undefined) {
+    const reviewer = runs.find(
+      (run) => run.role === "review" && run.workspaceId === targetWorkspaceId,
+    );
+    if (reviewer !== undefined) {
+      throw new Error(
+        `工单 ${ticket.ticketId} 的同工作区仍有 review 运行中（agentId：${reviewer.agentId}），需等待审查结束`,
+      );
+    }
+  }
+  if (role === "impl") {
+    const otherWriter = runs.find(
+      (run) =>
+        run.ticketId === ticket.ticketId &&
+        run.role === "impl" &&
+        run.agentId !== existingSessionAgentId,
+    );
+    if (otherWriter !== undefined) {
+      throw new Error(
+        `工单 ${ticket.ticketId} 已有另一运行中的 impl（agentId：${otherWriter.agentId}），不能重复续办`,
+      );
+    }
+  }
+  const existingRun = runs.find((run) => run.agentId === existingSessionAgentId);
+  if (!recreate && existingRun !== undefined && existingRun.parentAgentId === parentAgentId) {
+    return;
+  }
+  assertWithinConcurrencyLimit(runs, role, limits, parentAgentId);
+}
+
+export function assertReviewDispatchGate(
   ticket: TicketRecord,
   runs: ActiveRun[],
-  maxReviewRounds: number,
+  existingSessionAgentId: string | undefined,
+  recreate: boolean,
 ): void {
   if (ticket.workspaceId === undefined) {
     throw new Error(`工单 ${ticket.ticketId} 缺少 impl 托管工作区，无法发起审查`);
@@ -113,9 +205,21 @@ export function assertCanReview(
       `工单 ${ticket.ticketId} 的同一工作区仍有 impl 写者运行中（agentId：${writer.agentId}），需等待其结束`,
     );
   }
-  if (ticket.reviewRounds >= maxReviewRounds) {
+  if (
+    recreate &&
+    existingSessionAgentId !== undefined &&
+    runs.some((run) => run.agentId === existingSessionAgentId)
+  ) {
     throw new Error(
-      `工单 ${ticket.ticketId} 复审轮次已达上限 ${ticket.reviewRounds}/${maxReviewRounds}，请挂起该工单交用户裁决`,
+      `工单 ${ticket.ticketId} 的 review 会话 ${existingSessionAgentId} 仍在运行中，请先停止旧审查会话后再传 recreate: true 重建`,
+    );
+  }
+  const reviewer = runs.find(
+    (run) => run.role === "review" && run.workspaceId === ticket.workspaceId,
+  );
+  if (reviewer !== undefined) {
+    throw new Error(
+      `工单 ${ticket.ticketId} 的同一工作区已有运行中的 review（agentId：${reviewer.agentId}），需等待当前审查结束后再发起复审`,
     );
   }
 }

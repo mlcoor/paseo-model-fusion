@@ -12,6 +12,8 @@ import {
   ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
   buildSlashCommandPrompt,
+  formatInstructionModeName,
+  formatInstructionModePillLabel,
   parseRouterSettingsOrDefault,
   resolveEffectiveInstructionMode,
   toggleFullGuideOverride,
@@ -34,27 +36,26 @@ function RoutingGuidePill(props: PluginComposerPillItemProps) {
       : DEFAULT_ROUTER_SETTINGS.instructionMode;
   const currentOverride = agent?.metadata[ROUTER_LABELS.fullGuide];
   const effectiveMode = resolveEffectiveInstructionMode(defaultMode, currentOverride);
-  const isFull = effectiveMode === "full";
 
   const handlePress = useCallback(async () => {
     if (agent === null || pending) return;
     setPending(true);
     try {
       const nextOverride = toggleFullGuideOverride(defaultMode, currentOverride);
-      const nextIsFull = resolveEffectiveInstructionMode(defaultMode, nextOverride) === "full";
+      const nextMode = resolveEffectiveInstructionMode(defaultMode, nextOverride);
       const handle = getPaseoClient(props.host.id).agents.ref(props.agentId);
       await handle.setMetadata({ [ROUTER_LABELS.fullGuide]: nextOverride });
       if (agent.status !== "running" && agent.status !== "initializing") {
         await handle.reload();
-        toast.show(nextIsFull ? "已开启完整路由指引" : "已关闭完整路由指引", {
+        toast.show(`路由指引已切换为：${formatInstructionModeName(nextMode)}`, {
           variant: "success",
         });
         return;
       }
-      toast.show("已保存切换，将在下次重开会话时生效");
+      toast.show("已保存路由指引切换，将在下次重开会话时生效");
     } catch (error) {
       console.error("paseo-model-router routing pill toggle failed", error);
-      toast.show("切换完整路由指引失败", { variant: "error" });
+      toast.show("切换路由指引失败", { variant: "error" });
     } finally {
       setPending(false);
     }
@@ -66,8 +67,8 @@ function RoutingGuidePill(props: PluginComposerPillItemProps) {
   return (
     <ComposerPill
       icon="Route"
-      label={isFull ? "完整路由：开" : "完整路由：关"}
-      title="点击切换本会话的完整路由指引"
+      label={formatInstructionModePillLabel(effectiveMode)}
+      title="点击切换本会话的路由指引级别"
       disabled={pending}
       onPress={() => void handlePress()}
     />
@@ -105,7 +106,7 @@ export default function contribute(client: PluginClientContext) {
   });
   const removeComposerPill = client.addComposerPillItem({
     id: "routing-guide-pill",
-    title: "完整路由",
+    title: "路由指引",
     Component: RoutingGuidePill,
   });
   return () => {

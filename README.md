@@ -5,7 +5,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 ## 目录结构
 
 - `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
-- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，注册 `/paseo-model-routing` 斜杠命令，并在输入框正上方注册「完整路由」外露胶囊开关（1 下直切）。
+- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，注册 `/paseo-model-routing` 斜杠命令，并在输入框正上方注册「路由指引」外露胶囊开关（1 下直切）。
 - `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `instructionMode`、`limits` 与 `watchdog`。
 - `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与 `DEFAULT_ROUTER_SETTINGS` 默认值。
 - `shared/instructions.ts`：路由指引的单一真相源，导出工具名、斜杠命令名、回报长度常量、`ROLE_CATALOG`、精简与完整编排指引、斜杠命令提示词构造与配置安全解析；不依赖 `server/` 或 Node 内置模块。
@@ -47,20 +47,25 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 ## 工具契约与异步语义
 
 - `route_delegate`：`{ ticketId, role, title, prompt, baseBranch?, branchName?, sourceCwd? }`
-- `route_review`：`{ ticketId, prompt }`
+- `route_review`：`{ ticketId, prompt, recreate?, useFallback? }`（`useFallback` 需配合 `recreate: true`）
 - `route_resume`：`{ ticketId, role, prompt, recreate?, approvedUpgrade?, targetModel?, targetProvider?, useFallback? }`
 - `route_cleanup`：`{ ticketId, targetBranch, dryRun? }`
-- `route_status`：`{ ticketId? }`
+- `route_status`：`{ ticketId?, scope?, includeCompleted? }`（`scope` 默认 `mine`，`includeCompleted` 默认 `false`）
 
-`route_delegate`、`route_review` 与 `route_resume` 都是异步派发/续办：工具在创建或排队 agent 回合并把工单与 `ActiveRun` 原子落盘后立即返回，不等待模型输出、审查结论或回合结束。主控通过完成回调（`agent.turn.after` 转发的末轮摘要）或 `route_status` 获取后续结果。`route_delegate` 拒绝向 `completed` 或 `suspended` 工单派发新任务，前者需使用新的 `ticketId`，后者需待用户裁决。创建 agent 后若状态写入失败，会先归档本次新建的 agent，再归档本次新建的工作区；补偿失败或工作区归档返回 `error` 时会在错误文本中附上残留的 `agentId` / `workspaceId`。
+`route_delegate`、`route_review` 与 `route_resume` 都是异步派发/续办：工具在创建或排队 agent 回合并把工单与 `ActiveRun` 原子落盘后立即返回，不等待模型输出、审查结论或回合结束。主控通过完成回调（`agent.turn.after` 转发的末轮摘要）或 `route_status` 获取后续结果。`route_delegate` 的 `role` 仅接受 `research` / `plan` / `impl`，审查统一走 `route_review`。`route_delegate` 与 `route_resume` 均拒绝向 `completed` 或 `suspended` 工单派发，前者需使用新的 `ticketId`，后者需待用户裁决；`route_resume` 拒绝 `review` 角色、旧会话仍在运行时传 `recreate: true`、同工作区（`existingSession.workspaceId ?? ticket.workspaceId`）存在运行中 `review` 时的 `impl` 续办，以及同工单存在另一运行中 `impl` 的续办。创建 agent 后若状态写入失败，会先归档本次新建的 agent，再归档本次新建的工作区；补偿失败或工作区归档返回 `error` 时会在错误文本中附上残留的 `agentId` / `workspaceId`。
+
+并发上限豁免仅适用于复用调用方自己仍活跃的会话：`route_resume` 仅在未传 `recreate: true` 且旧运行 `parentAgentId` 等于调用方时跳过上限检查，其他主控的活跃会话与任何新建/重建都要计数；`route_review` 同理，仅复用本主控的活跃审查会话时跳过。
+
+`route_status` 省略 `ticketId` 时按 `scope`（默认 `mine`）与 `includeCompleted`（默认 `false`）过滤：`mine` 只返回 `parentAgentId` 为当前主控的活跃运行，以及属于当前主控或仍有当前主控活跃运行的工单；`all` 返回全部。传入 `ticketId` 时精准返回该工单及其全部活跃运行，不做过滤。
 
 ### 备用模型（Fallback）
 
 - 每个角色可配置有序的 `roleFallbacks`（默认全空），候选顺序为 `roles[role]` 后接 `roleFallbacks[role]`，按 `provider::model::modeId::thinkingOptionId` 去重。
-- 创建 `route_delegate` 与首次 `route_review` 会话时，先读取一次 provider 快照与用量报告，跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选；创建时若抛错且属于明确的额度/限流/不可用错误，则顺延下一个候选，普通断流或中断错误直接抛出。全部候选失败时错误文本包含各候选的跳过或失败原因。
+- 创建 `route_delegate` 与首次 `route_review` 会话时，单候选直接创建；多候选时读取 provider 快照与用量报告（`snapshot` 与 `listUsage` 各自 30 秒 TTL 缓存与独立 in-flight 复用，单方读取失败只影响自身缓存），跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选；创建时若抛错且属于明确的额度/限流/不可用错误，则顺延下一个候选，普通断流或中断错误直接抛出。全部候选失败时错误文本包含各候选的跳过或失败原因。
 - 实际使用的 `profile`、`fallbackUsed`、`fallbackReason` 与 `triedProfiles` 会写入 `TicketSession` 并在工具返回 JSON 中附带 `fallbackUsed` 与 `fallbackReason`。
 - `route_resume` 支持 `useFallback: true`（必须同时传 `recreate: true`），从该角色尚未尝试的候选中取下一个重建会话，无需 `approvedUpgrade: true`；若创建时再次遇到额度/可用性错误会继续顺延未尝试候选，无剩余候选时报错提示询问用户。
-- `agent.turn.after` 的失败转发分支若在末轮摘要中识别到额度/可用性错误且该角色仍有未尝试备用候选，会在转发消息末尾追加调用 `route_resume({ ..., recreate: true, useFallback: true })` 的提示。
+- `route_review` 支持 `recreate: true` 与 `useFallback: true`（后者需同时传 `recreate: true`，首次审查传入会被拒绝）：复用会话发送失败时提示传 `recreate: true` 重建；旧审查会话仍在运行时拒绝 `recreate: true`，需先停止旧会话；`recreate` 按原 `profile` 在工单工作区重建，`useFallback` 从未尝试的 review 候选重建，重建后清理旧会话的 `ActiveRun` 并照常递增 `reviewRounds`。校验顺序为先查工单状态与写审互斥，再判断复审轮次是否需要挂起，最后校验单主控并发上限。
+- `agent.turn.after` 的失败转发分支若在末轮摘要中识别到额度/可用性错误且该角色仍有未尝试备用候选，会在转发消息末尾追加恢复提示：`research` / `plan` / `impl` 调用 `route_resume({ ..., recreate: true, useFallback: true })`，`review` 调用 `route_review({ ..., recreate: true, useFallback: true })`。
 
 ## 配置
 
@@ -74,7 +79,7 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 - 当请求声明 `capabilities.appendSystemPrompt` 时，由 `resolveEffectiveInstructionMode(settings.instructionMode, request.metadata["paseo-model-router.full-guide"])` 决定注入内容：`true` 覆写为 `full`，`false` 覆写为 `off`，缺省或 `null` 沿用全局 `instructionMode`。`full` 追加 `buildFullOrchestratorInstructions(settings)`，`compact` 追加 `buildCompactOrchestratorInstructions(settings)`，`off` 不追加。不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
 - 指引中的工具名、单主控并发上限、复审轮数与回报长度全部来自 `shared/instructions.ts` 常量与当前配置。
 
-将全局 `instructionMode` 设为 `full` 后，新建草稿页与带附件发送也会自动生效；设为 `off` 或 `compact` 时，可随时点击会话输入框正上方的「完整路由」胶囊 1 下切换，或执行 `/paseo-model-routing`。
+将全局 `instructionMode` 设为 `full` 后，新建草稿页与带附件发送也会自动生效；设为 `off` 或 `compact` 时，可随时点击会话输入框正上方的「路由指引」胶囊 1 下切换，或执行 `/paseo-model-routing`。胶囊按实际生效级别显示「路由指引：完整 / 精简 / 关」。
 
 ### 斜杠命令 `/paseo-model-routing`
 
@@ -82,9 +87,9 @@ Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务�
 
 - 已知限制：`addSlashCommand` 只在已有会话中可用，新会话草稿或带附件时不在命令面板中显示；草稿页与带附件场景可通过设置页将 `instructionMode` 设为 `full` 默认生效。命令名需避免与外部同名 Skill 冲突。
 
-### 输入框上方「完整路由」胶囊开关
+### 输入框上方「路由指引」胶囊开关
 
-`index.client.tsx` 通过 `client.addComposerPillItem({ id: "routing-guide-pill", title: "完整路由", Component: RoutingGuidePill })` 在已创建会话的输入框正上方注册 `ComposerPill`（图标 `Route`，显示「完整路由：开 / 关」），桌面端与手机端均 1 下直接切换，无需进入溢出子菜单。点击时通过 `setMetadata` 更新 `paseo-model-router.full-guide`：会话空闲时立即调用 `reload()` 重新运行 `agent.open.before` 使切换即时生效；会话正在运行回合时保留当前回合不中断，待下次重开会话生效。委派子会话（metadata 已带 `paseo-model-router.delegated`）不显示该胶囊。返回的清理函数同时释放设置页面、斜杠命令与胶囊三项注册。
+`index.client.tsx` 通过 `client.addComposerPillItem({ id: "routing-guide-pill", title: "路由指引", Component: RoutingGuidePill })` 在已创建会话的输入框正上方注册 `ComposerPill`（图标 `Route`，按生效级别显示「路由指引：完整 / 精简 / 关」），桌面端与手机端均 1 下直接切换，无需进入溢出子菜单。点击时通过 `setMetadata` 更新 `paseo-model-router.full-guide`：会话空闲时立即调用 `reload()` 重新运行 `agent.open.before` 使切换即时生效，并以「路由指引已切换为：完整 / 精简 / 关闭」提示；会话正在运行回合时保留当前回合不中断，提示已保存、待下次重开会话生效。委派子会话（metadata 已带 `paseo-model-router.delegated`）不显示该胶囊。返回的清理函数同时释放设置页面、斜杠命令与胶囊三项注册。
 
 ## 开发
 

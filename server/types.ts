@@ -35,6 +35,7 @@ export interface TicketRecord {
   title: string;
   status: TicketStatus;
   sessions: Partial<Record<RouterRole, TicketSession>>;
+  parentAgentId?: string;
   workspaceId?: string;
   reviewRounds: number;
   baseBranch?: string;
@@ -92,6 +93,7 @@ const ticketRecordSchema = z
     title: z.string(),
     status: z.enum(TICKET_STATUSES),
     sessions: z.partialRecord(z.enum(ROUTER_ROLES), ticketSessionSchema),
+    parentAgentId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     reviewRounds: z.number().int().min(0),
     baseBranch: z.string().min(1).optional(),

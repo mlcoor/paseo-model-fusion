@@ -134,6 +134,23 @@ describe("createFileStateStore", () => {
     }
   });
 
+  it("loads legacy tickets without parentAgentId and persists the optional field", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const store = createFileStateStore(filePath);
+      await store.upsertTicket(makeTicket("T-legacy"));
+      const legacy = await createFileStateStore(filePath).getTicket("T-legacy");
+      assert.equal(legacy?.parentAgentId, undefined);
+
+      await store.upsertTicket({ ...makeTicket("T-owned"), parentAgentId: "orch-a" });
+      const owned = await createFileStateStore(filePath).getTicket("T-owned");
+      assert.equal(owned?.parentAgentId, "orch-a");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps active runs indexed independently by agentId", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {

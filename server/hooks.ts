@@ -79,6 +79,7 @@ async function readLatestTurnSummary(
   paseo: RouterPaseo,
   agentId: string,
   turnId: string | null,
+  includeErrorsWithAssistant: boolean,
 ): Promise<string> {
   try {
     const page = await paseo.agents
@@ -96,7 +97,10 @@ async function readLatestTurnSummary(
         errors.push(`[error] ${entry.item.message}`);
       }
     }
-    const parts = lastAssistant.length > 0 ? [lastAssistant, ...errors] : errors;
+    let parts = errors;
+    if (lastAssistant.length > 0) {
+      parts = includeErrorsWithAssistant ? [lastAssistant, ...errors] : [lastAssistant];
+    }
     const joined = parts.join("\n").trim();
     if (joined.length <= MAX_FORWARD_CHARS) return joined;
     return `${joined.slice(0, MAX_FORWARD_CHARS)}\n[已截断，请用 get_agent_activity 查看完整输出]`;
@@ -132,6 +136,9 @@ function fallbackResumeHint(
   const tried = session?.triedProfiles ?? [];
   const next = selectNextFallback(buildRoleCandidates(settings, role), current, tried);
   if (next === undefined) return "";
+  if (role === "review") {
+    return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_review({ ticketId: "${ticketId}", prompt: "...", recreate: true, useFallback: true }) 切换继续。`;
+  }
   return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_resume({ ticketId: "${ticketId}", role: "${role}", prompt: "...", recreate: true, useFallback: true }) 切换继续。`;
 }
 
@@ -281,7 +288,7 @@ export function registerRouterHooks(
           };
         });
         if (settings?.watchdog.forwardCompletion === true) {
-          const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
+          const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId, false);
           const body = summary.length > 0 ? `\n\n${summary}` : "";
           await forwardTurnNotice(
             context.paseo,
@@ -373,7 +380,7 @@ export function registerRouterHooks(
         }
       }
       if (settings?.watchdog.forwardCompletion === true) {
-        const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId);
+        const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId, true);
         const body = summary.length > 0 ? `\n\n${summary}` : "";
         const hint = fallbackResumeHint(settings, session, role, ticketId, summary);
         await forwardTurnNotice(

@@ -9,6 +9,8 @@ import {
   buildCompactOrchestratorInstructions,
   buildFullOrchestratorInstructions,
   buildSlashCommandPrompt,
+  formatInstructionModeName,
+  formatInstructionModePillLabel,
   formatReportLimitText,
   parseRouterSettingsOrDefault,
   resolveEffectiveInstructionMode,
@@ -63,6 +65,20 @@ describe("formatReportLimitText", () => {
     assert.equal(REPORT_LIMITS.minLines, 20);
     assert.equal(REPORT_LIMITS.maxLines, 30);
     assert.equal(REPORT_LIMITS.maxChars, 3500);
+  });
+});
+
+describe("instruction mode labels", () => {
+  it("renders pill labels by effective level", () => {
+    assert.equal(formatInstructionModePillLabel("full"), "路由指引：完整");
+    assert.equal(formatInstructionModePillLabel("compact"), "路由指引：精简");
+    assert.equal(formatInstructionModePillLabel("off"), "路由指引：关");
+  });
+
+  it("renders mode names for toasts", () => {
+    assert.equal(formatInstructionModeName("full"), "完整");
+    assert.equal(formatInstructionModeName("compact"), "精简");
+    assert.equal(formatInstructionModeName("off"), "关闭");
   });
 });
 

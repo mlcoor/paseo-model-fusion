@@ -13,7 +13,11 @@ import {
 } from "./cleanup";
 import {
   assertCanDelegate,
-  assertCanReview,
+  assertCanResume,
+  assertReviewDispatchGate,
+  assertTicketNotTerminal,
+  assertWithinConcurrencyLimit,
+  filterStatusView,
   resolveResumeProfile,
   transitionTicketStatus,
 } from "./policy";
@@ -36,6 +40,8 @@ import type { RouterPaseoAccessor } from "./watchdog";
 
 type RouterPaseo = AgentToolContext["paseo"];
 type WorkspaceHandle = ReturnType<RouterPaseo["workspaces"]["ref"]>;
+
+const DELEGATABLE_ROLES = ["research", "plan", "impl"] as const;
 
 export interface RouterToolDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
@@ -138,19 +144,64 @@ interface ProviderAvailability {
   usage?: ProviderUsageListLike;
 }
 
+const PROVIDER_AVAILABILITY_TTL_MS = 30_000;
+
+interface CachedValue<T> {
+  value?: T;
+  at: number;
+}
+
+const snapshotCache = new WeakMap<RouterPaseo, CachedValue<ProviderSnapshotLike>>();
+const usageCache = new WeakMap<RouterPaseo, CachedValue<ProviderUsageListLike>>();
+const snapshotInFlight = new WeakMap<RouterPaseo, Promise<ProviderSnapshotLike | undefined>>();
+const usageInFlight = new WeakMap<RouterPaseo, Promise<ProviderUsageListLike | undefined>>();
+
+function readCachedSlot<T>(
+  cache: WeakMap<RouterPaseo, CachedValue<T>>,
+  paseo: RouterPaseo,
+): T | undefined {
+  const cached = cache.get(paseo);
+  if (cached === undefined || cached.value === undefined) return undefined;
+  if (Date.now() - cached.at >= PROVIDER_AVAILABILITY_TTL_MS) return undefined;
+  return cached.value;
+}
+
+function loadCachedSlot<T>(
+  paseo: RouterPaseo,
+  cache: WeakMap<RouterPaseo, CachedValue<T>>,
+  inFlight: WeakMap<RouterPaseo, Promise<T | undefined>>,
+  label: string,
+  read: () => Promise<T>,
+): Promise<T | undefined> {
+  const cached = readCachedSlot(cache, paseo);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const pendingInFlight = inFlight.get(paseo);
+  if (pendingInFlight !== undefined) return pendingInFlight;
+  const pending = read()
+    .then((value) => {
+      cache.set(paseo, { value, at: Date.now() });
+      return value;
+    })
+    .catch((error) => {
+      console.error(label, error);
+      return undefined;
+    })
+    .finally(() => {
+      inFlight.delete(paseo);
+    });
+  inFlight.set(paseo, pending);
+  return pending;
+}
+
 async function readProviderAvailability(paseo: RouterPaseo): Promise<ProviderAvailability> {
-  let snapshot: ProviderSnapshotLike | undefined;
-  let usage: ProviderUsageListLike | undefined;
-  try {
-    snapshot = await paseo.providers.snapshot();
-  } catch (error) {
-    console.error("paseo-model-router providers.snapshot failed", error);
-  }
-  try {
-    usage = await paseo.providers.listUsage();
-  } catch (error) {
-    console.error("paseo-model-router providers.listUsage failed", error);
-  }
+  const [snapshot, usage] = await Promise.all([
+    loadCachedSlot(paseo, snapshotCache, snapshotInFlight, "paseo-model-router providers.snapshot failed", () =>
+      paseo.providers.snapshot(),
+    ),
+    loadCachedSlot(paseo, usageCache, usageInFlight, "paseo-model-router providers.listUsage failed", () =>
+      paseo.providers.listUsage(),
+    ),
+  ]);
   return {
     ...(snapshot !== undefined ? { snapshot } : {}),
     ...(usage !== undefined ? { usage } : {}),
@@ -198,6 +249,33 @@ function uniqueProfiles(profiles: readonly RoleProfile[]): RoleProfile[] {
 async function createAgentWithFallback(
   input: CreateAgentWithFallbackInput,
 ): Promise<CreatedAgentWithFallback> {
+  if (input.candidates.length === 0) {
+    throw new Error(`角色 ${input.role} 的所有候选模型均不可用或创建失败：无候选模型`);
+  }
+  if (input.candidates.length === 1) {
+    const profile = input.candidates[0];
+    const agentId = await createRouterAgent({
+      paseo: input.paseo,
+      context: input.context,
+      ticketId: input.ticketId,
+      role: input.role,
+      title: input.title,
+      prompt: input.prompt,
+      profile,
+      workspaceId: input.workspaceId,
+    });
+    const triedProfiles = uniqueProfiles(input.priorTried);
+    const fallbackUsed = triedProfiles.length > 0;
+    return {
+      agentId,
+      profile,
+      fallbackUsed,
+      ...(fallbackUsed && input.fallbackReasonHint !== undefined
+        ? { fallbackReason: input.fallbackReasonHint }
+        : {}),
+      triedProfiles,
+    };
+  }
   const availability = await readProviderAvailability(input.paseo);
   const skipped: Array<{ profile: RoleProfile; reason: string }> = [];
   for (const profile of input.candidates) {
@@ -275,6 +353,122 @@ function ticketPromptInput(
   };
 }
 
+interface DispatchReviewSessionInput {
+  paseo: RouterPaseo;
+  context: AgentToolContext;
+  settings: RouterSettings;
+  ticket: TicketRecord;
+  prompt: string;
+  workspaceId: string;
+  existingSession?: TicketSession;
+  recreate: boolean;
+  useFallback: boolean;
+}
+
+interface DispatchedReviewSession {
+  agentId: string;
+  session: TicketSession;
+  createdAgentId?: string;
+  replacedAgentId?: string;
+}
+
+async function dispatchReviewSession(
+  input: DispatchReviewSessionInput,
+): Promise<DispatchedReviewSession> {
+  const existing = input.existingSession;
+  if (existing !== undefined && !input.recreate) {
+    try {
+      await input.paseo.agents
+        .ref(existing.agentId)
+        .send(input.prompt, { activeTurnBehavior: "queue" });
+    } catch (error) {
+      throw new Error(
+        `复审发送失败：${errorMessage(error)}；可传 recreate: true 重建审查会话。`,
+      );
+    }
+    return { agentId: existing.agentId, session: existing };
+  }
+
+  const prompt = buildDelegatedPrompt(
+    ticketPromptInput(input.ticket, "review", input.prompt),
+  );
+  const baseInput = {
+    paseo: input.paseo,
+    context: input.context,
+    ticketId: input.ticket.ticketId,
+    role: "review" as const,
+    title: `${input.ticket.title} [review]`,
+    prompt,
+    workspaceId: input.workspaceId,
+    minRemainingQuotaPct: input.settings.limits.minRemainingQuotaPct,
+  };
+  let candidates = buildRoleCandidates(input.settings, "review");
+  let priorTried: RoleProfile[] = [];
+  let fallbackReasonHint: string | undefined;
+  if (input.useFallback && existing !== undefined) {
+    const tried = existing.triedProfiles ?? [];
+    candidates = excludeTriedProfiles(candidates, [...tried, existing.profile]);
+    priorTried = [...tried, existing.profile];
+    fallbackReasonHint = `从 ${describeProfile(existing.profile)} 切换备用模型`;
+    if (candidates.length === 0) {
+      throw new Error("角色 review 没有剩余未尝试的备用模型，请询问用户后再决定下一步");
+    }
+  } else if (existing !== undefined) {
+    candidates = [existing.profile];
+  }
+  const created = await createAgentWithFallback({
+    ...baseInput,
+    candidates,
+    priorTried,
+    ...(fallbackReasonHint !== undefined ? { fallbackReasonHint } : {}),
+  });
+  const fallbackReason = created.fallbackReason ?? existing?.fallbackReason;
+  const triedProfiles =
+    created.triedProfiles.length > 0 ? created.triedProfiles : (existing?.triedProfiles ?? []);
+  const session: TicketSession = {
+    agentId: created.agentId,
+    profile: created.profile,
+    workspaceId: input.workspaceId,
+    consecutiveFailures: 0,
+    fallbackUsed: created.fallbackUsed || (existing?.fallbackUsed ?? false),
+    ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+    ...(triedProfiles.length > 0 ? { triedProfiles } : {}),
+  };
+  return {
+    agentId: created.agentId,
+    session,
+    createdAgentId: created.agentId,
+    ...(existing !== undefined ? { replacedAgentId: existing.agentId } : {}),
+  };
+}
+
+function excludeTriedProfiles(
+  candidates: readonly RoleProfile[],
+  tried: readonly RoleProfile[],
+): RoleProfile[] {
+  const triedKeys = new Set(tried.map(profileKey));
+  return candidates.filter((candidate) => !triedKeys.has(profileKey(candidate)));
+}
+
+async function suspendReviewExhaustedTicket(
+  stateStore: RouterStateStore,
+  ticketId: string,
+): Promise<void> {
+  const suspendedAt = new Date().toISOString();
+  await stateStore.update((state) => {
+    const current = state.tickets[ticketId];
+    if (current === undefined) return;
+    const hasOtherActiveRuns = Object.values(state.activeRuns).some(
+      (run) => run.ticketId === ticketId,
+    );
+    state.tickets[ticketId] = {
+      ...current,
+      status: transitionTicketStatus(current.status, "review_exhausted", hasOtherActiveRuns),
+      updatedAt: suspendedAt,
+    };
+  });
+}
+
 export function createRouterTools(deps: RouterToolDependencies): AgentToolDefinition[] {
   let queue: Promise<void> = Promise.resolve();
   const runExclusive = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -289,6 +483,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const roleSchema = z
     .enum(ROUTER_ROLES)
     .describe("Role that selects the provider, model, and mode.");
+  const delegateRoleSchema = z
+    .enum(DELEGATABLE_ROLES)
+    .describe("Delegatable role: research, plan, or impl. reviews use route_review.");
   const ticketIdSchema = z.string().min(1).describe("Ticket identifier.");
 
   const routeDelegateTool = defineAgentTool({
@@ -298,7 +495,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
       "Asynchronously delegate a ticket to a role-specific agent and its workspace; returns immediately after dispatch, and the orchestrator waits for the completion callback.",
     input: z.object({
       ticketId: ticketIdSchema,
-      role: roleSchema,
+      role: delegateRoleSchema,
       title: z.string().min(1).describe("Short ticket title."),
       prompt: z.string().min(1).describe("Task prompt for the delegated agent."),
       baseBranch: z.string().min(1).optional().describe("Branch the workspace starts from."),
@@ -413,6 +610,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 false,
               ),
               sessions: { ...(current?.sessions ?? {}), [input.role]: session },
+              parentAgentId: current?.parentAgentId ?? context.agent.id,
               ...(ticketWorkspaceId !== undefined ? { workspaceId: ticketWorkspaceId } : {}),
               reviewRounds: current?.reviewRounds ?? 0,
               ...(baseBranch !== undefined ? { baseBranch } : {}),
@@ -456,6 +654,14 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     input: z.object({
       ticketId: ticketIdSchema,
       prompt: z.string().min(1).describe("Review instructions and context."),
+      recreate: z
+        .boolean()
+        .optional()
+        .describe("Recreate the review agent instead of reusing its session."),
+      useFallback: z
+        .boolean()
+        .optional()
+        .describe("Recreate with the next untried review fallback profile; requires recreate: true."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
@@ -466,87 +672,57 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const settings = await readSettings(deps.settings);
           const ticket = await deps.stateStore.getTicket(input.ticketId);
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+          assertTicketNotTerminal(ticket);
+          if (input.useFallback === true && input.recreate !== true) {
+            throw new Error("useFallback: true 需要配合 recreate: true 使用");
+          }
+          const existingSession = ticket.sessions.review;
+          if (input.useFallback === true && existingSession === undefined) {
+            throw new Error(
+              `工单 ${input.ticketId} 尚无审查会话，首次审查无需传 useFallback: true，直接省略该参数即可`,
+            );
+          }
+          const runs = await deps.stateStore.listActiveRuns();
+          const recreate = input.recreate === true;
+          assertReviewDispatchGate(ticket, runs, existingSession?.agentId, recreate);
           if (ticket.reviewRounds >= settings.limits.maxReviewRounds) {
-            const suspendedAt = new Date().toISOString();
-            await deps.stateStore.update((state) => {
-              const current = state.tickets[input.ticketId];
-              if (current === undefined) return;
-              const hasOtherActiveRuns = Object.values(state.activeRuns).some(
-                (run) => run.ticketId === input.ticketId,
-              );
-              state.tickets[input.ticketId] = {
-                ...current,
-                status: transitionTicketStatus(
-                  current.status,
-                  "review_exhausted",
-                  hasOtherActiveRuns,
-                ),
-                updatedAt: suspendedAt,
-              };
-            });
+            await suspendReviewExhaustedTicket(deps.stateStore, input.ticketId);
             return {
               isError: true,
               text: `工单 ${input.ticketId} 复审轮次已达上限（${ticket.reviewRounds}/${settings.limits.maxReviewRounds}），已挂起该工单交用户裁决；建议转推其他无依赖工单。`,
             };
           }
-          const runs = await deps.stateStore.listActiveRuns();
-          assertCanReview(ticket, runs, settings.limits.maxReviewRounds);
-          const existingSession = ticket.sessions.review;
-          const existingReviewRun =
-            existingSession !== undefined
-              ? runs.find((run) => run.agentId === existingSession.agentId)
-              : undefined;
-          if (existingReviewRun === undefined) {
-            assertCanDelegate(runs, "review", settings.limits, context.agent.id);
-          }
+          assertWithinConcurrencyLimit(runs, "review", settings.limits, context.agent.id);
           const workspaceId = ticket.workspaceId;
           if (workspaceId === undefined) {
             throw new Error(`工单 ${input.ticketId} 缺少 impl 托管工作区，无法发起审查`);
           }
 
           const now = new Date().toISOString();
-          let agentId: string;
-          let session: TicketSession;
-          if (existingSession !== undefined) {
-            agentId = existingSession.agentId;
-            await context.paseo.agents
-              .ref(agentId)
-              .send(input.prompt, { activeTurnBehavior: "queue" });
-            session = existingSession;
-          } else {
-            const prompt = buildDelegatedPrompt(ticketPromptInput(ticket, "review", input.prompt));
-            const created = await createAgentWithFallback({
-              paseo: context.paseo,
-              context,
-              ticketId: input.ticketId,
-              role: "review",
-              title: `${ticket.title} [review]`,
-              prompt,
-              workspaceId,
-              candidates: buildRoleCandidates(settings, "review"),
-              minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
-              priorTried: [],
-            });
-            agentId = created.agentId;
-            newAgentId = agentId;
-            session = {
-              agentId,
-              profile: created.profile,
-              workspaceId,
-              consecutiveFailures: 0,
-              fallbackUsed: created.fallbackUsed,
-              ...(created.fallbackReason !== undefined
-                ? { fallbackReason: created.fallbackReason }
-                : {}),
-              ...(created.triedProfiles.length > 0
-                ? { triedProfiles: created.triedProfiles }
-                : {}),
-            };
-          }
+          const dispatched = await dispatchReviewSession({
+            paseo: context.paseo,
+            context,
+            settings,
+            ticket,
+            prompt: input.prompt,
+            workspaceId,
+            existingSession,
+            recreate: input.recreate === true,
+            useFallback: input.useFallback === true,
+          });
+          const agentId = dispatched.agentId;
+          const session = dispatched.session;
+          newAgentId = dispatched.createdAgentId;
 
           const updatedTicket = await deps.stateStore.update((state) => {
             const current = state.tickets[input.ticketId];
             if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+            if (
+              dispatched.replacedAgentId !== undefined &&
+              dispatched.replacedAgentId !== agentId
+            ) {
+              delete state.activeRuns[dispatched.replacedAgentId];
+            }
             const existingRun = state.activeRuns[agentId];
             const run: ActiveRun =
               existingRun !== undefined
@@ -573,6 +749,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                   };
             const nextTicket: TicketRecord = {
               ...current,
+              parentAgentId: current.parentAgentId ?? context.agent.id,
               status: transitionTicketStatus(
                 current.status,
                 { type: "turn_started", role: "review" },
@@ -654,14 +831,24 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             throw new Error(`工单 ${input.ticketId} 没有 ${input.role} 会话，无法续办`);
           }
           const runs = await deps.stateStore.listActiveRuns();
-          const existingRun = runs.find((run) => run.agentId === existingSession.agentId);
-          if (existingRun === undefined) {
-            assertCanDelegate(runs, input.role, settings.limits, context.agent.id);
-          }
+          const recreate = input.recreate === true;
+          const baseWorkspaceId = existingSession.workspaceId ?? ticket.workspaceId;
+          const targetWorkspaceId = recreate
+            ? (baseWorkspaceId ?? context.agent.workspaceId ?? undefined)
+            : baseWorkspaceId;
+          assertCanResume(
+            ticket,
+            input.role,
+            runs,
+            settings.limits,
+            context.agent.id,
+            existingSession.agentId,
+            recreate,
+            targetWorkspaceId,
+          );
 
           const now = new Date().toISOString();
-          const workspaceId = existingSession.workspaceId ?? ticket.workspaceId;
-          if (input.recreate !== true) {
+          if (!recreate) {
             try {
               await context.paseo.agents
                 .ref(existingSession.agentId)
@@ -681,7 +868,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                       ...currentRun,
                       ticketId: input.ticketId,
                       role: input.role,
-                      ...(workspaceId !== undefined ? { workspaceId } : {}),
+                      ...(targetWorkspaceId !== undefined ? { workspaceId: targetWorkspaceId } : {}),
                       parentAgentId: context.agent.id,
                       lastActivityAt: now,
                       turnStartedAt: now,
@@ -691,7 +878,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                       ticketId: input.ticketId,
                       role: input.role,
                       agentId: existingSession.agentId,
-                      ...(workspaceId !== undefined ? { workspaceId } : {}),
+                      ...(targetWorkspaceId !== undefined ? { workspaceId: targetWorkspaceId } : {}),
                       parentAgentId: context.agent.id,
                       startedAt: now,
                       lastActivityAt: now,
@@ -700,6 +887,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                     };
               state.tickets[input.ticketId] = {
                 ...current,
+                parentAgentId: current.parentAgentId ?? context.agent.id,
                 status: transitionTicketStatus(
                   current.status,
                   { type: "turn_started", role: input.role },
@@ -714,14 +902,13 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 ticketId: input.ticketId,
                 role: input.role,
                 agentId: existingSession.agentId,
-                ...(workspaceId !== undefined ? { workspaceId } : {}),
+                ...(targetWorkspaceId !== undefined ? { workspaceId: targetWorkspaceId } : {}),
                 recreated: false,
                 profile: existingSession.profile,
               }),
             };
           }
 
-          const targetWorkspaceId = workspaceId ?? context.agent.workspaceId ?? undefined;
           if (targetWorkspaceId === undefined) {
             throw new Error(`工单 ${input.ticketId} 缺少工作区，无法重建`);
           }
@@ -740,11 +927,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 `角色 ${input.role} 没有剩余未尝试的备用模型，请询问用户后再决定下一步`,
               );
             }
-            const triedKeys = new Set(
-              [...priorTried, existingSession.profile].map(profileKey),
-            );
-            const remainingCandidates = candidates.filter(
-              (candidate) => !triedKeys.has(profileKey(candidate)),
+            const remainingCandidates = excludeTriedProfiles(
+              candidates,
+              [...priorTried, existingSession.profile],
             );
             const created = await createAgentWithFallback({
               paseo: context.paseo,
@@ -794,7 +979,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             ...(existingSession.lastFailureAlertAt !== undefined
               ? { lastFailureAlertAt: existingSession.lastFailureAlertAt }
               : {}),
-            ...(workspaceId !== undefined ? { workspaceId } : {}),
+            workspaceId: targetWorkspaceId,
             fallbackUsed,
             ...(fallbackReason !== undefined ? { fallbackReason } : {}),
             ...(triedProfiles.length > 0 ? { triedProfiles } : {}),
@@ -809,7 +994,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ticketId: input.ticketId,
               role: input.role,
               agentId,
-              ...(workspaceId !== undefined ? { workspaceId } : {}),
+              workspaceId: targetWorkspaceId,
               parentAgentId: context.agent.id,
               startedAt: now,
               lastActivityAt: now,
@@ -819,6 +1004,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             state.activeRuns[agentId] = run;
             state.tickets[input.ticketId] = {
               ...current,
+              parentAgentId: current.parentAgentId ?? context.agent.id,
               status: transitionTicketStatus(
                 current.status,
                 { type: "turn_started", role: input.role },
@@ -833,7 +1019,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               ticketId: input.ticketId,
               role: input.role,
               agentId,
-              ...(workspaceId !== undefined ? { workspaceId } : {}),
+              workspaceId: targetWorkspaceId,
               recreated: true,
               profile,
               fallbackUsed,
@@ -984,6 +1170,14 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     description: "Report routing status for one ticket or all tickets.",
     input: z.object({
       ticketId: ticketIdSchema.optional().describe("Ticket to inspect; omit to list all tickets."),
+      scope: z
+        .enum(["mine", "all"])
+        .default("mine")
+        .describe("Show only this orchestrator's tickets or all tickets."),
+      includeCompleted: z
+        .boolean()
+        .default(false)
+        .describe("Include cleaned-up tickets in the list view."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
@@ -997,12 +1191,12 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           );
           return { text: JSON.stringify({ ticket, activeRuns }) };
         }
-        return {
-          text: JSON.stringify({
-            tickets: Object.values(state.tickets),
-            activeRuns: Object.values(state.activeRuns),
-          }),
-        };
+        const view = filterStatusView(state, {
+          callerAgentId: context.agent.id,
+          scope: input.scope,
+          includeCompleted: input.includeCompleted,
+        });
+        return { text: JSON.stringify(view) };
       } catch (error) {
         return { isError: true, text: errorMessage(error) };
       }

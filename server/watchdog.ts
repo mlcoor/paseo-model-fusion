@@ -3,7 +3,7 @@ import type {
   PluginNotifications,
   PluginSettings,
 } from "@getpaseo/plugin/server";
-import { buildWatchdogAlert } from "./prompts";
+import { buildWatchdogAlert } from "./prompts.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
 import type { ActiveRun, WatchdogAlertKind } from "./types";
@@ -56,6 +56,17 @@ export interface RouterWatchdogDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
   paseo: RouterPaseoAccessor;
   notifications: PluginNotifications;
+}
+
+const RECONCILE_MAX_PAGES = 50;
+const RECONCILE_PAGE_LIMIT = 200;
+
+export function resolveRunAnchorMs(run: ActiveRun): number | undefined {
+  const turnStartedAt = run.turnStartedAt === undefined ? NaN : Date.parse(run.turnStartedAt);
+  if (Number.isFinite(turnStartedAt)) return turnStartedAt;
+  const startedAt = Date.parse(run.startedAt);
+  if (Number.isFinite(startedAt)) return startedAt;
+  return undefined;
 }
 
 export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWatchdog {
@@ -157,30 +168,78 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     );
   };
 
-  const reconcileActiveRuns = async (paseo: RouterPaseo): Promise<void> => {
-    const result = await paseo.agents.list({
-      scope: "active",
-      includeBackground: true,
-      filter: { includeArchived: false },
-    });
-    const activeAgentIds = new Set<string>();
-    for (const entry of result.entries) {
-      const agent = entry.agent;
-      if (agent.archivedAt !== undefined && agent.archivedAt !== null) continue;
-      if (agent.status === "running" || agent.status === "initializing") {
-        activeAgentIds.add(agent.id);
-      }
-    }
+  const reconcileActiveRuns = async (
+    paseo: RouterPaseo,
+    gracePeriodMs: number,
+  ): Promise<void> => {
     const runs = await deps.stateStore.listActiveRuns();
-    for (const run of runs) {
-      if (activeAgentIds.has(run.agentId)) continue;
-      await deps.stateStore.deleteActiveRun(run.agentId);
+    if (runs.length === 0) return;
+    const snapshotNowMs = Date.now();
+    const activeAgentIds = new Set<string>();
+    let cursor: string | undefined;
+    let completed = false;
+    for (let page = 0; page < RECONCILE_MAX_PAGES; page += 1) {
+      const result = await paseo.agents.list({
+        scope: "active",
+        includeBackground: true,
+        filter: { includeArchived: false },
+        page: {
+          limit: RECONCILE_PAGE_LIMIT,
+          ...(cursor !== undefined ? { cursor } : {}),
+        },
+      });
+      for (const entry of result.entries) {
+        const agent = entry.agent;
+        if (agent.archivedAt !== undefined && agent.archivedAt !== null) continue;
+        if (agent.status === "running" || agent.status === "initializing") {
+          activeAgentIds.add(agent.id);
+        }
+      }
+      if (!result.pageInfo.hasMore) {
+        completed = true;
+        break;
+      }
+      const nextCursor = result.pageInfo.nextCursor;
+      if (nextCursor === null) break;
+      cursor = nextCursor;
     }
+    if (!completed) {
+      console.warn(
+        "paseo-model-router watchdog reconcile skipped deletion due to incomplete pagination",
+      );
+      return;
+    }
+    const threshold = snapshotNowMs - gracePeriodMs;
+    const stale = runs.filter((run) => {
+      if (activeAgentIds.has(run.agentId)) return false;
+      const anchor = resolveRunAnchorMs(run);
+      if (anchor === undefined) {
+        console.warn(
+          `paseo-model-router watchdog kept run ${run.agentId} with unparsable timestamps`,
+        );
+        return false;
+      }
+      return anchor <= threshold;
+    });
+    if (stale.length === 0) return;
+    await deps.stateStore.update((state) => {
+      for (const run of stale) {
+        const current = state.activeRuns[run.agentId];
+        if (current === undefined) continue;
+        if (
+          current.turnStartedAt !== run.turnStartedAt ||
+          current.startedAt !== run.startedAt
+        ) {
+          continue;
+        }
+        delete state.activeRuns[run.agentId];
+      }
+    });
   };
 
   const reconcileOnce = (paseo: RouterPaseo): Promise<void> => {
     if (reconcilePromise !== undefined) return reconcilePromise;
-    reconcilePromise = reconcileActiveRuns(paseo).catch((error) => {
+    reconcilePromise = reconcileActiveRuns(paseo, 0).catch((error) => {
       reconcilePromise = undefined;
       throw error;
     });
@@ -235,9 +294,6 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     if (elapsedMinutes >= settings.watchdog.maxTurnMinutes) {
       await dispatchAlert(run, "turn_timeout", settings, { elapsedMinutes });
     }
-    if (run.consecutiveFailures >= settings.watchdog.maxConsecutiveFailures) {
-      await dispatchAlert(run, "consecutive_failures", settings, { elapsedMinutes });
-    }
   };
 
   const tick = async (): Promise<void> => {
@@ -247,7 +303,16 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       const settingsState = await deps.settings.read();
       if (settingsState.status !== "ready" || !settingsState.values.watchdog.enabled) return;
       const settings = settingsState.values;
-      const runs = await deps.stateStore.listActiveRuns();
+      const paseo = deps.paseo.get();
+      let runs = await deps.stateStore.listActiveRuns();
+      if (paseo !== undefined && runs.length > 0) {
+        try {
+          await reconcileActiveRuns(paseo, 30_000);
+        } catch (error) {
+          console.error("paseo-model-router watchdog reconcile during tick failed", error);
+        }
+        runs = await deps.stateStore.listActiveRuns();
+      }
       const nowMs = Date.now();
       for (const run of runs) {
         try {

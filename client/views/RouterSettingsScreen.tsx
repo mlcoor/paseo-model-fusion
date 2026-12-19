@@ -394,7 +394,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSelect
             label="默认路由指引"
-            hint="控制非委派交互会话打开时的默认系统提示注入级别；关闭后仍保留路由工具，可在会话上方点「完整路由」胶囊 1 下切换，或用 /paseo-model-routing 按需注入"
+            hint="控制非委派交互会话打开时的默认系统提示注入级别；关闭后仍保留路由工具，可在会话上方点「路由指引」胶囊 1 下切换，或用 /paseo-model-routing 按需注入"
             value={draft.instructionMode}
             options={INSTRUCTION_MODE_OPTIONS}
             onValueChange={setInstructionMode}
