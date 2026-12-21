@@ -10,6 +10,16 @@ import { Icon, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
+  FusionActivityPanel,
+  FusionActivityScreen,
+  FusionChatFooter,
+  FusionComposerPill,
+} from "./client/activity/entries";
+import {
+  FUSION_ACTIVITY_PANEL_ID,
+  FUSION_ACTIVITY_SCREEN_ID,
+} from "./client/activity/model";
+import {
   COLLABORATION_MODE_LABELS,
   ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
@@ -251,9 +261,33 @@ export default function contribute(client: PluginClientContext) {
     id: "router-composer-controls",
     Component: RouterComposerControls,
   });
+  const removeChatFooterItem = client.addChatFooterItem({
+    id: "fusion-activity-footer",
+    Component: FusionChatFooter,
+  });
+  const removeComposerPillItem = client.addComposerPillItem({
+    id: "fusion-activity-pill",
+    title: "Fusion 协作活动",
+    Component: FusionComposerPill,
+  });
+  const removeActivityScreen = client.addScreen({
+    id: FUSION_ACTIVITY_SCREEN_ID,
+    title: "Fusion 协作活动",
+    Component: FusionActivityScreen,
+  });
+  const removeActivityPanel = client.addAgentPanel({
+    id: FUSION_ACTIVITY_PANEL_ID,
+    title: "Fusion 协作活动",
+    icon: "Users",
+    Component: FusionActivityPanel,
+  });
   return () => {
     removeSettingsScreen();
     removeSlashCommand();
     removeComposerItem();
+    removeChatFooterItem();
+    removeComposerPillItem();
+    removeActivityScreen();
+    removeActivityPanel();
   };
 }
