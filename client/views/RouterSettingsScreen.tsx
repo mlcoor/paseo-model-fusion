@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { getPaseoClient, useSettings } from "@getpaseo/plugin/client";
 import {
+  Icon,
   Loading,
+  Modal,
   ScrollView,
   SettingsAction,
   SettingsCard,
@@ -44,17 +46,17 @@ interface NumberFieldDef {
 }
 
 const NUMBER_FIELD_DEFS = [
-  { key: "limits.maxConcurrentByRole.research", label: "单主控调研（research）并发上限", hint: "单个主控同时活跃的调研子会话数量", integer: true },
-  { key: "limits.maxConcurrentByRole.plan", label: "单主控规划（plan）并发上限", hint: "单个主控同时活跃的规划子会话数量", integer: true },
-  { key: "limits.maxConcurrentByRole.impl", label: "单主控实现（impl）并发上限", hint: "单个主控同时活跃的实现子会话数量", integer: true },
-  { key: "limits.maxConcurrentByRole.review", label: "单主控审查（review）并发上限", hint: "单个主控同时活跃的审查子会话数量", integer: true },
-  { key: "limits.maxReviewRounds", label: "worktree 审查轮数上限", hint: "单个实现 worktree 达到该审查次数后挂起工单交用户裁决", integer: true },
-  { key: "limits.minRemainingQuotaPct", label: "配额回退阈值 (%)", hint: "剩余配额百分比小于等于该阈值时视为耗尽并回退备用模型；0 表示仅在 0% 耗尽时回退", integer: false, allowZero: true, max: 100 },
+  { key: "limits.maxConcurrentByRole.research", label: "调研并发上限", hint: "单主控同时活跃的 research 子会话数", integer: true },
+  { key: "limits.maxConcurrentByRole.plan", label: "规划并发上限", hint: "单主控同时活跃的 plan 子会话数", integer: true },
+  { key: "limits.maxConcurrentByRole.impl", label: "实现并发上限", hint: "单主控同时活跃的 impl 子会话数", integer: true },
+  { key: "limits.maxConcurrentByRole.review", label: "审查并发上限", hint: "单主控同时活跃的 review 子会话数", integer: true },
+  { key: "limits.maxReviewRounds", label: "worktree 审查上限", hint: "单个实现 worktree 达到此次数后挂起工单", integer: true },
+  { key: "limits.minRemainingQuotaPct", label: "配额回退阈值（%）", hint: "剩余配额 ≤ 此值时自动切换备用模型（0 表示用尽时切换）", integer: false, allowZero: true, max: 100 },
   { key: "watchdog.pollIntervalMinutes", label: "轮询间隔（分钟）", hint: "看门狗巡检活跃运行的周期", integer: false },
   { key: "watchdog.silenceTimeoutMinutes", label: "静默超时（分钟）", hint: "超过后触发静默告警", integer: false },
-  { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "单轮运行超过后触发轮次超时告警", integer: false },
-  { key: "watchdog.maxConsecutiveFailures", label: "连续失败阈值", hint: "连续失败达到该次数后升级告警", integer: true },
-  { key: "watchdog.alertCooldownMinutes", label: "告警冷却（分钟）", hint: "同一告警在该时间窗内只发送一次", integer: false },
+  { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "超过后触发轮次超时告警", integer: false },
+  { key: "watchdog.maxConsecutiveFailures", label: "连续失败阈值", hint: "达到此次数后升级告警", integer: true },
+  { key: "watchdog.alertCooldownMinutes", label: "告警冷却（分钟）", hint: "同一告警在该时间窗内只发一次", integer: false },
 ] as const satisfies readonly NumberFieldDef[];
 
 type NumberKey = (typeof NUMBER_FIELD_DEFS)[number]["key"];
@@ -163,6 +165,27 @@ function zodIssuesText(issues: readonly { path: readonly PropertyKey[]; message:
   return issues.map((issue) => `${issue.path.map(String).join(".") || "配置"}: ${issue.message}`).join("；");
 }
 
+function summarizeProfile(
+  profile: RoleProfile,
+  providers: readonly ProviderOption[],
+): { headline: string; meta: string } {
+  const provider = providers.find((entry) => entry.provider === profile.provider);
+  const model = provider?.models?.find((entry) => entry.id === profile.model);
+  const mode = provider?.modes?.find((entry) => entry.id === profile.modeId);
+  const thinking = model?.thinkingOptions?.find((entry) => entry.id === profile.thinkingOptionId);
+
+  const providerLabel = provider?.label ?? profile.provider;
+  const modelLabel = model?.label ?? profile.model;
+  const metaParts: string[] = [];
+  if (profile.modeId) metaParts.push(mode?.label ?? profile.modeId);
+  if (profile.thinkingOptionId) metaParts.push(thinking?.label ?? profile.thinkingOptionId);
+
+  return {
+    headline: `${providerLabel} / ${modelLabel}`,
+    meta: metaParts.length > 0 ? metaParts.join(" · ") : "默认模式与思考档位",
+  };
+}
+
 export function RouterSettingsScreen(props: PluginSurfaceProps) {
   const colors = props.theme.colors;
   const settings = useSettings(routerSettings);
@@ -175,6 +198,8 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
   const [numberText, setNumberText] = useState<NumberText>(() => serializeNumberText(DEFAULT_ROUTER_SETTINGS));
   const [formEpoch, setFormEpoch] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [selectedRole, setSelectedRole] = useState<RouterRole>("research");
+  const [editingFallbackIndex, setEditingFallbackIndex] = useState<number | null>(null);
   const loadedRevision = useRef<string | null>(null);
 
   const [providers, setProviders] = useState<ProviderOption[]>([]);
@@ -189,6 +214,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     loadedRevision.current = revision;
     setDraft(loadedValues);
     setNumberText(serializeNumberText(loadedValues));
+    setEditingFallbackIndex(null);
     setFormEpoch((epoch) => epoch + 1);
   }, [revision, loadedValues]);
 
@@ -238,31 +264,47 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     };
   }, [props.host.id, providersNonce]);
 
-  const applyRolePatch = useCallback((role: RouterRole, patch: Partial<RoleProfile>) => {
-    setDraft((current) => ({
-      ...current,
-      roles: {
-        ...current.roles,
-        [role]: resolveRoleCascade(current.roles[role], patch, providers),
-      },
-    }));
-  }, [providers]);
+  const selectRole = useCallback((role: RouterRole) => {
+    setSelectedRole(role);
+    setEditingFallbackIndex(null);
+  }, []);
 
-  const addFallback = useCallback((role: RouterRole) => {
-    setDraft((current) => ({
-      ...current,
-      roleFallbacks: {
-        ...current.roleFallbacks,
-        [role]: addFallbackItem(
-          current.roleFallbacks[role],
-          current.roles[role],
-          providers,
-        ),
-      },
-    }));
-  }, [providers]);
+  const applyRolePatch = useCallback(
+    (role: RouterRole, patch: Partial<RoleProfile>) => {
+      setDraft((current) => ({
+        ...current,
+        roles: {
+          ...current.roles,
+          [role]: resolveRoleCascade(current.roles[role], patch, providers),
+        },
+      }));
+    },
+    [providers],
+  );
+
+  const addFallback = useCallback(
+    (role: RouterRole) => {
+      const before = draft.roleFallbacks[role];
+      const next = addFallbackItem(before, draft.roles[role], providers);
+      if (next.length === before.length) return;
+      setDraft((current) => ({
+        ...current,
+        roleFallbacks: {
+          ...current.roleFallbacks,
+          [role]: addFallbackItem(current.roleFallbacks[role], current.roles[role], providers),
+        },
+      }));
+      setEditingFallbackIndex(next.length - 1);
+    },
+    [draft.roleFallbacks, draft.roles, providers],
+  );
 
   const removeFallback = useCallback((role: RouterRole, index: number) => {
+    setEditingFallbackIndex((current) => {
+      if (current === null) return null;
+      if (current === index) return null;
+      return current > index ? current - 1 : current;
+    });
     setDraft((current) => ({
       ...current,
       roleFallbacks: {
@@ -342,6 +384,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
   const reset = useCallback(async () => {
     setLocalError(null);
+    setEditingFallbackIndex(null);
     const saved = await settings.reset();
     if (!saved) return;
     toast.show("路由配置已恢复默认", { variant: "success" });
@@ -387,7 +430,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     const provider = providers.find((entry) => entry.provider === profile.provider);
     const modes = provider?.modes ?? [];
     return buildSelectOptions(
-      [{ value: "", label: "省略（使用默认）" }, ...modes.map((mode) => ({ value: mode.id, label: mode.label ?? mode.id }))],
+      [{ value: "", label: "默认" }, ...modes.map((mode) => ({ value: mode.id, label: mode.label ?? mode.id }))],
       profile.modeId,
     );
   };
@@ -397,170 +440,293 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     const model = provider?.models?.find((entry) => entry.id === profile.model);
     const options = model?.thinkingOptions ?? [];
     return buildSelectOptions(
-      [{ value: "", label: "省略（使用默认）" }, ...options.map((option) => ({ value: option.id, label: option.label ?? option.id }))],
+      [{ value: "", label: "默认" }, ...options.map((option) => ({ value: option.id, label: option.label ?? option.id }))],
       profile.thinkingOptionId,
     );
   };
 
+  const activeProfile = draft.roles[selectedRole];
+  const activeFallbacks = draft.roleFallbacks[selectedRole];
+  const editingFallback =
+    editingFallbackIndex !== null ? activeFallbacks[editingFallbackIndex] : undefined;
+
   return (
     <ScrollView style={[styles.page, { backgroundColor: colors.surface0 }]} contentContainerStyle={styles.content}>
-      <View style={styles.head}>
-        <Text style={[styles.title, { color: colors.foreground }]}>模型路由配置</Text>
-        <Text style={[styles.subtitle, { color: colors.foregroundMuted }]}>
-          按角色指定委派子会话的 provider 与模型，并调整并发、复审与看门狗参数。配置保存在当前 Paseo 主机。
-        </Text>
+      <View style={styles.headRow}>
+        <View style={styles.headText}>
+          <Text style={[styles.title, { color: colors.foreground }]}>模型路由配置</Text>
+          <Text style={[styles.subtitle, { color: colors.foregroundMuted }]}>
+            按角色配置委派模型、并发与看门狗参数（保存在当前主机）。
+          </Text>
+        </View>
+        <View style={styles.headActions}>
+          <Pressable
+            onPress={() => void reset()}
+            disabled={settings.saving || !catalogReady}
+            style={({ pressed }) => [
+              styles.button,
+              {
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                borderColor: colors.border,
+              },
+              (settings.saving || !catalogReady) ? styles.disabled : undefined,
+            ]}
+          >
+            <Text style={[styles.buttonText, { color: colors.foreground }]}>恢复默认</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void save()}
+            disabled={settings.saving || !catalogReady}
+            style={({ pressed }) => [
+              styles.button,
+              {
+                backgroundColor: colors.accent,
+                borderColor: colors.accent,
+                opacity: pressed ? 0.85 : 1,
+              },
+              (settings.saving || !catalogReady) ? styles.disabled : undefined,
+            ]}
+          >
+            <Text style={[styles.buttonText, { color: colors.accentForeground }]}>
+              {settings.saving ? "保存中…" : "保存"}
+            </Text>
+          </Pressable>
+        </View>
       </View>
+
       {localError ? <Text style={[styles.error, { color: colors.statusDanger }]}>{localError}</Text> : null}
-      {settings.saveError ? <Text style={[styles.error, { color: colors.statusDanger }]}>保存或恢复失败：{settings.saveError}</Text> : null}
+      {settings.saveError ? (
+        <Text style={[styles.error, { color: colors.statusDanger }]}>
+          保存或恢复失败：{settings.saveError}
+        </Text>
+      ) : null}
 
       <SettingsSection title="常规">
         <SettingsCard>
           <SettingsSwitch
             label="默认启用路由指引"
-            hint="开启后在非委派交互会话打开时自动注入路由编排指引；可在输入框「路由指引」开关随时按会话切换开/关（支持草稿页与带附件），关闭后仍保留 5 个路由工具，也可用 /paseo-model-routing 临时注入"
+            hint="新建交互会话时自动注入编排指引；可在输入框开关按会话覆盖，关闭后仍保留 4 个路由工具"
             value={draft.autoInstructions}
             onValueChange={setAutoInstructions}
           />
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="角色模型">
-        <SettingsCard>
-          <SettingsRow
-            label="Provider 列表"
-            hint={
-              providersStatus === "loading"
-                ? "正在从 Paseo 读取可用 provider 与模型目录…"
-                : providersStatus === "error"
-                  ? `目录加载失败：${providersError ?? "未知错误"}，请点击刷新重试`
-                  : `已加载 ${providers.length} 个可用 provider`
-            }
-          />
-          <SettingsAction
-            label="模型目录"
-            hint="重新读取当前主机可用的 provider、模型与模式列表"
-            actionLabel={providersStatus === "loading" ? "刷新中…" : "刷新"}
+      <SettingsSection
+        title="角色模型"
+        trailing={
+          <Pressable
             onPress={() => setProvidersNonce((nonce) => nonce + 1)}
             disabled={providersStatus === "loading"}
+            style={({ pressed }) => [
+              styles.inlineButton,
+              {
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                borderColor: colors.border,
+              },
+              providersStatus === "loading" ? styles.disabled : undefined,
+            ]}
+          >
+            <Icon name="RefreshCw" size={12} color={colors.foregroundMuted} />
+            <Text style={[styles.inlineButtonText, { color: colors.foregroundMuted }]}>
+              {providersStatus === "loading" ? "刷新中…" : `刷新目录 (${providers.length})`}
+            </Text>
+          </Pressable>
+        }
+      >
+        {providersStatus === "error" ? (
+          <Text style={[styles.error, { color: colors.statusDanger }]}>
+            目录加载失败：{providersError ?? "未知错误"}，请点击右上角刷新重试
+          </Text>
+        ) : null}
+
+        <View style={[styles.roleTabs, { backgroundColor: colors.surface1, borderColor: colors.border }]}>
+          {ROUTER_ROLES.map((role) => {
+            const active = role === selectedRole;
+            const fallbackCount = draft.roleFallbacks[role].length;
+            return (
+              <Pressable
+                key={role}
+                onPress={() => selectRole(role)}
+                style={({ pressed }) => [
+                  styles.roleTab,
+                  active
+                    ? { backgroundColor: colors.accent }
+                    : pressed
+                      ? { backgroundColor: colors.surface2 }
+                      : undefined,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.roleTabText,
+                    { color: active ? colors.accentForeground : colors.foreground },
+                  ]}
+                >
+                  {ROLE_CATALOG[role].label}
+                </Text>
+                {fallbackCount > 0 ? (
+                  <Text
+                    style={[
+                      styles.roleTabBadge,
+                      { color: active ? colors.accentForeground : colors.foregroundMuted },
+                    ]}
+                  >
+                    +{fallbackCount}
+                  </Text>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <SettingsCard>
+          <SettingsRow
+            label={`${ROLE_CATALOG[selectedRole].label}（${selectedRole}）`}
+            hint={ROLE_CATALOG[selectedRole].shortHint}
+          />
+          <SettingsSelect
+            label="Provider"
+            value={activeProfile.provider}
+            options={providerSelectOptions(activeProfile)}
+            onValueChange={(value) => applyRolePatch(selectedRole, { provider: value })}
+            disabled={!catalogReady}
+          />
+          <SettingsSelect
+            label="模型"
+            value={activeProfile.model}
+            options={modelSelectOptions(activeProfile)}
+            onValueChange={(value) => applyRolePatch(selectedRole, { model: value })}
+            disabled={!catalogReady}
+          />
+          <SettingsSelect
+            label="模式"
+            value={activeProfile.modeId ?? ""}
+            options={modeSelectOptions(activeProfile)}
+            onValueChange={(value) => applyRolePatch(selectedRole, { modeId: value })}
+            disabled={!catalogReady}
+          />
+          <SettingsSelect
+            label="思考档位"
+            value={activeProfile.thinkingOptionId ?? ""}
+            options={thinkingSelectOptions(activeProfile)}
+            onValueChange={(value) => applyRolePatch(selectedRole, { thinkingOptionId: value })}
+            disabled={!catalogReady}
           />
         </SettingsCard>
-        {ROUTER_ROLES.map((role) => {
-          const profile = draft.roles[role];
-          return (
-            <SettingsCard key={role}>
-              <SettingsRow label={`${ROLE_CATALOG[role].label}（${role}）`} hint={ROLE_CATALOG[role].shortHint} />
-              <SettingsSelect
-                label="Provider"
-                hint="委派该角色时使用的 provider"
-                value={profile.provider}
-                options={providerSelectOptions(profile)}
-                onValueChange={(value) => applyRolePatch(role, { provider: value })}
-                disabled={!catalogReady}
-              />
-              <SettingsSelect
-                label="模型"
-                hint="切换 provider 时若当前模型不可用，将回退到该 provider 的默认模型"
-                value={profile.model}
-                options={modelSelectOptions(profile)}
-                onValueChange={(value) => applyRolePatch(role, { model: value })}
-                disabled={!catalogReady}
-              />
-              <SettingsSelect
-                label="模式（modeId）"
-                hint="provider 无模式时可省略"
-                value={profile.modeId ?? ""}
-                options={modeSelectOptions(profile)}
-                onValueChange={(value) => applyRolePatch(role, { modeId: value })}
-                disabled={!catalogReady}
-              />
-              <SettingsSelect
-                label="思考档位（thinkingOptionId）"
-                hint="模型无思考档位时可省略"
-                value={profile.thinkingOptionId ?? ""}
-                options={thinkingSelectOptions(profile)}
-                onValueChange={(value) => applyRolePatch(role, { thinkingOptionId: value })}
-                disabled={!catalogReady}
-              />
-              <SettingsRow
-                label="备用模型（Fallback）"
-                hint="主模型不可用或触发配额回退时按顺序尝试备用候选"
-              />
-              {draft.roleFallbacks[role].map((fallback, index) => (
-                <View key={`${role}:fallback:${index}`} style={styles.fallbackItem}>
-                  <SettingsRow
-                    label={`备用模型 ${index + 1}`}
-                    hint={`${ROLE_CATALOG[role].label} 的第 ${index + 1} 个备用候选`}
-                  />
-                  <SettingsSelect
-                    label="Provider"
-                    hint="备用候选使用的 provider"
-                    value={fallback.provider}
-                    options={providerSelectOptions(fallback)}
-                    onValueChange={(value) => applyFallbackPatch(role, index, { provider: value })}
+
+        <SettingsCard>
+          <SettingsRow
+            label="备用模型（Fallback）"
+            hint="主模型不可用或触发配额阈值时按顺序切换"
+          >
+            <Pressable
+              onPress={() => addFallback(selectedRole)}
+              disabled={!catalogReady}
+              style={({ pressed }) => [
+                styles.inlineButton,
+                {
+                  backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                  borderColor: colors.border,
+                },
+                !catalogReady ? styles.disabled : undefined,
+              ]}
+            >
+              <Icon name="Plus" size={13} color={colors.foreground} />
+              <Text style={[styles.inlineButtonText, { color: colors.foreground }]}>添加</Text>
+            </Pressable>
+          </SettingsRow>
+
+          {activeFallbacks.length === 0 ? (
+            <View style={styles.emptyFallback}>
+              <Text style={[styles.emptyFallbackText, { color: colors.foregroundMuted }]}>
+                未配置备用模型
+              </Text>
+            </View>
+          ) : (
+            activeFallbacks.map((fallback, index) => {
+              const summary = summarizeProfile(fallback, providers);
+              return (
+                <View
+                  key={`${selectedRole}:fallback:${index}`}
+                  style={[styles.fallbackRow, { borderTopColor: colors.border }]}
+                >
+                  <Pressable
+                    onPress={() => setEditingFallbackIndex(index)}
                     disabled={!catalogReady}
-                  />
-                  <SettingsSelect
-                    label="模型"
-                    hint="备用候选的模型 ID"
-                    value={fallback.model}
-                    options={modelSelectOptions(fallback)}
-                    onValueChange={(value) => applyFallbackPatch(role, index, { model: value })}
-                    disabled={!catalogReady}
-                  />
-                  <SettingsSelect
-                    label="模式（modeId）"
-                    hint="provider 无模式时可省略"
-                    value={fallback.modeId ?? ""}
-                    options={modeSelectOptions(fallback)}
-                    onValueChange={(value) => applyFallbackPatch(role, index, { modeId: value })}
-                    disabled={!catalogReady}
-                  />
-                  <SettingsSelect
-                    label="思考档位（thinkingOptionId）"
-                    hint="模型无思考档位时可省略"
-                    value={fallback.thinkingOptionId ?? ""}
-                    options={thinkingSelectOptions(fallback)}
-                    onValueChange={(value) =>
-                      applyFallbackPatch(role, index, { thinkingOptionId: value })
-                    }
-                    disabled={!catalogReady}
-                  />
-                  <SettingsAction
-                    label="上移备用模型"
-                    hint={`将备用模型 ${index + 1} 前移一位`}
-                    actionLabel="上移"
-                    onPress={() => moveFallback(role, index, -1)}
-                    disabled={index === 0 || !catalogReady}
-                  />
-                  <SettingsAction
-                    label="下移备用模型"
-                    hint={`将备用模型 ${index + 1} 后移一位`}
-                    actionLabel="下移"
-                    onPress={() => moveFallback(role, index, 1)}
-                    disabled={index === draft.roleFallbacks[role].length - 1 || !catalogReady}
-                  />
-                  <SettingsAction
-                    label="删除备用模型"
-                    hint={`移除备用模型 ${index + 1}`}
-                    actionLabel="删除"
-                    onPress={() => removeFallback(role, index)}
-                    disabled={!catalogReady}
-                  />
+                    style={styles.fallbackSummary}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.fallbackHeadline, { color: colors.foreground }]}
+                    >
+                      #{index + 1} {summary.headline}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.fallbackMeta, { color: colors.foregroundMuted }]}
+                    >
+                      {summary.meta}
+                    </Text>
+                  </Pressable>
+                  <View style={styles.fallbackActions}>
+                    <Pressable
+                      accessibilityLabel={`编辑备用模型 ${index + 1}`}
+                      onPress={() => setEditingFallbackIndex(index)}
+                      disabled={!catalogReady}
+                      style={({ pressed }) => [
+                        styles.iconButton,
+                        { backgroundColor: pressed ? colors.surface2 : colors.surface0, borderColor: colors.border },
+                        !catalogReady ? styles.disabled : undefined,
+                      ]}
+                    >
+                      <Icon name="Pencil" size={13} color={colors.foreground} />
+                    </Pressable>
+                    <Pressable
+                      accessibilityLabel={`上移备用模型 ${index + 1}`}
+                      onPress={() => moveFallback(selectedRole, index, -1)}
+                      disabled={index === 0 || !catalogReady}
+                      style={({ pressed }) => [
+                        styles.iconButton,
+                        { backgroundColor: pressed ? colors.surface2 : colors.surface0, borderColor: colors.border },
+                        (index === 0 || !catalogReady) ? styles.disabled : undefined,
+                      ]}
+                    >
+                      <Icon name="ChevronUp" size={14} color={colors.foreground} />
+                    </Pressable>
+                    <Pressable
+                      accessibilityLabel={`下移备用模型 ${index + 1}`}
+                      onPress={() => moveFallback(selectedRole, index, 1)}
+                      disabled={index === activeFallbacks.length - 1 || !catalogReady}
+                      style={({ pressed }) => [
+                        styles.iconButton,
+                        { backgroundColor: pressed ? colors.surface2 : colors.surface0, borderColor: colors.border },
+                        (index === activeFallbacks.length - 1 || !catalogReady) ? styles.disabled : undefined,
+                      ]}
+                    >
+                      <Icon name="ChevronDown" size={14} color={colors.foreground} />
+                    </Pressable>
+                    <Pressable
+                      accessibilityLabel={`删除备用模型 ${index + 1}`}
+                      onPress={() => removeFallback(selectedRole, index)}
+                      disabled={!catalogReady}
+                      style={({ pressed }) => [
+                        styles.iconButton,
+                        { backgroundColor: pressed ? colors.surface2 : colors.surface0, borderColor: colors.border },
+                        !catalogReady ? styles.disabled : undefined,
+                      ]}
+                    >
+                      <Icon name="Trash2" size={13} color={colors.statusDanger} />
+                    </Pressable>
+                  </View>
                 </View>
-              ))}
-              <SettingsAction
-                label="添加备用模型"
-                hint="追加一条备用候选，默认填入当前角色主模型或首个可用 provider/model"
-                actionLabel="添加"
-                onPress={() => addFallback(role)}
-                disabled={!catalogReady}
-              />
-            </SettingsCard>
-          );
-        })}
+              );
+            })
+          )}
+        </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="并发与复审限制">
+      <SettingsSection title="并发与审查限制">
         <SettingsCard>
           {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("limits.")).map((def) => (
             <SettingsInput
@@ -595,43 +761,104 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
             value={draft.watchdog.forwardCompletion}
             onValueChange={(value) => setWatchdogFlag("forwardCompletion", value)}
           />
-          {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("watchdog.")).map((def) => (
-            <SettingsInput
-              key={`${formEpoch}:${def.key}`}
-              label={def.label}
-              hint={def.hint}
-              placeholder={
-                allowsZero(def)
-                  ? `0–${maxValue(def) ?? 100}`
-                  : def.integer
-                    ? "正整数"
-                    : "正数值"
-              }
-              initialValue={numberText[def.key]}
-              onChangeText={(text) => setNumberFieldText(def.key, text)}
-            />
-          ))}
+          {draft.watchdog.enabled
+            ? NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("watchdog.")).map((def) => (
+                <SettingsInput
+                  key={`${formEpoch}:${def.key}`}
+                  label={def.label}
+                  hint={def.hint}
+                  placeholder={def.integer ? "正整数" : "正数值"}
+                  initialValue={numberText[def.key]}
+                  onChangeText={(text) => setNumberFieldText(def.key, text)}
+                />
+              ))
+            : null}
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="操作">
-        <SettingsCard>
-          <SettingsAction
-            label="保存配置"
-            hint="写入当前 Paseo 主机，对所有工作区的委派生效"
-            actionLabel={settings.saving ? "保存中…" : "保存"}
-            onPress={() => void save()}
-            disabled={settings.saving || !catalogReady}
-          />
-          <SettingsAction
-            label="恢复默认"
-            hint="清除自定义配置并回到默认值"
-            actionLabel="恢复默认"
-            onPress={() => void reset()}
-            disabled={settings.saving || !catalogReady}
-          />
-        </SettingsCard>
-      </SettingsSection>
+      <Modal
+        title={
+          editingFallbackIndex !== null
+            ? `${ROLE_CATALOG[selectedRole].label} · 备用模型 #${editingFallbackIndex + 1}`
+            : "备用模型"
+        }
+        open={editingFallback !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setEditingFallbackIndex(null);
+        }}
+      >
+        {editingFallback !== undefined && editingFallbackIndex !== null ? (
+          <Modal.Content>
+            <SettingsCard>
+              <SettingsSelect
+                label="Provider"
+                value={editingFallback.provider}
+                options={providerSelectOptions(editingFallback)}
+                onValueChange={(value) =>
+                  applyFallbackPatch(selectedRole, editingFallbackIndex, { provider: value })
+                }
+                disabled={!catalogReady}
+              />
+              <SettingsSelect
+                label="模型"
+                value={editingFallback.model}
+                options={modelSelectOptions(editingFallback)}
+                onValueChange={(value) =>
+                  applyFallbackPatch(selectedRole, editingFallbackIndex, { model: value })
+                }
+                disabled={!catalogReady}
+              />
+              <SettingsSelect
+                label="模式"
+                value={editingFallback.modeId ?? ""}
+                options={modeSelectOptions(editingFallback)}
+                onValueChange={(value) =>
+                  applyFallbackPatch(selectedRole, editingFallbackIndex, { modeId: value })
+                }
+                disabled={!catalogReady}
+              />
+              <SettingsSelect
+                label="思考档位"
+                value={editingFallback.thinkingOptionId ?? ""}
+                options={thinkingSelectOptions(editingFallback)}
+                onValueChange={(value) =>
+                  applyFallbackPatch(selectedRole, editingFallbackIndex, {
+                    thinkingOptionId: value,
+                  })
+                }
+                disabled={!catalogReady}
+              />
+            </SettingsCard>
+            <View style={styles.modalFooter}>
+              <Pressable
+                onPress={() => removeFallback(selectedRole, editingFallbackIndex)}
+                style={({ pressed }) => [
+                  styles.button,
+                  {
+                    backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <Text style={[styles.buttonText, { color: colors.statusDanger }]}>删除</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setEditingFallbackIndex(null)}
+                style={({ pressed }) => [
+                  styles.button,
+                  {
+                    backgroundColor: colors.accent,
+                    borderColor: colors.accent,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.buttonText, { color: colors.accentForeground }]}>完成</Text>
+              </Pressable>
+            </View>
+          </Modal.Content>
+        ) : null}
+      </Modal>
     </ScrollView>
   );
 }
@@ -639,10 +866,84 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 const styles = StyleSheet.create({
   page: { flex: 1 },
   content: { maxWidth: 860, width: "100%", alignSelf: "center", padding: 16, gap: 16 },
-  head: { gap: 4 },
+  headRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  headText: { flex: 1, minWidth: 220, gap: 4 },
+  headActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 18, fontWeight: "700" },
   subtitle: { fontSize: 12, lineHeight: 17 },
   error: { fontSize: 12, lineHeight: 17 },
   body: { fontSize: 12, lineHeight: 17 },
-  fallbackItem: { gap: 4, paddingTop: 8 },
+  button: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  buttonText: { fontSize: 13, fontWeight: "600" },
+  inlineButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  inlineButtonText: { fontSize: 12, fontWeight: "500" },
+  roleTabs: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    padding: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    gap: 4,
+  },
+  roleTab: {
+    flex: 1,
+    minWidth: 72,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+  },
+  roleTabText: { fontSize: 13, fontWeight: "600" },
+  roleTabBadge: { fontSize: 11, fontWeight: "600" },
+  emptyFallback: { paddingHorizontal: 14, paddingVertical: 10 },
+  emptyFallbackText: { fontSize: 12 },
+  fallbackRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  fallbackSummary: { flex: 1, gap: 2 },
+  fallbackHeadline: { fontSize: 13, fontWeight: "600" },
+  fallbackMeta: { fontSize: 12 },
+  fallbackActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+  iconButton: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modalFooter: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+  },
+  disabled: { opacity: 0.45 },
 });
