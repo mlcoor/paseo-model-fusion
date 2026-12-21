@@ -1,93 +1,190 @@
 # paseo-model-router
 
-Paseo 服务端插件（`id: paseo-model-router`），按角色把委派任务路由到不同模型，并通过看门狗监控活跃运行。当前已实现路由工具、状态持久化、生命周期 Hook、看门狗检测与设置页面。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-## 目录结构
+面向 [Paseo](https://paseo.sh) 的按角色多模型路由与看门狗编排插件（要求 Paseo `>= 0.21.6`）。
 
-- `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
-- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，注册 `/paseo-model-routing` 斜杠命令，并在输入框注册「路由指引」开关（支持草稿页、新建工作区页与带附件）。
-- `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `autoInstructions`、`limits` 与 `watchdog`。
-- `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与 `DEFAULT_ROUTER_SETTINGS` 默认值。
-- `shared/instructions.ts`：路由指引的单一真相源，导出工具名、斜杠命令名、回报长度常量、`ROLE_CATALOG`、统一编排指引、斜杠命令提示词构造与配置安全解析；不依赖 `server/` 或 Node 内置模块。
-- `shared/role-options.ts`：角色下拉级联与备用模型列表纯函数（provider/model 切换回退、自定义值保留、添加/删除/上下移动）。
-- `shared/quota.ts`：候选模型构建、下一个备用模型选择、额度/可用性错误识别与事前可用性判定纯函数。
-- `server/types.ts`：领域类型、状态 schema 与标签常量（再导出共享角色类型）。
-- `server/settings.ts`：再导出共享配置定义，保持服务端既有导入路径。
-- `server/state-store.ts`：状态存储接口、Zod 校验与原子文件实现。
-- `server/policy.ts`：并发、审查、恢复升级与工单状态转换策略纯函数。
-- `server/prompts.ts`：委派提示词与告警文案；复用 `shared/instructions.ts` 的 `DELEGATED_TAIL` 与回报长度文本。
-- `server/cleanup.ts`：纯 git 核查与 `worktree list --porcelain` 解析。
-- `server/tools.ts`：`route_delegate`、`route_review`、`route_resume`、`route_status`、`route_cleanup` 五个工具。
-- `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；完成回调与看门狗告警直接发送到 `run.parentAgentId`；`agent.open.before` 按 `autoInstructions` 与会话 `paseo-model-router.instructions` 覆写决定是否注入路由编排指引。
-- `server/watchdog.ts`：看门狗定时器、静默/超时/失败检测与告警发送。
+让单个主控 Agent 在一次会话中把 **调研（research）**、**规划（plan）**、**实现（impl）**、**审查（review）** 按角色异步分派到各自最合适的 Provider 与模型，在独立 Git worktree 中并行推进，并由插件在 Daemon 层完成并发控制、写审互斥、配额回退、看门狗监控与交付回收。
 
-## 工单状态语义
+## 解决的问题
 
-| 状态 | 含义 |
+| 问题 | 插件提供的方案 |
 | --- | --- |
-| `open` | 无运行中回合，待主控验收或发起下一步。 |
-| `running` | 存在正在执行的 `research` / `plan` / `impl` 回合。 |
-| `review` | 正在审查中，或审查回合刚结束待主控裁决/续办修复。 |
-| `suspended` | 复审达上限，挂起待用户裁决。 |
-| `failed` | 最近一次委派回合失败且当前无其他活跃回合。 |
-| `completed` | 仅由 `route_cleanup` 在完成交付回收后设置；原为 `suspended` 时仍保持 `suspended`。 |
+| **单一模型成本与推理深度难以兼顾** | 按 `research`、`plan`、`impl`、`review` 四个角色分别配置 Provider、模型、模式与思考档位，把重推理留给规划与审查，把高性价比模型留给调研与实现。 |
+| **多任务并行冲突与手动轮询耗时** | 主控通过工具异步派发多张工单，实现任务在独立 Git worktree 中隔离；Daemon 层强制执行单主控并发上限、写审互斥与复审轮数上限，子会话完成后自动回传末轮摘要。 |
+| **额度耗尽、子会话静默卡死、分支残留** | 支持按角色配置有序备用模型与配额回退阈值；看门狗定时巡检静默超时、单轮超时与连续失败并向主控告警；交付后通过 `route_cleanup` 核查分支已合入且工作区干净，再安全归档并清理分支。 |
 
-状态转换集中由 `server/policy.ts` 的 `transitionTicketStatus` 表达：
+## 核心角色与工具
 
-| 事件 | 转换规则 |
-| --- | --- |
-| `turn_started` | `suspended` / `completed` 保持原状态；`review` 角色置 `review`；当前为 `review` 时仅 `impl` 回合转为 `running`，其他辅助角色保持 `review`；其余情况置 `running`（`failed` 工单再次委派/续办恢复 `running`）。 |
-| `turn_completed` | 清除 `ActiveRun` 后：有其他活跃 run 保持原状态（含 `review`）；无其他活跃时 `running` → `open`，`review` / `suspended` / `completed` 保持。 |
-| `turn_failed` | 有其他活跃 run 保持原状态；`suspended` / `completed` 保持；否则 → `failed`。 |
-| `turn_canceled` | 有其他活跃 run 保持原状态（含 `review`）；`suspended` / `completed` 保持；`running` → `open`。 |
-| `agent_archived` | 有其他活跃 run 保持原状态（含 `review`）；无其他活跃且为 `running` 时转为 `open`，不将未清理工单标记为 `completed`。 |
-| `review_exhausted` | → `suspended`。 |
-| `cleaned_up` | `suspended` 保持 `suspended`，其余 → `completed`。 |
+### 四个路由角色
 
-## 工具契约与异步语义
+| 角色 | 权限 | 适用场景 |
+| --- | --- | --- |
+| `research`（调研） | 只读 | 查明事实、定位根因、批量阅读源码/文档/日志 |
+| `plan`（规划） | 只读 | 架构设计、跨模块契约、生命周期与拆分方案 |
+| `impl`（实现） | 可写 | 方案明确的功能开发与缺陷修复（自动使用独立 worktree） |
+| `review`（审查） | 只读 | 在对应 `impl` worktree 中独立审查代码质量与验证缺口 |
 
-- `route_delegate`：`{ ticketId, role, title, prompt, baseBranch?, branchName?, sourceCwd? }`
-- `route_review`：`{ ticketId, prompt, recreate?, useFallback? }`（`useFallback` 需配合 `recreate: true`）
-- `route_resume`：`{ ticketId, role, prompt, recreate?, approvedUpgrade?, targetModel?, targetProvider?, useFallback? }`
-- `route_cleanup`：`{ ticketId, targetBranch, dryRun? }`
-- `route_status`：`{ ticketId?, scope?, includeCompleted? }`（`scope` 默认 `mine`，`includeCompleted` 默认 `false`）
+### 五个路由工具
 
-`route_delegate`、`route_review` 与 `route_resume` 都是异步派发/续办：工具在创建或排队 agent 回合并把工单与 `ActiveRun` 原子落盘后立即返回，不等待模型输出、审查结论或回合结束。主控通过完成回调（`agent.turn.after` 转发的末轮摘要）或 `route_status` 获取后续结果。`route_delegate` 的 `role` 仅接受 `research` / `plan` / `impl`，审查统一走 `route_review`。`route_delegate` 与 `route_resume` 均拒绝向 `completed` 或 `suspended` 工单派发，前者需使用新的 `ticketId`，后者需待用户裁决；`route_resume` 拒绝 `review` 角色、旧会话仍在运行时传 `recreate: true`、同工作区（`existingSession.workspaceId ?? ticket.workspaceId`）存在运行中 `review` 时的 `impl` 续办，以及同工单存在另一运行中 `impl` 的续办。创建 agent 后若状态写入失败，会先归档本次新建的 agent，再归档本次新建的工作区；补偿失败或工作区归档返回 `error` 时会在错误文本中附上残留的 `agentId` / `workspaceId`。
+在普通交互会话中自动挂载，供主控 Agent 调用：
 
-并发上限豁免仅适用于复用调用方自己仍活跃的会话：`route_resume` 仅在未传 `recreate: true` 且旧运行 `parentAgentId` 等于调用方时跳过上限检查，其他主控的活跃会话与任何新建/重建都要计数；`route_review` 同理，仅复用本主控的活跃审查会话时跳过。
+- `route_delegate`：异步创建并派发 `research` / `plan` / `impl` 子会话。
+- `route_review`：为工单异步发起独立代码审查（支持复审计数、重建与备用模型回退）。
+- `route_resume`：异步续办已有工单会话，支持重建、授权升级模型或切换备用模型。
+- `route_status`：查看当前主控或全局的工单状态与活跃子会话。
+- `route_cleanup`：核查无活跃任务、分支已合入目标分支且工作区干净后，归档工作区并删除已合入分支。
 
-`route_status` 省略 `ticketId` 时按 `scope`（默认 `mine`）与 `includeCompleted`（默认 `false`）过滤：`mine` 只返回 `parentAgentId` 为当前主控的活跃运行，以及属于当前主控或仍有当前主控活跃运行的工单；`all` 返回全部。传入 `ticketId` 时精准返回该工单及其全部活跃运行，不做过滤。
+## 快速开始
 
-### 备用模型（Fallback）
+### 1. 环境要求
 
-- 每个角色可配置有序的 `roleFallbacks`（默认全空），候选顺序为 `roles[role]` 后接 `roleFallbacks[role]`，按 `provider::model::modeId::thinkingOptionId` 去重。
-- 创建 `route_delegate` 与首次 `route_review` 会话时，单候选直接创建；多候选时读取 provider 快照与用量报告（`snapshot` 与 `listUsage` 各自 30 秒 TTL 缓存与独立 in-flight 复用，单方读取失败只影响自身缓存），跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选；创建时若抛错且属于明确的额度/限流/不可用错误，则顺延下一个候选，普通断流或中断错误直接抛出。全部候选失败时错误文本包含各候选的跳过或失败原因。
-- 实际使用的 `profile`、`fallbackUsed`、`fallbackReason` 与 `triedProfiles` 会写入 `TicketSession` 并在工具返回 JSON 中附带 `fallbackUsed` 与 `fallbackReason`。
-- `route_resume` 支持 `useFallback: true`（必须同时传 `recreate: true`），从该角色尚未尝试的候选中取下一个重建会话，无需 `approvedUpgrade: true`；若创建时再次遇到额度/可用性错误会继续顺延未尝试候选，无剩余候选时报错提示询问用户。
-- `route_review` 支持 `recreate: true` 与 `useFallback: true`（后者需同时传 `recreate: true`，首次审查传入会被拒绝）：复用会话发送失败时提示传 `recreate: true` 重建；旧审查会话仍在运行时拒绝 `recreate: true`，需先停止旧会话；`recreate` 按原 `profile` 在工单工作区重建，`useFallback` 从未尝试的 review 候选重建，重建后清理旧会话的 `ActiveRun` 并照常递增 `reviewRounds`。校验顺序为先查工单状态与写审互斥，再判断复审轮次是否需要挂起，最后校验单主控并发上限。
-- `agent.turn.after` 的失败转发分支若在末轮摘要中识别到额度/可用性错误且该角色仍有未尝试备用候选，会在转发消息末尾追加恢复提示：`research` / `plan` / `impl` 调用 `route_resume({ ..., recreate: true, useFallback: true })`，`review` 调用 `route_review({ ..., recreate: true, useFallback: true })`。
+- Paseo `>= 0.21.6`，并已在 Paseo 主机启用插件功能（`Settings → Plugins`）
+- 已在 Paseo 主机中配置至少一个可用的 Agent Provider（已在 Antigravity、Codex、Pi 完成接入实测）
 
-## 配置
+### 2. 安装插件
 
-配置由插件设置管理，包含 `autoInstructions`、`limits`、`watchdog`、`roles` 与 `roleFallbacks` 五组；并发上限（`maxConcurrentWriteReview`、`maxConcurrentResearch`）按主控（`parentAgentId`）分别计数，同工单与同工作区写审互斥保持全局生效；`roles` 支持只覆盖单个角色，`roleFallbacks` 的 4 个角色字段各自默认空数组并支持局部覆盖。`limits.minRemainingQuotaPct` 范围为 0–100（默认 0），`remainingPct <= minRemainingQuotaPct` 视为耗尽并触发回退，0 表示仅在 0% 耗尽时回退。可在 `Settings → Plugins → 模型路由` 中读取当前主机可用的 provider、模型、模式与思考档位并编辑保存，也可配置配额回退阈值与各角色备用模型列表（添加、上移、下移、删除），并支持恢复默认。状态文件位于 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态文件读取时使用 Zod `strictObject` 严格校验 v1 格式，未知字段会导致校验失败；`fallbackUsed`、`fallbackReason` 与 `triedProfiles` 为可选字段；损坏文件会报错并给出文件路径与字段原因，不会静默重置。
+从 GitHub 安装：
 
-### 默认启用路由指引（`autoInstructions`）与输入框开关
+```bash
+paseo plugin install github:mlcoor/paseo-model-router --ref main
+```
 
-`autoInstructions` 为布尔开关，默认开启（`true`）。交互会话（`agent.open.before` 中 `purpose === "interactive"` 且未带委派标签）打开时：
+或从本地克隆目录安装：
 
-- 始终挂载 `route_delegate`、`route_review`、`route_resume`、`route_status`、`route_cleanup` 五个工具，与 `autoInstructions` 无关。
-- 当请求声明 `capabilities.appendSystemPrompt` 时，由 `resolveInstructionsEnabled(settings.autoInstructions, request.metadata["paseo-model-router.instructions"])` 决定是否追加 `buildOrchestratorInstructions(settings)`：`true` 强制开启、`false` 强制关闭、`null` 或缺省沿用全局 `autoInstructions`。不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
-- 指引中的工具名、单主控并发上限、复审轮数、看门狗阈值与回报长度全部来自 `shared/instructions.ts` 常量与当前配置。
+```bash
+git clone https://github.com/mlcoor/paseo-model-router.git
+cd paseo-model-router
+npm install
+paseo plugin install "$(pwd)"
+```
 
-`index.client.tsx` 通过 `client.addComposerItem({ id: "routing-instructions-toggle", Component: RoutingInstructionsToggle })` 注册「路由指引」布尔开关（图标 `Route`），覆盖 `agent`、`draft` 与 `new-workspace` 三种上下文且不受附件限制。点击仅写入 `metadata["paseo-model-router.instructions"]`（与全局默认一致时写 `null` 清除覆写，不一致时写 `true`/`false`），不调用 `reload()`，零重启等待：新建草稿页与新建工作区页切好后发送首条消息即一次性生效；已有会话中如需立刻注入可调用 `/paseo-model-routing`。委派子会话隐藏该开关；返回的清理函数同时释放设置页面、斜杠命令与输入框开关三项注册。
+确认插件已加载且处于 `running` 状态：
 
-### 斜杠命令 `/paseo-model-routing`
+```bash
+paseo plugin ls
+```
 
-客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-routing`）、`context: "agent"`。执行时用 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" })`。`args` 非空时拼为路由指引加任务说明，为空时追加一句“请简短确认已加载模型路由指引，并等待下一步任务”。
+### 3. 配置角色与模型
 
-- 已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景使用输入框「路由指引」开关。命令名需避免与外部同名 Skill 冲突。
+> **首次使用必做**：内置默认角色配置为占位示例，请先按本机可用 Provider 与模型完成调整，再发起委派任务。
 
-## 开发
+打开 Paseo 客户端中的 **`Settings → Plugins → 模型路由`**：
+
+1. 为 `research`、`plan`、`impl`、`review` 选择当前主机可用的 Provider、模型、权限模式与思考档位。
+2. 按需为各角色添加**备用模型列表**（支持排序、增删）与**配额回退阈值（%）**。
+3. 按需调整**单主控并发上限**、**复审轮数上限**与**看门狗参数**，保存即生效。
+
+插件状态保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，不会修改 `~/.paseo/config.json`。
+
+### 4. 控制路由指引
+
+- **默认自动注入**：`autoInstructions` 默认开启，新建支持 `appendSystemPrompt` 的交互会话时自动向主控注入编排指引。
+- **输入框开关**：聊天输入框提供「**路由指引**」开关（覆盖草稿页、新建工作区页、已有会话与带附件场景）。点击仅写入当前会话 metadata，无需重启或重载插件：在草稿页与新建工作区页切换后发送首条消息即按所选状态生效；在已打开的会话中切换会在会话后续重新打开时生效。
+- **斜杠命令即时补发**：在已打开的无附件会话中输入 `/paseo-model-routing [任务说明]`，立即按当前主机配置向该会话注入编排指引并开始执行。
+
+## 使用示例
+
+### 示例 1：自然语言驱动多角色协作
+
+在开启「路由指引」的交互会话中直接描述需求，例如：
+
+```text
+请排查状态存储并发写入是否存在竞态，先做调研和方案评审，确认后再在独立分支实现并安排独立审查，通过后准备合并。
+```
+
+主控 Agent 会按编排指引自动驱动如下流程，期间无需人工轮询子任务：
+
+```mermaid
+flowchart LR
+  A["用户提出需求"] --> B["主控派发 research / plan"]
+  B --> C["异步回传调研与方案摘要"]
+  C --> D["主控派发 impl（独立 worktree）"]
+  D --> E["实现完成并自动回传摘要"]
+  E --> F["主控调用 route_review 独立审查"]
+  F -->|"需修复"| D
+  F -->|"通过并合入目标分支"| G["route_cleanup 安全归档与清理分支"]
+```
+
+### 示例 2：在已有会话中用斜杠命令临时启用
+
+如果某会话打开时关闭了自动注入，可直接发送：
+
+```text
+/paseo-model-routing 为状态存储补齐损坏文件校验与回归测试，完成后发起审查
+```
+
+不带参数发送 `/paseo-model-routing` 则仅加载当前配置的路由指引并等待下一步指令。
+
+### 示例 3：路由工具调用示意
+
+以下展示主控 Agent 在一次工单生命周期内调用的典型参数（实际由主控自动发起）：
+
+1. **派发实现任务**（调用 `route_delegate`，在独立分支与 worktree 中异步启动 `impl`）：
+
+```json
+{
+  "ticketId": "T-104",
+  "role": "impl",
+  "title": "校验损坏状态文件并补充单测",
+  "prompt": "为 state-store 补充损坏 JSON 报错用例，并运行 npm run typecheck && npm test。",
+  "baseBranch": "refs/heads/main",
+  "branchName": "feat/state-store-validation"
+}
+```
+
+2. **发起独立审查**（实现完成后收到自动回传摘要，再调用 `route_review` 委派给 `review` 角色）：
+
+```json
+{
+  "ticketId": "T-104",
+  "prompt": "审查 T-104 的改动，重点核查错误处理路径与测试覆盖率。"
+}
+```
+
+3. **续办修复或切换备用模型**（调用 `route_resume`）：
+
+按审查意见在原会话续办修复：
+
+```json
+{
+  "ticketId": "T-104",
+  "role": "impl",
+  "prompt": "修复审查指出的空文件边界问题并重新运行测试。"
+}
+```
+
+当前模型配额耗尽时，按配置的备用列表顺延重建：
+
+```json
+{
+  "ticketId": "T-104",
+  "role": "impl",
+  "recreate": true,
+  "useFallback": true,
+  "prompt": "继续完成 T-104 剩余修复并运行验证。"
+}
+```
+
+4. **合并后安全回收**（调用 `route_cleanup`，可先设 `dryRun: true` 预检，再归档工作区并清理已合入分支）：
+
+```json
+{
+  "ticketId": "T-104",
+  "targetBranch": "main",
+  "dryRun": false
+}
+```
+
+## 相关文档
+
+- [工具契约、状态与配置参考](./docs/reference.md) — 工单状态机与转换表、5 个路由工具的完整参数与异步规则、备用模型回退策略、配置项及指引注入机制。
+- [架构与开发指南](./docs/development.md) — 代码目录结构、模块职责划分、本地开发测试与 Paseo 热重载调试命令、当前实现状态。
+- [插件市场概览（OVERVIEW.md）](./OVERVIEW.md) — Paseo 插件列表页展示的简明简介。
+
+## 开发与贡献
+
+本地开发与运行测试需要支持原生执行 TypeScript 的 Node.js（如 `22.18+` 或 `24+`）：
 
 ```bash
 npm install
@@ -95,6 +192,16 @@ npm run typecheck
 npm test
 ```
 
-## 当前状态
+本地安装与热重载调试：
 
-Phase 1（工具、状态持久化、Hook）、Phase 2（看门狗）、Phase 3（`route_cleanup` 安全回收）与 Phase 4（按角色 fallback 策略与设置页备用模型列表）已实现并在 Paseo `0.21.6` 完成三端接入实测（Antigravity、Codex、Pi）：并发上限按主控 `parentAgentId` 分别计数；`forwardCompletion` 默认开启（自动向父主控排队转发末轮摘要，超过 3,500 字截断）；仅在 `request.purpose === "interactive"` 且非委派子会话时挂载工具；`autoInstructions` 默认开启，在支持 `appendSystemPrompt` 时自动注入统一编排指引，并保留 `/paseo-model-routing` 斜杠命令按需补发。`route_cleanup` 会依次核查活跃任务、分支已合入、工作区干净，再归档工作区、清理已合入分支并更新工单。测试覆盖配置解析、文件存储校验/并发/原子性、策略纯函数、备用模型与配额判定纯函数、提示词构造、路由指引随配置动态生成及真实 git 仓库回收场景。
+```bash
+paseo plugin install "$(pwd)"
+paseo plugin reload paseo-model-router
+paseo plugin logs paseo-model-router
+```
+
+目录结构与模块职责说明见 [架构与开发指南](./docs/development.md)。提交改动前请确保 `npm run typecheck` 与 `npm test` 全部通过。
+
+## 许可证
+
+本项目基于 MIT 许可证开源，详见 [LICENSE](./LICENSE)。
