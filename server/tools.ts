@@ -12,7 +12,7 @@ import {
   findWorktreeByDirectory,
   inspectWorktreeForCleanup,
   readWorktreeEntries,
-} from "./cleanup";
+} from "./cleanup.ts";
 import {
   assertCanResume,
   assertDelegateGate,
@@ -24,8 +24,8 @@ import {
   resolveUpgradeProfile,
   shouldEnforceWorktreeReviewCap,
   transitionTicketStatus,
-} from "./policy";
-import { buildDelegatedPrompt } from "./prompts";
+} from "./policy.ts";
+import { buildDelegatedPrompt } from "./prompts.ts";
 import type { FusionService } from "./fusion.ts";
 import {
   buildRoleCandidates,
@@ -34,13 +34,13 @@ import {
   profileKey,
   type ProviderSnapshotLike,
   type ProviderUsageListLike,
-} from "../shared/quota";
+} from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import { resolveCollaborationModeFromMetadata, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
-import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
-import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types";
+import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
+import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types.ts";
 import type { RouterPaseoAccessor } from "./watchdog";
 
 type RouterPaseo = AgentToolContext["paseo"];
@@ -218,7 +218,33 @@ async function deleteFusionRecordAfterCleanup(input: {
 async function completeFusionOnlyCleanup(input: {
   fusionService: FusionService | undefined;
   ticket: TicketRecord;
+  dryRun: boolean;
 }): Promise<AgentToolResult> {
+  if (input.dryRun) {
+    return {
+      text: JSON.stringify({
+        ticketId: input.ticket.ticketId,
+        workspaceId: input.ticket.workspaceId ?? "(cleaned)",
+        branch: input.ticket.branchName ?? "(unknown)",
+        directory: "(cleaned)",
+        targetBranch: "(cleaned)",
+        dryRun: true,
+        checks: {
+          ticketExists: true,
+          workspaceIdPresent: false,
+          noActiveRuns: true,
+          noBusyAgents: true,
+          branch: input.ticket.branchName ?? "(unknown)",
+          mergedInto: "(cleaned)",
+          clean: true,
+        },
+        branchDeleted: true,
+        warnings: ["工作区与主路由已清理，本次仅检查，未删除协作记录"],
+        retry: "fusion_only",
+        collaborationDeleted: false,
+      }),
+    };
+  }
   const completion: CleanupCompletion = {
     ticketId: input.ticket.ticketId,
     workspaceId: input.ticket.workspaceId ?? "(cleaned)",
@@ -1004,34 +1030,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             if (ticket.parentAgentId !== context.agent.id) {
               throw new Error(`工单 ${input.ticketId} 已完成清理，仅所属主控可重试删除协作记录`);
             }
-            if (input.dryRun) {
-              return {
-                text: JSON.stringify({
-                  ticketId: input.ticketId,
-                  workspaceId: ticket.workspaceId ?? "(cleaned)",
-                  branch: ticket.branchName ?? "(unknown)",
-                  directory: "(cleaned)",
-                  targetBranch: input.targetBranch,
-                  dryRun: true,
-                  checks: {
-                    ticketExists: true,
-                    workspaceIdPresent: false,
-                    noActiveRuns: true,
-                    noBusyAgents: true,
-                    branch: ticket.branchName ?? "(unknown)",
-                    mergedInto: "(cleaned)",
-                    clean: true,
-                  },
-                  branchDeleted: true,
-                  warnings: ["工作区与主路由已清理，本次仅检查，未删除协作记录"],
-                  retry: "fusion_only",
-                  collaborationDeleted: false,
-                }),
-              };
-            }
             return completeFusionOnlyCleanup({
               fusionService: deps.fusionService,
               ticket,
+              dryRun: input.dryRun,
             });
           }
           const workspaceId = ticket.workspaceId;
