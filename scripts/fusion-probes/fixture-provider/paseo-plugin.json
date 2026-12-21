@@ -1,0 +1,8 @@
+{
+  "id": "fusion-probe-fixture",
+  "name": "Fusion probe fixture",
+  "description": "Deterministic provider and open-hook recorder used only by P0 probes.",
+  "requirements": {
+    "paseo": ">=0.21.6"
+  }
+}
