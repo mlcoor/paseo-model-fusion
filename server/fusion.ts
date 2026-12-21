@@ -21,6 +21,7 @@ export interface FusionBindSessionInput {
   defaultMode: RouterCollaborationMode;
   sourceMetadata: Readonly<Record<string, unknown>>;
   creationId: string;
+  hasRouteTicket?: boolean;
 }
 
 export interface FusionBindSessionResult {
@@ -75,7 +76,10 @@ export function createFusionService(deps: {
         return { record: existing, binding: undefined, created: false };
       }
       const mode =
-        existing?.mode ?? resolveMode(input.defaultMode, input.sourceMetadata);
+        existing?.mode ??
+        (input.hasRouteTicket === true
+          ? "classic"
+          : resolveMode(input.defaultMode, input.sourceMetadata));
       const base: FusionTicketRecord =
         existing ?? {
           ticketId: input.ticketId,
@@ -139,6 +143,7 @@ export function createFusionService(deps: {
     deps.store.update((state) => {
       const existing = state.tickets[input.ticketId];
       if (existing !== undefined) return existing.mode;
+      // 升级前已存在的工单没有协作记录，按规格保持 Classic。
       if (input.hasRouteTicket) return "classic";
       return resolveMode(input.defaultMode, input.sourceMetadata);
     });

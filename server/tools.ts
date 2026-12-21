@@ -692,6 +692,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               defaultMode: settings.collaborationMode,
               sourceMetadata: context.agent.metadata,
               creationId: agentId,
+              hasRouteTicket: existingTicket !== undefined,
             });
           }
           return {
