@@ -140,6 +140,7 @@ describe("buildOrchestratorInstructions", () => {
   it("omits the fallback hint without fallbacks or a quota threshold", () => {
     const text = buildOrchestratorInstructions(disabledSettings);
     assert.doesNotMatch(text, /useFallback: true/);
+    assert.match(text, /max_output_tokens/);
   });
 
   it("guides fresh-first delegation, agentId resume, unified fallback, and omits main-checkout review cap exception", () => {

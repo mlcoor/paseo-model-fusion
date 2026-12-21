@@ -173,6 +173,8 @@ describe("createFileStateStore", () => {
                 workspaceId: "ws-1",
                 createdAt: now,
                 consecutiveFailures: 1,
+                lastFailureKind: "output_truncated",
+                lastFailureMessage: "Incomplete response returned, reason: max_output_tokens",
                 fallbackUsed: true,
                 fallbackReason: "provider unavailable",
                 triedProfiles: [{ provider: "pi", model: "model-a" }],

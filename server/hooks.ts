@@ -4,18 +4,24 @@ import type {
   PluginServerContext,
   PluginSettings,
 } from "@getpaseo/plugin/server";
-import { transitionTicketStatus } from "./policy";
+import { transitionTicketStatus } from "./policy.ts";
 import {
   buildOrchestratorInstructions,
   REPORT_LIMITS,
   resolveInstructionsEnabled,
+  ROUTER_TOOL_NAMES,
 } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
-import { buildRoleCandidates, isQuotaOrUnavailableError, selectNextFallback } from "../shared/quota";
+import {
+  buildRoleCandidates,
+  isOutputTruncationError,
+  isQuotaOrUnavailableError,
+  selectNextFallback,
+} from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
-import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
-import type { ActiveRun, RouterRole, TicketSession } from "./types";
+import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
+import type { ActiveRun, RouterRole, SessionFailureKind, TicketSession } from "./types";
 import type { RouterPaseoAccessor, RouterWatchdog } from "./watchdog";
 
 type RouterPaseo = AgentToolContext["paseo"];
@@ -65,6 +71,70 @@ async function readSettingsOrDefault(
 }
 
 const MAX_FORWARD_CHARS = REPORT_LIMITS.maxChars;
+const MAX_STORED_FAILURE_CHARS = 240;
+
+export interface TurnFailureClassification {
+  kind?: SessionFailureKind;
+  message?: string;
+}
+
+export interface FailureRecoveryHintInput {
+  settings: RouterSettings | undefined;
+  session: TicketSession | undefined;
+  role: RouterRole;
+  ticketId: string;
+  failureKind: SessionFailureKind | undefined;
+  errorText: string;
+}
+
+function normalizeFailureMessage(text: string): string | undefined {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length === 0) return undefined;
+  if (compact.length <= MAX_STORED_FAILURE_CHARS) return compact;
+  return `${compact.slice(0, MAX_STORED_FAILURE_CHARS)}…`;
+}
+
+export function formatOutcomeError(error: { message: string; code?: string }): string {
+  const message = error.message.trim();
+  const code = error.code?.trim();
+  if (message.length === 0) return code !== undefined && code.length > 0 ? `code: ${code}` : "";
+  if (code !== undefined && code.length > 0 && !message.includes(code)) {
+    return `${message} (code: ${code})`;
+  }
+  return message;
+}
+
+export function classifyTurnFailure(
+  outcomeErrorText: string,
+  summaryText: string,
+): TurnFailureClassification {
+  const truncated =
+    isOutputTruncationError(outcomeErrorText) || isOutputTruncationError(summaryText);
+  const rawMessage = outcomeErrorText.trim().length > 0 ? outcomeErrorText : summaryText;
+  const message = normalizeFailureMessage(rawMessage);
+  return {
+    ...(truncated ? { kind: "output_truncated" as const } : {}),
+    ...(message !== undefined ? { message } : {}),
+  };
+}
+
+function applySessionFailureState(
+  session: TicketSession,
+  consecutiveFailures: number,
+  failure: TurnFailureClassification,
+): TicketSession {
+  const {
+    lastFailureKind: _prevKind,
+    lastFailureMessage: _prevMessage,
+    ...rest
+  } = session;
+  return {
+    ...rest,
+    consecutiveFailures,
+    ...(failure.kind !== undefined ? { lastFailureKind: failure.kind } : {}),
+    ...(failure.message !== undefined ? { lastFailureMessage: failure.message } : {}),
+  };
+}
 
 function stripThinkingBlocks(text: string): string {
   // Some upstream providers emit raw <thinking> tags inside text chunks before the final reply.
@@ -122,20 +192,25 @@ async function forwardTurnNotice(
   }
 }
 
-function fallbackDelegateHint(
-  settings: RouterSettings | undefined,
-  session: TicketSession | undefined,
-  role: RouterRole,
-  ticketId: string,
-  summary: string,
-): string {
-  if (settings === undefined) return "";
-  if (!isQuotaOrUnavailableError(summary)) return "";
-  const current = session?.profile ?? settings.roles[role];
-  const tried = session?.triedProfiles ?? [];
-  const next = selectNextFallback(buildRoleCandidates(settings, role), current, tried);
-  if (next === undefined) return "";
-  return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_delegate({ ticketId: "${ticketId}", role: "${role}", prompt: "...", useFallback: true }) 切换继续。`;
+export function buildFailureRecoveryHint(input: FailureRecoveryHintInput): string {
+  const hasNextFallback =
+    input.settings !== undefined &&
+    selectNextFallback(
+      buildRoleCandidates(input.settings, input.role),
+      input.session?.profile ?? input.settings.roles[input.role],
+      input.session?.triedProfiles ?? [],
+    ) !== undefined;
+
+  if (input.failureKind === "output_truncated") {
+    const delegateCall = `${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "..." })`;
+    if (hasNextFallback) {
+      return `\n\n检测到单步输出截断（max_output_tokens），原会话已禁止继续 ${ROUTER_TOOL_NAMES.resume}；请改用 ${delegateCall} 新派干净子会话重置上下文并收窄本阶段范围，或附加 useFallback: true 切换备用模型。`;
+    }
+    return `\n\n检测到单步输出截断（max_output_tokens），原会话已禁止继续 ${ROUTER_TOOL_NAMES.resume}；请改用 ${delegateCall} 新派干净子会话重置上下文，并收窄本阶段任务范围。`;
+  }
+
+  if (!hasNextFallback || !isQuotaOrUnavailableError(input.errorText)) return "";
+  return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "...", useFallback: true }) 切换继续。`;
 }
 
 async function updateTicketSession(
@@ -262,7 +337,12 @@ export function registerRouterHooks(
           const nextSessions = { ...currentTicket.sessions };
           const currentSession = nextSessions[agent.id];
           if (currentSession !== undefined) {
-            const { lastFailureAlertAt: _cleared, ...rest } = currentSession;
+            const {
+              lastFailureAlertAt: _clearedAlert,
+              lastFailureKind: _clearedKind,
+              lastFailureMessage: _clearedMessage,
+              ...rest
+            } = currentSession;
             nextSessions[agent.id] = { ...rest, consecutiveFailures: 0 };
           }
           const hasOtherActiveRuns = Object.values(state.activeRuns).some(
@@ -318,6 +398,8 @@ export function registerRouterHooks(
         return;
       }
 
+      const outcomeErrorText = formatOutcomeError(outcome.error);
+      let failure = classifyTurnFailure(outcomeErrorText, "");
       const consecutiveFailures =
         (session?.consecutiveFailures ?? existing?.consecutiveFailures ?? 0) + 1;
       const failedRun: ActiveRun = {
@@ -332,7 +414,11 @@ export function registerRouterHooks(
         const nextSessions = { ...currentTicket.sessions };
         const currentSession = nextSessions[agent.id];
         if (currentSession !== undefined) {
-          nextSessions[agent.id] = { ...currentSession, consecutiveFailures };
+          nextSessions[agent.id] = applySessionFailureState(
+            currentSession,
+            consecutiveFailures,
+            failure,
+          );
         }
         const hasOtherActiveRuns = Object.values(state.activeRuns).some(
           (active) => active.ticketId === ticketId,
@@ -371,10 +457,39 @@ export function registerRouterHooks(
           }
         }
       }
+      const needSummary =
+        settings?.watchdog.forwardCompletion === true || failure.kind === undefined;
+      const summary = needSummary
+        ? await readLatestTurnSummary(context.paseo, agent.id, turnId, true)
+        : "";
+      if (summary.length > 0) {
+        const refined = classifyTurnFailure(outcomeErrorText, summary);
+        if (refined.kind !== failure.kind || refined.message !== failure.message) {
+          failure = refined;
+          await updateTicketSession(deps.stateStore, ticketId, agent.id, (current) =>
+            applySessionFailureState(current, current.consecutiveFailures, refined),
+          );
+        }
+      }
       if (settings?.watchdog.forwardCompletion === true) {
-        const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId, true);
-        const body = summary.length > 0 ? `\n\n${summary}` : "";
-        const hint = fallbackDelegateHint(settings, session, role, ticketId, summary);
+        const bodyText =
+          summary.length > 0
+            ? summary
+            : outcomeErrorText.length > 0
+              ? `[error] ${outcomeErrorText}`
+              : "";
+        const body = bodyText.length > 0 ? `\n\n${bodyText}` : "";
+        const errorText = [outcomeErrorText, summary]
+          .filter((part) => part.length > 0)
+          .join("\n");
+        const hint = buildFailureRecoveryHint({
+          settings,
+          session,
+          role,
+          ticketId,
+          failureKind: failure.kind,
+          errorText,
+        });
         await forwardTurnNotice(
           context.paseo,
           failedRun,

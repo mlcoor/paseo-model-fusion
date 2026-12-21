@@ -72,7 +72,7 @@ Daemon 看门狗在启动时自动对账活跃运行，并按配置周期巡检�
 - 路由工具仅挂载在普通交互会话中；委派子会话带有委派标记，不允许递归委派。
 - 并发上限按主控（`parentAgentId`）与四个角色分别独立计数。
 - 同工单与同工作区针对活跃运行全局强制执行单 `impl` 写者独占与写审互斥；允许多个只读 `review` 会话在同一工作区并行执行。
-- `review` 会话禁止调用 `route_resume`，每次审查均通过 `route_delegate` 新派独立会话。
+- `review` 会话以及上一轮因输出截断（`max_output_tokens`）失败的会话均禁止调用 `route_resume`，需通过 `route_delegate` 新派干净会话接手。
 - 对带有独立 `impl` worktree 的工单，审查次数达到 `maxReviewRounds` 后工单转为挂起（`suspended`）交人工介入（仅放行 `route_cleanup`）。
 - 通过 `route_delegate` 显式更换模型或 Provider 时需传入 `approvedUpgrade: true` 及 `targetModel` 或 `targetProvider`；通过 `useFallback: true` 按配置的备用列表顺延切换时无需额外授权。
 - 自动转发给父主控的末轮摘要超过 3,500 字时会被截断。

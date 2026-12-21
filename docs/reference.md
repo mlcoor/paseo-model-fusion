@@ -47,6 +47,7 @@
 - `route_resume` 按 `agentId` 从托管状态反查对应工单与会话并排队发送消息，拒绝以下调用：
   - `agentId` 不在已托管会话中；
   - 对应会话角色为 `review`（审查会话禁止续聊，统一通过 `route_delegate` 新派独立审查）；
+  - 对应会话上一轮因输出截断（`max_output_tokens`，记录为 `lastFailureKind: "output_truncated"`）失败（禁止继续续聊膨胀上下文，需通过 `route_delegate` 新派干净子会话接手）；
   - 所属工单处于 `completed` 或 `suspended` 状态；
   - `impl` 续聊时同工单或同工作区存在运行中的 `review` 或另一运行中的 `impl`。
 - 资源回滚：创建 agent 后若状态写入失败，会先归档本次新建的 agent，再归档本次新建的工作区；补偿失败或工作区归档返回 `error` 时会在错误文本中附上残留的 `agentId` / `workspaceId`。
@@ -71,7 +72,7 @@
 - **常规新派事前筛选与缓存**：未传 `useFallback: true` 时，`route_delegate` 始终从该角色的完整候选列表开始评估；多候选时读取 provider 快照与用量报告（`snapshot` 与 `listUsage` 各自 30 秒 TTL 缓存与独立 in-flight 复用），跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选。
 - **创建期顺延**：创建时若抛错且属于明确的额度、限流或不可用错误，则顺延下一个候选；普通断流或中断错误直接抛出。全部候选失败时，错误文本包含各候选的跳过或失败原因。
 - **运行期回退（`useFallback: true`）**：`route_delegate(..., useFallback: true)` 查找该工单该角色最近一次会话（按 `createdAt`），跳过其已尝试过的模型（`triedProfiles` 与实际所用 `profile`），从剩余备用候选中顺延新派，无需 `approvedUpgrade: true`；首次委派或无剩余候选时报错提示。
-- **失败转发提示**：`agent.turn.after` 的失败转发分支若在末轮摘要中识别到额度或可用性错误且该角色仍有未尝试备用候选，会在转发消息末尾追加统一恢复提示：`route_delegate({ ticketId, role, prompt: "...", useFallback: true })`。
+- **失败转发提示**：`agent.turn.after` 的失败分支会基于回合错误与末轮摘要在会话记录中保存 `lastFailureKind` / `lastFailureMessage`（下轮成功后自动清除）。若识别到单步输出截断（`max_output_tokens`），记录 `lastFailureKind: "output_truncated"` 禁止继续 `route_resume`，并在转发消息末尾提示改用 `route_delegate({ ticketId, role, prompt: "..." })` 新派干净子会话并收窄范围（有未尝试备用候选时同时提示可附加 `useFallback: true`）；若识别到额度或可用性错误且该角色仍有未尝试备用候选，追加回退提示：`route_delegate({ ticketId, role, prompt: "...", useFallback: true })`。
 
 ## 配置与指引注入机制
 

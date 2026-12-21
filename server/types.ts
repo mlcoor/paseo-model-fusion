@@ -8,6 +8,10 @@ import {
 
 export { ROUTER_ROLES, type RoleProfile, type RouterRole } from "../shared/settings.ts";
 
+export const SESSION_FAILURE_KINDS = ["output_truncated"] as const;
+
+export type SessionFailureKind = (typeof SESSION_FAILURE_KINDS)[number];
+
 export interface TicketSession {
   agentId: string;
   role: RouterRole;
@@ -16,6 +20,8 @@ export interface TicketSession {
   createdAt: string;
   consecutiveFailures: number;
   lastFailureAlertAt?: string;
+  lastFailureKind?: SessionFailureKind;
+  lastFailureMessage?: string;
   fallbackUsed?: boolean;
   fallbackReason?: string;
   triedProfiles?: RoleProfile[];
@@ -85,6 +91,8 @@ const ticketSessionSchema = z.strictObject({
   createdAt: z.string().min(1),
   consecutiveFailures: z.number().int().min(0),
   lastFailureAlertAt: z.string().min(1).optional(),
+  lastFailureKind: z.enum(SESSION_FAILURE_KINDS).optional(),
+  lastFailureMessage: z.string().min(1).optional(),
   fallbackUsed: z.boolean().optional(),
   fallbackReason: z.string().optional(),
   triedProfiles: z.array(roleProfileSchema).optional(),

@@ -121,6 +121,10 @@ function fallbackHintText(settings: RouterSettings): string | undefined {
 
 export function buildOrchestratorInstructions(settings: RouterSettings): string {
   const fallbackHint = fallbackHintText(settings);
+  const truncationRecovery =
+    fallbackHint !== undefined
+      ? `直接用 ${ROUTER_TOOL_NAMES.delegate} 在原工单新派干净子会话（或附加 \`useFallback: true\` 切备用）承接并收窄本阶段范围`
+      : `直接用 ${ROUTER_TOOL_NAMES.delegate} 在原工单新派干净子会话承接并收窄本阶段范围`;
   return [
     "# Paseo 模型路由编排指引",
     "确定性规则（角色→模型映射与 full-access、后台 worktree 与前后台双可见、单主控分角色并发上限、单写者与写审互斥、审查轮数上限、安全边界与 `[Delegated Subagent]` 尾注、完成摘要转发及看门狗告警）由 paseo-model-router 插件在 Daemon 层强制执行并维护配置；本指引约定主控的判断与行为。",
@@ -138,7 +142,7 @@ export function buildOrchestratorInstructions(settings: RouterSettings): string 
     ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
     "## 计划与恢复",
     "- **独立计划**：跨会话持久化遵循 `/skill:planning-with-files-zh`；主控以主项目为 `PWF_PLAN_ROOT`，`impl` 以 worktree 根目录为 `PWF_PLAN_ROOT`，各自独立绑定 `PLAN_ID`；主控在 `progress.md` 记录委派标识、状态与验收摘要，日常回报省略计划路径与过程日志。",
-    `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或需新阶段推进时直接用 ${ROUTER_TOOL_NAMES.delegate} 新派子会话接手（仅紧耦合追问才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt })）。由接手者结合 \`git status\`、\`git diff\` 与候选计划核对剩余工作。`,
+    `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或需新阶段推进时直接用 ${ROUTER_TOOL_NAMES.delegate} 新派子会话接手（仅紧耦合追问才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt })）。若子会话因输出截断（\`max_output_tokens\`）失败，禁止对原会话续聊，${truncationRecovery}。由接手者结合 \`git status\`、\`git diff\` 与候选计划核对剩余工作。`,
     `- **回报长度**：子会话最终回报控制在 ${formatReportLimitText()}，不贴大段源码或日志。`,
   ].join("\n\n");
 }

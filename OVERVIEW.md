@@ -72,7 +72,7 @@ No separate accounts or API keys are required beyond the providers already confi
 - Routing tools are mounted only on interactive non-delegated sessions. Delegated subagents cannot recursively delegate.
 - Concurrency limits apply per orchestrator (`parentAgentId`) and per role independently.
 - Single-writer and writer/reviewer mutual exclusion apply globally per ticket and workspace against active runs; multiple read-only `review` sessions may run in parallel on the same workspace.
-- `route_resume` is forbidden for `review` sessions; each review runs in a fresh session via `route_delegate`.
+- `route_resume` is forbidden for `review` sessions and for sessions whose latest turn failed due to output truncation (`max_output_tokens`); start a fresh session via `route_delegate` instead.
 - For tickets with a dedicated implementation worktree, reaching `maxReviewRounds` suspends the ticket until manual intervention (only `route_cleanup` remains permitted).
 - Switching model or provider via `route_delegate` requires `approvedUpgrade: true` with `targetModel` or `targetProvider`, except when stepping through configured `roleFallbacks` with `useFallback: true`.
 - Forwarded turn summaries are truncated at 3,500 characters.

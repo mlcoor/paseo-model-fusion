@@ -330,6 +330,21 @@ describe("assertCanResume", () => {
     );
   });
 
+  it("forbids resuming sessions whose last turn failed with output truncation", () => {
+    const truncated = makeSession("agent-impl-trunc", "impl", {
+      workspaceId: "ws-1",
+      consecutiveFailures: 1,
+      lastFailureKind: "output_truncated",
+      lastFailureMessage: "Incomplete response returned, reason: max_output_tokens",
+    });
+    assert.throws(
+      () => assertCanResume(makeTicket({ ticketId: "899" }), truncated, [], limits, "parent"),
+      /输出截断.*max_output_tokens.*route_delegate\(\{ ticketId: "899", role: "impl"/,
+    );
+    const recovered = makeSession("agent-impl-ok", "impl", { workspaceId: "ws-1" });
+    assert.doesNotThrow(() => assertCanResume(makeTicket(), recovered, [], limits, "parent"));
+  });
+
   it("rejects completed and suspended tickets", () => {
     const implSession = makeSession("agent-impl", "impl", { workspaceId: "ws-1" });
     assert.throws(

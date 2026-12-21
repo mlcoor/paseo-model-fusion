@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildRoleCandidates,
   evaluateProfileAvailability,
+  isOutputTruncationError,
   isQuotaOrUnavailableError,
   profileKey,
   selectNextFallback,
@@ -228,6 +229,38 @@ describe("isQuotaOrUnavailableError", () => {
   it("excludes messages that also contain a non-quota interruption marker", () => {
     assert.equal(isQuotaOrUnavailableError("upstream stream closed after 503"), false);
     assert.equal(isQuotaOrUnavailableError("aborted: quota check canceled"), false);
+  });
+});
+
+describe("isOutputTruncationError", () => {
+  it("matches output token truncation errors across codex and provider formats", () => {
+    const positives = [
+      "Incomplete response returned, reason: max_output_tokens",
+      "[System Error] Incomplete response returned, reason: max_output_tokens\n\ncode: other",
+      "incomplete: max_output_tokens",
+      '{"incomplete_details":{"reason":"max_output_tokens"}}',
+      "finish_reason: length",
+      '{"stop_reason": "max_tokens"}',
+      "max_output_tokens limit reached",
+      "response stopped due to output token limit",
+    ];
+    for (const message of positives) {
+      assert.equal(isOutputTruncationError(message), true, message);
+    }
+  });
+
+  it("excludes context-window errors, content filters, and shell tool max_output_tokens params", () => {
+    const negatives = [
+      '{"cmd":"sed -n 1,50p foo.go","max_output_tokens":12000}',
+      "Incomplete response returned, reason: content_filter",
+      "context window exceeded",
+      "maximum context length reached: reason: max_output_tokens",
+      "quota exceeded for model",
+      "write EPIPE",
+    ];
+    for (const message of negatives) {
+      assert.equal(isOutputTruncationError(message), false, message);
+    }
   });
 });
 

@@ -87,6 +87,18 @@ export function isQuotaOrUnavailableError(message: string): boolean {
   return QUOTA_OR_UNAVAILABLE_PATTERN.test(message);
 }
 
+const CONTEXT_WINDOW_ERROR_PATTERN =
+  /context[\s_-]*window[\s_-]*exceeded|maximum context length/i;
+
+const OUTPUT_TRUNCATION_PATTERN =
+  /incomplete response[^\n]*max_output_tokens|incomplete\s*:\s*max_output_tokens|\breason["']?\s*[:=]\s*["']?max_output_tokens\b|\b(?:finish_reason|stop_reason)["']?\s*[:=]\s*["']?(?:length|max_tokens|max_output_tokens)\b|\bmax_output_tokens\s+(?:exceeded|reached|limit)\b|output\s+(?:token|length)\s+limit/i;
+
+// 仅匹配结构化截断信号，避免误伤 shell 工具参数里的 max_output_tokens 字段。
+export function isOutputTruncationError(message: string): boolean {
+  if (CONTEXT_WINDOW_ERROR_PATTERN.test(message)) return false;
+  return OUTPUT_TRUNCATION_PATTERN.test(message);
+}
+
 function checkProviderSnapshot(
   profile: RoleProfile,
   snapshot: ProviderSnapshotLike | null | undefined,
