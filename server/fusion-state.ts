@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -39,12 +39,17 @@ export const FUSION_EVENT_KINDS = ["result", "objection", "ask", "steer"] as con
 
 export type FusionEventKind = (typeof FUSION_EVENT_KINDS)[number];
 
+export const FUSION_RESERVATION_STATES = ["reserved", "bound", "abandoned"] as const;
+
+export type FusionReservationState = (typeof FUSION_RESERVATION_STATES)[number];
+
 export interface FusionReservationRecord {
   reservationId: string;
   role: (typeof ROUTER_ROLES)[number];
   sessionGeneration: number;
   scopeId: string;
   createdAt: string;
+  state: FusionReservationState;
 }
 
 export interface FusionSessionBinding {
@@ -119,6 +124,7 @@ const reservationSchema = z.strictObject({
   sessionGeneration: z.number().int().positive(),
   scopeId: z.string().min(1),
   createdAt: z.string().min(1),
+  state: z.enum(FUSION_RESERVATION_STATES),
 });
 
 const sessionBindingSchema = z.strictObject({
@@ -200,13 +206,17 @@ export interface FusionStateStore {
 
 export interface FileFusionStateStoreOptions {
   lockTimeoutMs?: number;
-  staleLockMs?: number;
 }
 
 interface LockFilePayload {
   pid: number;
   nonce: string;
   acquiredAt: string;
+}
+
+interface LockSnapshot {
+  raw: string;
+  payload: LockFilePayload | undefined;
 }
 
 function emptyState(): FusionState {
@@ -249,13 +259,6 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
-function isLockStale(payload: LockFilePayload | undefined, nowMs: number, staleLockMs: number): boolean {
-  if (payload === undefined) return false;
-  if (!processIsAlive(payload.pid)) return true;
-  const acquiredAt = Date.parse(payload.acquiredAt);
-  return Number.isFinite(acquiredAt) && nowMs - acquiredAt >= staleLockMs;
-}
-
 function parseLockPayload(raw: string): LockFilePayload | undefined {
   try {
     const parsed = JSON.parse(raw) as Partial<LockFilePayload>;
@@ -272,6 +275,30 @@ function parseLockPayload(raw: string): LockFilePayload | undefined {
   }
 }
 
+async function readLockSnapshot(lockPath: string): Promise<LockSnapshot | undefined> {
+  try {
+    const raw = await readFile(lockPath, "utf8");
+    return { raw, payload: parseLockPayload(raw) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function isDeadOwnerLock(snapshot: LockSnapshot): boolean {
+  if (snapshot.payload === undefined) return false;
+  return !processIsAlive(snapshot.payload.pid);
+}
+
+async function removeDeadOwnerLock(lockPath: string, snapshot: LockSnapshot): Promise<void> {
+  const current = await readLockSnapshot(lockPath);
+  if (current === undefined) return;
+  if (current.raw !== snapshot.raw || !isDeadOwnerLock(current)) return;
+  await unlink(lockPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
+
 export function deriveFusionScopeId(workspaceId: string | undefined): string {
   return workspaceId ?? "no-workspace";
 }
@@ -282,7 +309,6 @@ export function createFileFusionStateStore(
 ): FusionStateStore {
   const lockPath = `${filePath}.lock`;
   const lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
-  const staleLockMs = options.staleLockMs ?? 30_000;
   let queue: Promise<void> = Promise.resolve();
 
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -313,9 +339,8 @@ export function createFileFusionStateStore(
         }
         return async () => {
           try {
-            const raw = await readFile(lockPath, "utf8");
-            const payload = parseLockPayload(raw);
-            if (payload?.nonce !== nonce) return;
+            const snapshot = await readLockSnapshot(lockPath);
+            if (snapshot?.payload?.nonce !== nonce) return;
             await unlink(lockPath);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -323,21 +348,10 @@ export function createFileFusionStateStore(
         };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        let payload: LockFilePayload | undefined;
-        let stale = false;
-        try {
-          payload = parseLockPayload(await readFile(lockPath, "utf8"));
-          const fileStat = await stat(lockPath);
-          stale = isLockStale(payload, Date.now(), staleLockMs) ||
-            Date.now() - fileStat.mtimeMs >= staleLockMs;
-        } catch (readError) {
-          if ((readError as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw readError;
-        }
-        if (stale) {
-          await unlink(lockPath).catch((unlinkError: NodeJS.ErrnoException) => {
-            if (unlinkError.code !== "ENOENT") throw unlinkError;
-          });
+        const snapshot = await readLockSnapshot(lockPath);
+        if (snapshot === undefined) continue;
+        if (isDeadOwnerLock(snapshot)) {
+          await removeDeadOwnerLock(lockPath, snapshot);
           continue;
         }
         if (Date.now() >= deadline) {
@@ -445,6 +459,7 @@ export function hasUncertainFusionRecords(record: FusionTicketRecord): boolean {
   const reservations = Object.values(record.reservations ?? {});
   return reservations.some(
     (reservation) =>
+      reservation.state === "reserved" &&
       !sessions.some(
         (binding) => binding.sessionGeneration === reservation.sessionGeneration,
       ),

@@ -234,6 +234,53 @@ async function updateTicketSession(
   });
 }
 
+const FUSION_FAILURE_MAX_CHARS = 200;
+
+function summarizeFusionFailure(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const compact = raw.replace(/\s+/g, " ").trim();
+  if (compact.length === 0) return "未知错误";
+  if (compact.length <= FUSION_FAILURE_MAX_CHARS) return compact;
+  return `${compact.slice(0, FUSION_FAILURE_MAX_CHARS)}…`;
+}
+
+async function recordFusionTurnSafely(input: {
+  fusionService: FusionService | undefined;
+  ticketId: string;
+  agentId: string;
+  now: string;
+  outcome: "completed" | "failed" | "canceled";
+}): Promise<void> {
+  if (input.fusionService === undefined) return;
+  try {
+    await input.fusionService.recordTurn({
+      ticketId: input.ticketId,
+      agentId: input.agentId,
+      now: input.now,
+      outcome: input.outcome,
+    });
+    return;
+  } catch (error) {
+    console.error(
+      `paseo-model-router fusion recordTurn failed ticket=${input.ticketId} agent=${input.agentId} outcome=${input.outcome}`,
+      summarizeFusionFailure(error),
+    );
+  }
+  // 协作终态写入失败时冻结协作，主路由终态继续处理；原因只写固定类别，不落原始正文。
+  try {
+    await input.fusionService.freezeTicket({
+      ticketId: input.ticketId,
+      reason: `协作终态写入失败（${input.outcome}），请核对独立存储`,
+      now: new Date().toISOString(),
+    });
+  } catch (freezeError) {
+    console.error(
+      `paseo-model-router fusion freeze after recordTurn failure ticket=${input.ticketId}`,
+      summarizeFusionFailure(freezeError),
+    );
+  }
+}
+
 export function registerRouterHooks(
   server: PluginServerContext,
   deps: RouterHookDependencies,
@@ -317,7 +364,10 @@ export function registerRouterHooks(
       const role = delegatedRole(agent);
       if (ticketId === undefined || role === undefined) return;
 
-      const existing = await deps.stateStore.getActiveRun(agent.id);
+      const [existing, ticket] = await Promise.all([
+        deps.stateStore.getActiveRun(agent.id),
+        deps.stateStore.getTicket(ticketId),
+      ]);
       const run: ActiveRun = existing ?? {
         ticketId,
         role,
@@ -328,11 +378,11 @@ export function registerRouterHooks(
         lastActivityAt: now,
         consecutiveFailures: 0,
       };
-      const ticket = await deps.stateStore.getTicket(ticketId);
       const session = ticket?.sessions[agent.id];
 
       if (outcome.kind === "completed") {
-        await deps.fusionService?.recordTurn({
+        await recordFusionTurnSafely({
+          fusionService: deps.fusionService,
           ticketId,
           agentId: agent.id,
           now,
@@ -379,7 +429,8 @@ export function registerRouterHooks(
         return;
       }
       if (outcome.kind === "canceled") {
-        await deps.fusionService?.recordTurn({
+        await recordFusionTurnSafely({
+          fusionService: deps.fusionService,
           ticketId,
           agentId: agent.id,
           now,
@@ -413,7 +464,8 @@ export function registerRouterHooks(
       }
 
       const outcomeErrorText = formatOutcomeError(outcome.error);
-      await deps.fusionService?.recordTurn({
+      await recordFusionTurnSafely({
+        fusionService: deps.fusionService,
         ticketId,
         agentId: agent.id,
         now,

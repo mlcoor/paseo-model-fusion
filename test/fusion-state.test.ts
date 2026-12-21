@@ -177,6 +177,7 @@ describe("hasUncertainFusionRecords", () => {
               sessionGeneration: 1,
               scopeId: "ws-1",
               createdAt: "2026-12-21T00:00:00.000Z",
+              state: "reserved",
             },
           },
         }),
@@ -194,6 +195,7 @@ describe("hasUncertainFusionRecords", () => {
               sessionGeneration: 1,
               scopeId: "ws-1",
               createdAt: "2026-12-21T00:00:00.000Z",
+              state: "bound",
             },
           },
           sessions: {

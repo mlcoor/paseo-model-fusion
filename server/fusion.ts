@@ -4,6 +4,7 @@ import {
   FUSION_LIMITS,
   deriveFusionScopeId,
   hasUncertainFusionRecords,
+  type FusionReservationRecord,
   type FusionSessionBinding,
   type FusionStateStore,
   type FusionTicketRecord,
@@ -24,39 +25,40 @@ export interface FusionBindSessionInput {
   hasRouteTicket?: boolean;
 }
 
+export interface FusionReserveSessionInput {
+  ticketId: string;
+  role: RouterRole;
+  reservationId: string;
+  workspaceId: string;
+  parentAgentId: string;
+  now: string;
+  defaultMode: RouterCollaborationMode;
+  sourceMetadata: Readonly<Record<string, unknown>>;
+  hasRouteTicket: boolean;
+  ticketCreationId?: string;
+}
+
+export interface FusionReserveSessionResult {
+  record: FusionTicketRecord;
+  reservation: FusionReservationRecord;
+  created: boolean;
+  alreadyBound: boolean;
+}
+
 export interface FusionBindSessionResult {
   record: FusionTicketRecord;
   binding: FusionSessionBinding | undefined;
   created: boolean;
 }
 
-function appendReservation(
-  record: FusionTicketRecord,
-  input: FusionBindSessionInput,
-  scopeId: string,
-): FusionTicketRecord {
-  const reservationId = input.creationId;
-  return {
-    ...record,
-    updatedAt: input.now,
-    reservations: {
-      ...(record.reservations ?? {}),
-      [reservationId]: {
-        reservationId,
-        role: input.role,
-        sessionGeneration: record.sessionGeneration + 1,
-        scopeId,
-        createdAt: input.now,
-      },
-    },
-  };
-}
-
 function nextSessionGeneration(existing: FusionTicketRecord): number {
   const generations = Object.values(existing.sessions ?? {}).map(
     (binding) => binding.sessionGeneration,
   );
-  return Math.max(0, ...generations) + 1;
+  const reservations = Object.values(existing.reservations ?? {}).map(
+    (reservation) => reservation.sessionGeneration,
+  );
+  return Math.max(existing.sessionGeneration, 0, ...generations, ...reservations) + 1;
 }
 
 export function createFusionService(deps: {
@@ -67,6 +69,94 @@ export function createFusionService(deps: {
   ) => RouterCollaborationMode;
 }) {
   const resolveMode = deps.resolveMode ?? resolveCollaborationModeFromMetadata;
+
+  const reserveSession = (input: FusionReserveSessionInput): Promise<FusionReserveSessionResult> =>
+    deps.store.update((state) => {
+      const scopeId = deriveFusionScopeId(input.workspaceId);
+      const existing = state.tickets[input.ticketId];
+      const existingReservation = existing?.reservations?.[input.reservationId];
+      if (existing !== undefined && existingReservation !== undefined) {
+        return {
+          record: existing,
+          reservation: existingReservation,
+          created: false,
+          alreadyBound: existing.sessions?.[input.reservationId] !== undefined,
+        };
+      }
+      if (existing !== undefined && hasUncertainFusionRecords(existing)) {
+        throw new Error(`工单 ${input.ticketId} 的协作记录不确定，禁止新派会话`);
+      }
+      const mode =
+        existing?.mode ??
+        (input.hasRouteTicket === true
+          ? "classic"
+          : resolveMode(input.defaultMode, input.sourceMetadata));
+      const base: FusionTicketRecord =
+        existing ?? {
+          ticketId: input.ticketId,
+          mode,
+          ticketCreationId: input.ticketCreationId ?? input.reservationId,
+          createdAt: input.now,
+          updatedAt: input.now,
+          workspaceId: input.workspaceId,
+          parentAgentId: input.parentAgentId,
+          scopeId,
+          sessionGeneration: 0,
+          wakeups: 0,
+          implReuses: 0,
+        };
+      const sessionGeneration = nextSessionGeneration(base);
+      const reservation: FusionReservationRecord = {
+        reservationId: input.reservationId,
+        role: input.role,
+        sessionGeneration,
+        scopeId,
+        createdAt: input.now,
+        state: "reserved",
+      };
+      const next: FusionTicketRecord = {
+        ...base,
+        mode,
+        workspaceId: base.workspaceId ?? input.workspaceId,
+        parentAgentId: base.parentAgentId ?? input.parentAgentId,
+        scopeId,
+        sessionGeneration: Math.max(base.sessionGeneration, sessionGeneration),
+        updatedAt: input.now,
+        reservations: {
+          ...(base.reservations ?? {}),
+          [reservation.reservationId]: reservation,
+        },
+      };
+      state.tickets[input.ticketId] = next;
+      return {
+        record: next,
+        reservation,
+        created: existing === undefined,
+        alreadyBound: false,
+      };
+    });
+
+  const abandonReservation = async (input: {
+    ticketId: string;
+    reservationId: string;
+    now: string;
+  }): Promise<void> => {
+    await deps.store.update((state) => {
+      const record = state.tickets[input.ticketId];
+      const reservation = record?.reservations?.[input.reservationId];
+      if (record === undefined || reservation === undefined) return;
+      if (reservation.state !== "reserved") return;
+      if (record.sessions?.[input.reservationId] !== undefined) return;
+      state.tickets[input.ticketId] = {
+        ...record,
+        updatedAt: input.now,
+        reservations: {
+          ...(record.reservations ?? {}),
+          [input.reservationId]: { ...reservation, state: "abandoned" },
+        },
+      };
+    });
+  };
 
   const bindSession = (input: FusionBindSessionInput): Promise<FusionBindSessionResult> =>
     deps.store.update((state) => {
@@ -93,8 +183,25 @@ export function createFusionService(deps: {
           wakeups: 0,
           implReuses: 0,
         };
-      const nextGeneration = existing === undefined ? 1 : nextSessionGeneration(existing);
-      const reserved = appendReservation(base, input, scopeId);
+      const existingReservation = base.reservations?.[input.creationId];
+      const nextGeneration =
+        existingReservation?.sessionGeneration ?? nextSessionGeneration(base);
+      const reservation: FusionReservationRecord = existingReservation ?? {
+        reservationId: input.creationId,
+        role: input.role,
+        sessionGeneration: nextGeneration,
+        scopeId,
+        createdAt: input.now,
+        state: "reserved",
+      };
+      const reserved: FusionTicketRecord = {
+        ...base,
+        updatedAt: input.now,
+        reservations: {
+          ...(base.reservations ?? {}),
+          [reservation.reservationId]: { ...reservation, state: "bound" },
+        },
+      };
       const reuseCount =
         existing !== undefined &&
         input.role === "impl" &&
@@ -133,6 +240,12 @@ export function createFusionService(deps: {
         created: existing === undefined,
       };
     });
+
+  const freezeTicket = (input: {
+    ticketId: string;
+    reason: string;
+    now: string;
+  }): Promise<void> => freeze(input.ticketId, input.reason, input.now);
 
   const resolveTicketMode = (input: {
     ticketId: string;
@@ -203,6 +316,9 @@ export function createFusionService(deps: {
     await deps.store.deleteTicket(ticketId);
   };
 
+  const getTicket = (ticketId: string): Promise<FusionTicketRecord | undefined> =>
+    deps.store.getTicket(ticketId);
+
   const reserveWakeup = async (ticketId: string, now: string): Promise<boolean> =>
     deps.store.update((state) => {
       const record = state.tickets[ticketId];
@@ -225,12 +341,16 @@ export function createFusionService(deps: {
   };
 
   return {
+    reserveSession,
+    abandonReservation,
     bindSession,
     resolveTicketMode,
     assertCollaborationAllowed,
     recordTurn,
     freeze,
+    freezeTicket,
     deleteTicket,
+    getTicket,
     reserveWakeup,
     findSessionBinding,
   };
