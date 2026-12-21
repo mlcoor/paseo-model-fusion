@@ -120,6 +120,52 @@ describe("createFileFusionStateStore", () => {
     }
   });
 
+  it("does not steal a live writer's lock or delete a lock replaced by another writer", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-state-"));
+    try {
+      const filePath = join(dir, FUSION_STATE_FILE_NAME);
+      const lockPath = `${filePath}.lock`;
+      await writeFile(
+        lockPath,
+        JSON.stringify({
+          pid: process.pid,
+          nonce: "live-writer",
+          acquiredAt: "2020-01-01T00:00:00.000Z",
+        }),
+        "utf8",
+      );
+      const contender = createFileFusionStateStore(filePath, { lockTimeoutMs: 60 });
+      await assert.rejects(
+        () => contender.upsertTicket(makeRecord("T-blocked")),
+        /协作状态文件被其他写者占用/,
+      );
+      assert.equal(
+        (JSON.parse(await readFile(lockPath, "utf8")) as { nonce: string }).nonce,
+        "live-writer",
+      );
+      await assert.rejects(() => contender.getTicket("T-blocked"), /协作状态文件被其他写者占用/);
+      await rm(lockPath);
+
+      const store = createFileFusionStateStore(filePath);
+      const replacement = {
+        pid: process.pid,
+        nonce: "replacement",
+        acquiredAt: "2026-12-21T00:00:00.000Z",
+      };
+      await store.update(async (state) => {
+        const held = JSON.parse(await readFile(lockPath, "utf8")) as { nonce: string };
+        assert.notEqual(held.nonce, replacement.nonce);
+        await writeFile(lockPath, JSON.stringify(replacement), "utf8");
+        state.tickets["T-held"] = makeRecord("T-held");
+      });
+      assert.deepEqual(JSON.parse(await readFile(lockPath, "utf8")), replacement);
+      await rm(lockPath);
+      assert.equal((await store.getTicket("T-held"))?.ticketId, "T-held");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("deletes ticket bindings on cleanup and preserves records when deletion fails", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-state-"));
     try {

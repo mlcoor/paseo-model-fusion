@@ -223,4 +223,73 @@ describe("Fusion ticket binding", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("keeps a committed dispatch when binding fails after reservation and freezes the ticket", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-"));
+    try {
+      const fusionPath = join(dir, FUSION_STATE_FILE_NAME);
+      const store = createFileFusionStateStore(fusionPath);
+      const fusion = createFusionService({ store });
+      const reserved = await fusion.reserveSession({
+        ticketId: "T-1",
+        role: "research",
+        reservationId: "r-1",
+        workspaceId: "ws-1",
+        parentAgentId: "lead-1",
+        now: "2026-12-21T00:00:01.000Z",
+        defaultMode: "fusion",
+        sourceMetadata: {},
+        hasRouteTicket: false,
+      });
+      assert.equal(reserved.record.mode, "fusion");
+      assert.equal(reserved.reservation.state, "reserved");
+
+      const original = await readFile(fusionPath, "utf8");
+      await writeFile(fusionPath, "{broken", "utf8");
+      await assert.rejects(
+        () =>
+          fusion.bindSession({
+            ticketId: "T-1",
+            role: "research",
+            agentId: "a1",
+            workspaceId: "ws-1",
+            profile: implProfile,
+            parentAgentId: "lead-1",
+            now: "2026-12-21T00:00:02.000Z",
+            defaultMode: "fusion",
+            sourceMetadata: {},
+            creationId: "r-1",
+          }),
+        /JSON 解析失败/,
+      );
+      assert.equal(await readFile(fusionPath, "utf8"), "{broken");
+
+      await writeFile(fusionPath, original, "utf8");
+      await fusion.freezeTicket({
+        ticketId: "T-1",
+        reason: "协作绑定失败：JSON 解析失败",
+        now: "2026-12-21T00:00:03.000Z",
+      });
+      const frozen = await fusion.getTicket("T-1");
+      assert.equal(frozen?.frozen?.reason, "协作绑定失败：JSON 解析失败");
+      assert.equal(frozen?.sessions, undefined);
+      await assert.rejects(
+        () =>
+          fusion.reserveSession({
+            ticketId: "T-1",
+            role: "research",
+            reservationId: "r-2",
+            workspaceId: "ws-1",
+            parentAgentId: "lead-1",
+            now: "2026-12-21T00:00:04.000Z",
+            defaultMode: "fusion",
+            sourceMetadata: {},
+            hasRouteTicket: true,
+          }),
+        /不确定，禁止新派会话/,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
