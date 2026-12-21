@@ -2,6 +2,8 @@ import {
   ROUTER_ROLES,
   DEFAULT_ROUTER_SETTINGS,
   routerSettingsSchema,
+  resolveCollaborationMode,
+  type RouterCollaborationMode,
   type RouterRole,
   type RouterSettings,
 } from "./settings.ts";
@@ -18,6 +20,7 @@ export const ROUTER_LABELS = {
   ticket: "paseo-model-router.ticket",
   role: "paseo-model-router.role",
   instructions: "paseo-model-router.instructions",
+  collaborationMode: "paseo-model-router.collaborationMode",
 } as const;
 
 export const ROUTER_SLASH_COMMAND_NAME = "paseo-model-routing";
@@ -25,6 +28,18 @@ export const ROUTER_SLASH_COMMAND_NAME = "paseo-model-routing";
 export const REPORT_LIMITS = { minLines: 20, maxLines: 30, maxChars: 3500 } as const;
 
 export const DELEGATED_TAIL = "[Delegated Subagent] 在当前会话内直接完成本任务。";
+
+export const COLLABORATION_MODE_LABELS: Readonly<Record<RouterCollaborationMode, string>> = {
+  fusion: "Fusion 协作",
+  classic: "Classic 路由",
+};
+
+export function resolveCollaborationModeFromMetadata(
+  defaultMode: RouterCollaborationMode,
+  metadata: Readonly<Record<string, unknown>>,
+): RouterCollaborationMode {
+  return resolveCollaborationMode(defaultMode, metadata[ROUTER_LABELS.collaborationMode]);
+}
 
 export interface RoleCatalogEntry {
   label: string;

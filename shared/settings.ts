@@ -5,6 +5,10 @@ export const ROUTER_ROLES = ["research", "plan", "impl", "review"] as const;
 
 export type RouterRole = (typeof ROUTER_ROLES)[number];
 
+export const ROUTER_COLLABORATION_MODES = ["fusion", "classic"] as const;
+
+export type RouterCollaborationMode = (typeof ROUTER_COLLABORATION_MODES)[number];
+
 export interface RoleProfile {
   provider: string;
   model: string;
@@ -62,6 +66,7 @@ const maxConcurrentByRoleSchema = z.object({
 
 export const routerSettingsSchema = z.object({
   autoInstructions: z.boolean().default(true),
+  collaborationMode: z.enum(ROUTER_COLLABORATION_MODES).default("fusion"),
   limits: z
     .object({
       maxConcurrentByRole: maxConcurrentByRoleSchema.prefault({}),
@@ -102,6 +107,25 @@ export type RouterSettings = z.infer<typeof routerSettingsSchema>;
 export type RouterSettingsSchema = typeof routerSettingsSchema;
 
 export const DEFAULT_ROUTER_SETTINGS: RouterSettings = routerSettingsSchema.parse({});
+
+function parseCollaborationMode(value: unknown): RouterCollaborationMode | undefined {
+  if (value === "fusion" || value === "classic") return value;
+  return undefined;
+}
+
+export function resolveCollaborationMode(
+  defaultMode: RouterCollaborationMode,
+  metadataOverride: unknown,
+): RouterCollaborationMode {
+  return parseCollaborationMode(metadataOverride) ?? defaultMode;
+}
+
+export function toggleCollaborationModeOverride(
+  defaultMode: RouterCollaborationMode,
+  nextMode: RouterCollaborationMode,
+): RouterCollaborationMode | null {
+  return nextMode === defaultMode ? null : nextMode;
+}
 
 export const routerSettings = defineSettings({
   id: "paseo-model-router",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  COLLABORATION_MODE_LABELS,
   REPORT_LIMITS,
   ROLE_CATALOG,
   ROUTER_LABELS,
@@ -82,8 +83,13 @@ describe("shared instruction constants", () => {
       ticket: "paseo-model-router.ticket",
       role: "paseo-model-router.role",
       instructions: "paseo-model-router.instructions",
+      collaborationMode: "paseo-model-router.collaborationMode",
     });
     assert.equal(ROUTER_SLASH_COMMAND_NAME, "paseo-model-routing");
+    assert.deepEqual(COLLABORATION_MODE_LABELS, {
+      fusion: "Fusion 协作",
+      classic: "Classic 路由",
+    });
   });
 });
 

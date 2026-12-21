@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import type {
   PluginClientContext,
@@ -10,100 +10,192 @@ import { Icon, Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
+  COLLABORATION_MODE_LABELS,
   ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
   buildSlashCommandPrompt,
   parseRouterSettingsOrDefault,
+  resolveCollaborationModeFromMetadata,
   resolveInstructionsEnabled,
   toggleInstructionsOverride,
 } from "./shared/instructions";
-import { DEFAULT_ROUTER_SETTINGS, routerSettings } from "./shared/settings";
+import {
+  DEFAULT_ROUTER_SETTINGS,
+  routerSettings,
+  toggleCollaborationModeOverride,
+} from "./shared/settings";
+import { createMetadataWriter } from "./shared/metadata";
 
 function SettingsScreen(props: PluginSurfaceProps) {
   return <RouterSettingsScreen {...props} />;
 }
 
-function RoutingInstructionsToggle(props: PluginComposerItemProps) {
+function RouterComposerControls(props: PluginComposerItemProps) {
   const composer = useComposer();
   const settings = useSettings(routerSettings);
   const toast = useToast();
-  const [pending, setPending] = useState(false);
+  const [instructionsPending, setInstructionsPending] = useState(false);
+  const [modePending, setModePending] = useState(false);
 
   const defaultEnabled =
     settings.status === "ready"
       ? settings.values.autoInstructions
       : DEFAULT_ROUTER_SETTINGS.autoInstructions;
+  const defaultMode =
+    settings.status === "ready"
+      ? settings.values.collaborationMode
+      : DEFAULT_ROUTER_SETTINGS.collaborationMode;
   const enabled = resolveInstructionsEnabled(
     defaultEnabled,
     composer.agent.metadata[ROUTER_LABELS.instructions],
   );
+  const collaborationMode = resolveCollaborationModeFromMetadata(
+    defaultMode,
+    composer.agent.metadata,
+  );
+  const fusionEnabled = collaborationMode === "fusion";
 
-  const applyValue = useCallback(
+  const composerRef = useRef(composer);
+  composerRef.current = composer;
+  const metadataWriter = useMemo(
+    () =>
+      createMetadataWriter(
+        (key) => composerRef.current.agent.metadata[key],
+        (patch) => composerRef.current.setMetadata(patch),
+      ),
+    [],
+  );
+
+  const applyInstructions = useCallback(
     async (nextValue: boolean) => {
-      if (pending) return;
-      setPending(true);
+      if (instructionsPending) return;
+      setInstructionsPending(true);
       try {
-        await composer.setMetadata({
-          [ROUTER_LABELS.instructions]: toggleInstructionsOverride(defaultEnabled, nextValue),
-        });
+        await metadataWriter.update(ROUTER_LABELS.instructions, () =>
+          toggleInstructionsOverride(defaultEnabled, nextValue),
+        );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         toast.error(message);
       } finally {
-        setPending(false);
+        setInstructionsPending(false);
       }
     },
-    [composer, defaultEnabled, pending, toast],
+    [defaultEnabled, instructionsPending, metadataWriter, toast],
+  );
+
+  const applyMode = useCallback(
+    async (nextFusion: boolean) => {
+      if (modePending) return;
+      setModePending(true);
+      try {
+        await metadataWriter.update(ROUTER_LABELS.collaborationMode, () =>
+          toggleCollaborationModeOverride(
+            defaultMode,
+            nextFusion ? "fusion" : "classic",
+          ),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        toast.error(message);
+      } finally {
+        setModePending(false);
+      }
+    },
+    [defaultMode, metadataWriter, modePending, toast],
   );
 
   if (composer.agent.metadata[ROUTER_LABELS.delegated] !== undefined) return null;
 
   if (!props.layout.compact) {
     return (
-      <Toggle
-        title="路由指引"
-        icon="Route"
-        disabled={pending}
-        value={enabled}
-        onValueChange={({ value }) => applyValue(value)}
-      />
+      <>
+        <Toggle
+          title="路由指引"
+          icon="Route"
+          disabled={instructionsPending}
+          value={enabled}
+          onValueChange={({ value }) => applyInstructions(value)}
+        />
+        <Toggle
+          title={COLLABORATION_MODE_LABELS.fusion}
+          icon="Users"
+          disabled={modePending}
+          value={fusionEnabled}
+          onValueChange={({ value }) => applyMode(value)}
+        />
+      </>
     );
   }
 
   // Paseo's built-in Toggle opens a nested On/Off picker inside mobile overflow sheets.
   const colors = props.theme.colors;
   return (
-    <Pressable
-      accessibilityRole="switch"
-      accessibilityState={{ checked: enabled, disabled: pending }}
-      disabled={pending}
-      onPress={() => void applyValue(!enabled)}
-      style={({ pressed }) => [
-        styles.sheetRow,
-        pressed ? { backgroundColor: colors.surface2 } : undefined,
-        pending ? styles.sheetRowDisabled : undefined,
-      ]}
-    >
-      <View style={styles.sheetLabelGroup}>
-        <Icon
-          name="Route"
-          size={16}
-          color={enabled ? colors.accent : colors.foregroundMuted}
+    <View style={styles.sheetGroup}>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityState={{ checked: enabled, disabled: instructionsPending }}
+        disabled={instructionsPending}
+        onPress={() => void applyInstructions(!enabled)}
+        style={({ pressed }) => [
+          styles.sheetRow,
+          pressed ? { backgroundColor: colors.surface2 } : undefined,
+          instructionsPending ? styles.sheetRowDisabled : undefined,
+        ]}
+      >
+        <View style={styles.sheetLabelGroup}>
+          <Icon
+            name="Route"
+            size={16}
+            color={enabled ? colors.accent : colors.foregroundMuted}
+          />
+          <Text style={[styles.sheetLabel, { color: colors.foreground }]}>路由指引</Text>
+        </View>
+        <Switch
+          value={enabled}
+          disabled={instructionsPending}
+          onValueChange={(value) => void applyInstructions(value)}
+          trackColor={{ false: colors.surface2, true: colors.accent }}
+          thumbColor={colors.foreground}
         />
-        <Text style={[styles.sheetLabel, { color: colors.foreground }]}>路由指引</Text>
-      </View>
-      <Switch
-        value={enabled}
-        disabled={pending}
-        onValueChange={(value) => void applyValue(value)}
-        trackColor={{ false: colors.surface2, true: colors.accent }}
-        thumbColor={colors.foreground}
-      />
-    </Pressable>
+      </Pressable>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityState={{ checked: fusionEnabled, disabled: modePending }}
+        disabled={modePending}
+        onPress={() => void applyMode(!fusionEnabled)}
+        style={({ pressed }) => [
+          styles.sheetRow,
+          pressed ? { backgroundColor: colors.surface2 } : undefined,
+          modePending ? styles.sheetRowDisabled : undefined,
+        ]}
+      >
+        <View style={styles.sheetLabelGroup}>
+          <Icon
+            name="Users"
+            size={16}
+            color={fusionEnabled ? colors.accent : colors.foregroundMuted}
+          />
+          <Text style={[styles.sheetLabel, { color: colors.foreground }]}>
+            {COLLABORATION_MODE_LABELS.fusion}
+          </Text>
+        </View>
+        <Switch
+          value={fusionEnabled}
+          disabled={modePending}
+          onValueChange={(value) => void applyMode(value)}
+          trackColor={{ false: colors.surface2, true: colors.accent }}
+          thumbColor={colors.foreground}
+        />
+      </Pressable>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  sheetGroup: {
+    gap: 2,
+  },
   sheetRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -156,8 +248,8 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   const removeComposerItem = client.addComposerItem({
-    id: "routing-instructions-toggle",
-    Component: RoutingInstructionsToggle,
+    id: "router-composer-controls",
+    Component: RouterComposerControls,
   });
   return () => {
     removeSettingsScreen();

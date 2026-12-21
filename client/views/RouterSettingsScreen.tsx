@@ -21,11 +21,12 @@ import {
   DEFAULT_ROUTER_SETTINGS,
   routerSettings,
   routerSettingsSchema,
+  type RouterCollaborationMode,
   type RoleProfile,
   type RouterRole,
   type RouterSettings,
 } from "../../shared/settings";
-import { ROLE_CATALOG } from "../../shared/instructions";
+import { COLLABORATION_MODE_LABELS, ROLE_CATALOG } from "../../shared/instructions";
 import {
   addFallbackItem,
   buildSelectOptions,
@@ -350,6 +351,10 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setDraft((current) => ({ ...current, autoInstructions: value }));
   }, []);
 
+  const setCollaborationMode = useCallback((mode: RouterCollaborationMode) => {
+    setDraft((current) => ({ ...current, collaborationMode: mode }));
+  }, []);
+
   const setNumberFieldText = useCallback((key: NumberKey, text: string) => {
     setNumberText((current) => ({ ...current, [key]: text }));
   }, []);
@@ -508,6 +513,12 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
             hint="新建交互会话时自动注入编排指引；可在输入框开关按会话覆盖，关闭后仍保留 4 个路由工具"
             value={draft.autoInstructions}
             onValueChange={setAutoInstructions}
+          />
+          <SettingsSwitch
+            label={`默认启用 ${COLLABORATION_MODE_LABELS.fusion}`}
+            hint="新建工单默认使用 Fusion 协作；可在此关闭为 Classic。输入框旁的开关按会话覆盖"
+            value={draft.collaborationMode === "fusion"}
+            onValueChange={(value) => setCollaborationMode(value ? "fusion" : "classic")}
           />
         </SettingsCard>
       </SettingsSection>
