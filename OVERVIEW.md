@@ -1,22 +1,80 @@
-# 模型路由
+# Model router
 
-`paseo-model-router` 是 Paseo 的服务端插件，按角色把委派任务路由到不同模型，并对活跃运行做看门狗监控。当前已实现路由工具、状态持久化、Hook、看门狗、`route_cleanup` 安全回收与设置页面。
+Model router lets a single orchestrator agent in Paseo delegate research, planning, implementation, and code review across separate providers and models, while enforcing per-role concurrency, workspace isolation, fallback, watchdog supervision, and safe worktree cleanup in the daemon.
 
-## 快速入口
+## How it works
 
-- 快速开始与使用示例：见 [README.md](./README.md)。
-- 工单状态与转换表、工具异步契约、备用模型与配置详解：见 [docs/reference.md](./docs/reference.md)。
-- 目录结构与本地开发指南：见 [docs/development.md](./docs/development.md)。
-- 设置页面：`Settings → Plugins → 模型路由`，可配置默认启用路由指引（开 / 关）、角色模型、单主控并发限制与看门狗。
-- 输入框开关：「路由指引」布尔开关（默认跟随设置页，支持草稿页、新建工作区页与带附件，点击仅写 metadata，零重启等待）。
-- 斜杠命令：`/paseo-model-routing [任务说明]` 临时注入编排指引；指引文本、工具名与回报长度常量统一由 `shared/instructions.ts` 生成。
-- 状态文件：`~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。
-- 服务端入口：`index.server.ts`；客户端入口：`index.client.tsx`。
+When an interactive non-delegated session opens, the plugin mounts four routing tools (`route_delegate`, `route_resume`, `route_status`, and `route_cleanup`). When routing instructions are enabled and the provider supports `appendSystemPrompt`, the plugin appends orchestration instructions generated from the current host settings.
 
-## 开发
+Delegation follows a fresh-session-first workflow across four roles:
 
-```bash
-npm install
-npm run typecheck
-npm test
-```
+- `research` and `plan` run read-only in the caller's workspace.
+- `impl` branches off into a dedicated background Git worktree (subsequent fixes reuse the ticket's worktree in a fresh session).
+- `review` runs read-only inside the ticket's implementation worktree, or falls back to the caller's workspace when no implementation worktree exists.
+
+`route_delegate` creates every new subagent session across all four roles, including initial work, each independent review, post-review fixes, fallback switching, and approved model upgrades. `route_resume` sends a tightly coupled follow-up prompt to an existing non-review session identified by `agentId`.
+
+Dispatch and resume calls persist ticket and active-run state and return immediately without blocking on model execution. When a delegated turn finishes, cancels, or fails, the plugin updates state and queues a summary of the latest turn back to the parent orchestrator.
+
+A daemon watchdog reconciles active runs on startup and polls on a fixed interval to detect silence timeouts, turn-duration limits, and consecutive failures, sending alerts to the parent orchestrator with per-alert cooldowns. When multiple profiles are configured for a role, the plugin checks cached provider readiness and usage snapshots and falls back to the next candidate when a provider is disabled, unready, at or below the quota threshold, or returns an explicit quota or availability error during agent creation.
+
+After changes are merged, `route_cleanup` verifies there are no active runs or busy agents in the ticket workspace, confirms the branch is merged into the target branch and the worktree is clean, archives the workspace, and deletes the merged branch with `git branch -d`.
+
+## Setup
+
+### Requirements
+
+- Paseo `>= 0.21.6` with plugins enabled on the host.
+- Git available on `PATH` for implementation worktrees and cleanup checks.
+- At least one configured Agent Provider on the Paseo host (tested with Antigravity, Codex, and Pi).
+- Supported on operating systems supported by Paseo with Git installed.
+
+### Initial configuration
+
+1. Open **Settings > Plugins > Model router**.
+2. Replace the built-in placeholder profiles for `research`, `plan`, `impl`, and `review` with providers, models, permission modes, and thinking options available on the host.
+3. Optionally configure ordered fallback models, quota fallback threshold, per-role concurrency limits, worktree review-round limits, and watchdog intervals.
+
+No separate accounts or API keys are required beyond the providers already configured in Paseo.
+
+### Controlling routing instructions
+
+- **Default injection**: Enabled by default (`autoInstructions: true`) for new interactive sessions whose provider supports `appendSystemPrompt`.
+- **Composer toggle**: Overrides per-session instructions metadata without reloading the plugin. In drafts and new workspaces, toggling before sending the first message takes effect when the session opens. In already-open sessions, the override applies the next time the session opens.
+- **Slash command**: `/paseo-model-routing [task]` immediately injects the current routing instructions into an existing attachment-free session and queues the optional task prompt.
+
+## Capabilities, settings, data, permissions, and limits
+
+### Capabilities
+
+- **Agent tools**: `route_delegate`, `route_resume`, `route_status`, `route_cleanup`.
+- **Server hooks**: `agent.open.before`, `agent.turn.before`, `agent.turn.after`, `agent.close.after`, `agent.archive.after`.
+- **Client UI**: Host settings screen (`Settings > Plugins > Model router`), composer toggle (`路由指引`), and `/paseo-model-routing` slash command.
+
+### Host settings
+
+- `autoInstructions` (default `true`): Automatically append routing instructions on interactive session open.
+- `roles` (`research`, `plan`, `impl`, `review`): Primary provider, model, optional `modeId`, optional `thinkingOptionId`, and optional provider `features`.
+- `roleFallbacks`: Ordered fallback profiles per role (default empty).
+- `limits`: `maxConcurrentByRole` (`research: 6`, `plan: 3`, `impl: 5`, `review: 5`), `maxReviewRounds` (`2`), `minRemainingQuotaPct` (`0`).
+- `watchdog`: `enabled` (`true`), `pollIntervalMinutes` (`2`), `silenceTimeoutMinutes` (`20`), `maxTurnMinutes` (`120`), `maxConsecutiveFailures` (`3`), `alertCooldownMinutes` (`30`), `forwardCompletion` (`true`).
+
+### Data access and storage
+
+- Persists ticket records (indexing multiple sessions per ticket by `agentId`) and active-run state locally at `~/.paseo/plugin-data/paseo-model-router/state.json` with atomic writes and strict v1 schema validation. Corrupted state files fail explicitly instead of silently resetting.
+- Does not modify `~/.paseo/config.json`.
+- Reads Paseo provider snapshots, usage reports (cached in memory for 30 seconds), workspace and agent status, and the latest turn timeline of delegated agents to evaluate fallback eligibility, reconcile state, and forward completion summaries.
+- Runs local Git commands against ticket worktrees during `route_cleanup`.
+- Sends prompts and forwarded notices only through the Paseo host and its configured Agent Providers; makes no direct outbound network requests of its own.
+
+### Permissions and limits
+
+- Routing tools are mounted only on interactive non-delegated sessions. Delegated subagents cannot recursively delegate.
+- Concurrency limits apply per orchestrator (`parentAgentId`) and per role independently.
+- Single-writer and writer/reviewer mutual exclusion apply globally per ticket and workspace against active runs; multiple read-only `review` sessions may run in parallel on the same workspace.
+- `route_resume` is forbidden for `review` sessions; each review runs in a fresh session via `route_delegate`.
+- For tickets with a dedicated implementation worktree, reaching `maxReviewRounds` suspends the ticket until manual intervention (only `route_cleanup` remains permitted).
+- Switching model or provider via `route_delegate` requires `approvedUpgrade: true` with `targetModel` or `targetProvider`, except when stepping through configured `roleFallbacks` with `useFallback: true`.
+- Forwarded turn summaries are truncated at 3,500 characters.
+- `/paseo-model-routing` is available only in existing sessions without attachments; use the composer toggle for drafts, new workspaces, and sessions with attachments.
+- `route_cleanup` aborts without force-deleting if the worktree has uncommitted or untracked files, is on a detached HEAD, still has active runs or busy agents, or has not been merged into the target branch.

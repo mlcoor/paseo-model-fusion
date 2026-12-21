@@ -10,8 +10,8 @@
 
 | 问题 | 插件提供的方案 |
 | --- | --- |
-| **单一模型成本与推理深度难以兼顾** | 按 `research`、`plan`、`impl`、`review` 四个角色分别配置 Provider、模型、模式与思考档位，把重推理留给规划与审查，把高性价比模型留给调研与实现。 |
-| **多任务并行冲突与手动轮询耗时** | 主控通过工具异步派发多张工单，实现任务在独立 Git worktree 中隔离；Daemon 层强制执行单主控并发上限、写审互斥与复审轮数上限，子会话完成后自动回传末轮摘要。 |
+| **单一模型成本与推理深度难以兼顾** | 按 `research`、`plan`、`impl`、`review` 四个角色分别配置 Provider、模型、模式、思考档位与独立并发上限，把重推理留给规划与审查，把高性价比模型留给调研与实现。 |
+| **多任务并行冲突与手动轮询耗时** | 主控通过工具异步派发多张工单，实现任务在独立 Git worktree 中隔离；Daemon 层强制执行分角色并发上限、单写者与写审互斥及 worktree 审查轮数上限，子会话完成后自动回传末轮摘要。 |
 | **额度耗尽、子会话静默卡死、分支残留** | 支持按角色配置有序备用模型与配额回退阈值；看门狗定时巡检静默超时、单轮超时与连续失败并向主控告警；交付后通过 `route_cleanup` 核查分支已合入且工作区干净，再安全归档并清理分支。 |
 
 ## 核心角色与工具
@@ -22,17 +22,16 @@
 | --- | --- | --- |
 | `research`（调研） | 只读 | 查明事实、定位根因、批量阅读源码/文档/日志 |
 | `plan`（规划） | 只读 | 架构设计、跨模块契约、生命周期与拆分方案 |
-| `impl`（实现） | 可写 | 方案明确的功能开发与缺陷修复（自动使用独立 worktree） |
-| `review`（审查） | 只读 | 在对应 `impl` worktree 中独立审查代码质量与验证缺口 |
+| `impl`（实现） | 可写 | 方案明确的功能开发、审查后修复与跨阶段实现（自动使用独立 worktree） |
+| `review`（审查） | 只读 | 每次新派独立会话只读审查（有 `impl` worktree 时审查该 worktree，否则审查当前工作区） |
 
-### 五个路由工具
+### 四个路由工具
 
 在普通交互会话中自动挂载，供主控 Agent 调用：
 
-- `route_delegate`：异步创建并派发 `research` / `plan` / `impl` 子会话。
-- `route_review`：为工单异步发起独立代码审查（支持复审计数、重建与备用模型回退）。
-- `route_resume`：异步续办已有工单会话，支持重建、授权升级模型或切换备用模型。
-- `route_status`：查看当前主控或全局的工单状态与活跃子会话。
+- `route_delegate`：统一负责创建全新子会话（覆盖 `research` / `plan` / `impl` / `review` 四个角色，含首次派发、每次独立审查、审查后新派修复、故障重派、`useFallback` 回退与 `approvedUpgrade` 模型升级）。
+- `route_resume`：按 `agentId` 向已有可复用会话续发紧耦合追问（`review` 会话禁止续聊）。
+- `route_status`：查看当前主控或全局的工单状态、会话记录与活跃子会话。
 - `route_cleanup`：核查无活跃任务、分支已合入目标分支且工作区干净后，归档工作区并删除已合入分支。
 
 ## 快速开始
@@ -73,7 +72,7 @@ paseo plugin ls
 
 1. 为 `research`、`plan`、`impl`、`review` 选择当前主机可用的 Provider、模型、权限模式与思考档位。
 2. 按需为各角色添加**备用模型列表**（支持排序、增删）与**配额回退阈值（%）**。
-3. 按需调整**单主控并发上限**、**复审轮数上限**与**看门狗参数**，保存即生效。
+3. 按需调整**单主控分角色并发上限**（`research` / `plan` / `impl` / `review`）、**worktree 审查轮数上限**与**看门狗参数**，保存即生效。
 
 插件状态保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，不会修改 `~/.paseo/config.json`。
 
@@ -101,8 +100,8 @@ flowchart LR
   B --> C["异步回传调研与方案摘要"]
   C --> D["主控派发 impl（独立 worktree）"]
   D --> E["实现完成并自动回传摘要"]
-  E --> F["主控调用 route_review 独立审查"]
-  F -->|"需修复"| D
+  E --> F["主控新派 review 独立审查"]
+  F -->|"需修复（新派 impl）"| D
   F -->|"通过并合入目标分支"| G["route_cleanup 安全归档与清理分支"]
 ```
 
@@ -133,18 +132,19 @@ flowchart LR
 }
 ```
 
-2. **发起独立审查**（实现完成后收到自动回传摘要，再调用 `route_review` 委派给 `review` 角色）：
+2. **发起独立审查**（实现完成后收到自动回传摘要，再调用 `route_delegate` 新派 `review` 会话；已有工单可省略 `title`）：
 
 ```json
 {
   "ticketId": "T-104",
+  "role": "review",
   "prompt": "审查 T-104 的改动，重点核查错误处理路径与测试覆盖率。"
 }
 ```
 
-3. **续办修复或切换备用模型**（调用 `route_resume`）：
+3. **审查后新派修复、切换备用模型或紧耦合追问**：
 
-按审查意见在原会话续办修复：
+审查发现问题后，默认调用 `route_delegate` 在同一 worktree 新派干净的 `impl` 会话修复：
 
 ```json
 {
@@ -154,15 +154,23 @@ flowchart LR
 }
 ```
 
-当前模型配额耗尽时，按配置的备用列表顺延重建：
+当前模型配额耗尽时，调用 `route_delegate` 传 `useFallback: true` 按配置备用列表顺延新派：
 
 ```json
 {
   "ticketId": "T-104",
   "role": "impl",
-  "recreate": true,
   "useFallback": true,
   "prompt": "继续完成 T-104 剩余修复并运行验证。"
+}
+```
+
+对某个仍在主题内的既有 `research` / `plan` / `impl` 会话做紧耦合追问时，按 `agentId` 调用 `route_resume`：
+
+```json
+{
+  "agentId": "agent-research-01",
+  "prompt": "补充核查 state-store 在并发 update 时的错误回滚行为。"
 }
 ```
 
@@ -178,9 +186,9 @@ flowchart LR
 
 ## 相关文档
 
-- [工具契约、状态与配置参考](./docs/reference.md) — 工单状态机与转换表、5 个路由工具的完整参数与异步规则、备用模型回退策略、配置项及指引注入机制。
+- [工具契约、状态与配置参考](./docs/reference.md) — 工单状态机与转换表、4 个路由工具的完整参数与异步规则、备用模型回退策略、配置项及指引注入机制。
 - [架构与开发指南](./docs/development.md) — 代码目录结构、模块职责划分、本地开发测试与 Paseo 热重载调试命令、当前实现状态。
-- [插件市场概览（OVERVIEW.md）](./OVERVIEW.md) — Paseo 插件列表页展示的简明简介。
+- [插件市场概览（OVERVIEW.md）](./OVERVIEW.md) / [简体中文版（OVERVIEW.zh-CN.md）](./OVERVIEW.zh-CN.md) — Paseo 插件市场详情页展示说明。
 
 ## 开发与贡献
 

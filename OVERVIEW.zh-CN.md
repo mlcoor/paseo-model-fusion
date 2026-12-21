@@ -1,0 +1,80 @@
+# 模型路由
+
+模型路由插件允许 Paseo 中的单个主控 Agent 将调研（`research`）、规划（`plan`）、实现（`impl`）和代码审查（`review`）按角色分派到不同的 Provider 与模型，并在 Daemon 层统一执行分角色并发控制、工作区隔离、备用模型回退、看门狗监控与安全回收。
+
+## 工作原理
+
+普通交互会话（非委派子会话）打开时，插件自动挂载四个路由工具（`route_delegate`、`route_resume`、`route_status`、`route_cleanup`）。在启用路由指引且当前 Provider 支持 `appendSystemPrompt` 时，插件按当前主机配置自动追加编排指引。
+
+委派采用“默认新派独立会话”的四角色模型：
+
+- `research` 与 `plan` 在调用方当前工作区中以只读方式运行。
+- `impl` 自动创建独立的后台 Git worktree 与分支隔离开发（后续审查修复在同一 worktree 中新派干净会话接手）。
+- `review` 优先在对应工单的 `impl` worktree 中以只读方式审查；工单无 `impl` worktree 时回退至调用方当前工作区审查。
+
+`route_delegate` 统一负责全部四个角色的新建子会话（首次派发、每次独立审查、审查后修复、故障重派、备用模型回退与授权模型升级）；`route_resume` 按 `agentId` 向已有可复用的非审查会话续发紧耦合追问。
+
+派发与续聊工具在原子写入工单及活跃运行状态后立即返回，不阻塞等待子会话完成。子会话回合结束、取消或失败时，插件更新状态，并在开启完成转发时将末轮摘要排队回传给父主控。
+
+Daemon 看门狗在启动时自动对账活跃运行，并按配置周期巡检静默超时、单轮最长运行时间与连续失败次数，在冷却窗口控制下向父主控发送告警。当角色配置了多个候选模型时，插件会读取带 30 秒内存缓存的 Provider 状态与用量快照；遇到禁用、未就绪、剩余配额低于或等于阈值，或创建阶段出现明确额度/限流/不可用错误时，按配置顺序回退至下一候选。
+
+代码合入目标分支后，`route_cleanup` 依次核查工单无活跃运行、工作区无运行中 Agent、分支已合入目标分支且工作区干净，再归档工作区并以 `git branch -d` 删除已合入分支，不执行强制删除。
+
+## 前置配置
+
+### 环境要求
+
+- Paseo `>= 0.21.6`，并已在主机启用插件功能。
+- 运行环境中已安装 Git 且可在 `PATH` 中调用（用于 worktree 创建与清理核查）。
+- 已在 Paseo 主机配置至少一个可用的 Agent Provider（已在 Antigravity、Codex、Pi 完成实测）。
+- 支持 Paseo 所支持的操作系统（需具备可用 Git 环境）。
+
+### 首次配置
+
+1. 打开 **设置 > 插件 > 模型路由**（英文界面为 **Settings > Plugins > Model router**）。
+2. 将 `research`、`plan`、`impl`、`review` 四个角色的内置占位示例配置替换为当前主机可用的 Provider、模型、权限模式与思考档位。
+3. 按需配置各角色的有序备用模型列表、配额回退阈值、分角色单主控并发上限、worktree 审查轮数上限与看门狗参数。
+
+插件直接复用 Paseo 主机已配置的 Agent Provider，无需额外账号或独立 API Key。
+
+### 控制路由指引
+
+- **默认自动注入**：`autoInstructions` 默认开启，新建支持 `appendSystemPrompt` 的交互会话时自动注入编排指引。
+- **输入框开关**：点击「路由指引」仅更新当前会话的 metadata，无需重载插件。在草稿页与新建工作区页切好开关后发送首条消息即生效；在已打开会话中切换会在会话下次重新打开时生效。
+- **斜杠命令**：在已打开的无附件会话中输入 `/paseo-model-routing [任务说明]`，立即注入当前主机配置对应的编排指引并排队执行任务。
+
+## 能力、配置、数据与限制
+
+### 提供的能力
+
+- **Agent 工具**：`route_delegate`、`route_resume`、`route_status`、`route_cleanup`。
+- **服务端 Hook**：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`。
+- **客户端界面**：主机级设置页面（**设置 > 插件 > 模型路由**）、输入框「路由指引」开关与 `/paseo-model-routing` 斜杠命令。
+
+### 主机配置项
+
+- `autoInstructions`（默认 `true`）：交互会话打开时是否自动追加编排指引。
+- `roles`（`research` / `plan` / `impl` / `review`）：各角色主配置的 Provider、模型，以及可选的 `modeId`、`thinkingOptionId` 与 `features`。
+- `roleFallbacks`：各角色的有序备用模型列表（默认均为空）。
+- `limits`：`maxConcurrentByRole`（`research: 6`、`plan: 3`、`impl: 5`、`review: 5`）、`maxReviewRounds`（`2`）、`minRemainingQuotaPct`（`0`）。
+- `watchdog`：`enabled`（`true`）、`pollIntervalMinutes`（`2`）、`silenceTimeoutMinutes`（`20`）、`maxTurnMinutes`（`120`）、`maxConsecutiveFailures`（`3`）、`alertCooldownMinutes`（`30`）、`forwardCompletion`（`true`）。
+
+### 数据读取、存储与流向
+
+- 工单（按 `agentId` 索引多会话记录）与活跃运行状态以原子写入方式保存在本机 `~/.paseo/plugin-data/paseo-model-router/state.json`，按严格 v1 schema 校验，文件损坏时明确报错而不会静默清空。
+- 插件不修改 `~/.paseo/config.json`。
+- 运行期间读取 Paseo 的 Provider 快照、用量报告（30 秒内存缓存）、工作区与 Agent 状态，以及委派子会话的末轮时间线，用于可用性判定、状态对账与摘要转发。
+- `route_cleanup` 在本机对工单 worktree 执行 Git 只读核查与安全删分支命令。
+- 插件自身不向外部服务器发起网络请求，所有提示词与通知仅通过当前 Paseo 主机及其已配置的 Agent Provider 流转。
+
+### 权限与限制
+
+- 路由工具仅挂载在普通交互会话中；委派子会话带有委派标记，不允许递归委派。
+- 并发上限按主控（`parentAgentId`）与四个角色分别独立计数。
+- 同工单与同工作区针对活跃运行全局强制执行单 `impl` 写者独占与写审互斥；允许多个只读 `review` 会话在同一工作区并行执行。
+- `review` 会话禁止调用 `route_resume`，每次审查均通过 `route_delegate` 新派独立会话。
+- 对带有独立 `impl` worktree 的工单，审查次数达到 `maxReviewRounds` 后工单转为挂起（`suspended`）交人工介入（仅放行 `route_cleanup`）。
+- 通过 `route_delegate` 显式更换模型或 Provider 时需传入 `approvedUpgrade: true` 及 `targetModel` 或 `targetProvider`；通过 `useFallback: true` 按配置的备用列表顺延切换时无需额外授权。
+- 自动转发给父主控的末轮摘要超过 3,500 字时会被截断。
+- `/paseo-model-routing` 仅适用于已打开且无附件的会话；草稿页、新建工作区页与带附件会话请使用输入框「路由指引」开关。
+- 当 worktree 存在未提交改动、未跟踪文件、处于 detached HEAD、仍有活跃任务或运行中 Agent，或分支尚未合入目标分支时，`route_cleanup` 会直接中止且不强制删除。

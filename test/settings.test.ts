@@ -15,11 +15,15 @@ describe("routerSettingsSchema", () => {
     );
   });
 
-  it("applies all v1 defaults when config is empty", () => {
+  it("applies all defaults including per-role concurrency limits when config is empty", () => {
     const values = routerSettingsSchema.parse({});
     assert.deepEqual(values.limits, {
-      maxConcurrentWriteReview: 5,
-      maxConcurrentResearch: 6,
+      maxConcurrentByRole: {
+        research: 6,
+        plan: 3,
+        impl: 5,
+        review: 5,
+      },
       maxReviewRounds: 2,
       minRemainingQuotaPct: 0,
     });
@@ -88,14 +92,21 @@ describe("routerSettingsSchema", () => {
     });
   });
 
-  it("fills partial limits and watchdog overrides with defaults", () => {
+  it("fills partial per-role limits and watchdog overrides with defaults", () => {
     const values = routerSettingsSchema.parse({
-      limits: { maxReviewRounds: 4 },
+      limits: {
+        maxConcurrentByRole: { plan: 2, review: 4 },
+        maxReviewRounds: 4,
+      },
       watchdog: { pollIntervalMinutes: 5, forwardCompletion: false },
     });
     assert.deepEqual(values.limits, {
-      maxConcurrentWriteReview: 5,
-      maxConcurrentResearch: 6,
+      maxConcurrentByRole: {
+        research: 6,
+        plan: 2,
+        impl: 5,
+        review: 4,
+      },
       maxReviewRounds: 4,
       minRemainingQuotaPct: 0,
     });
@@ -137,28 +148,14 @@ describe("routerSettingsSchema", () => {
     ]);
   });
 
-  it("keeps existing v1 settings compatible without roleFallbacks or quota threshold", () => {
-    const values = routerSettingsSchema.parse({
-      limits: {
-        maxConcurrentWriteReview: 3,
-        maxConcurrentResearch: 4,
-        maxReviewRounds: 1,
-      },
-      watchdog: { enabled: false },
-      roles: {
-        research: { provider: "pi", model: "magpie/group/deepseep-flash", thinkingOptionId: "high" },
-        plan: { provider: "antigravity", model: "gemini-4-neon", modeId: "full-access", thinkingOptionId: "high" },
-        impl: { provider: "pi", model: "magpie/group/deepseep-flash", thinkingOptionId: "high" },
-        review: { provider: "codex", model: "company/gpt-6.2-sol", modeId: "full-access", thinkingOptionId: "high" },
-      },
-    });
-    assert.equal(values.limits.minRemainingQuotaPct, 0);
-    assert.equal(values.autoInstructions, true);
-    assert.deepEqual(values.roleFallbacks, {
-      research: [],
-      plan: [],
-      impl: [],
-      review: [],
-    });
+  it("rejects non-positive or non-integer per-role concurrency limits", () => {
+    assert.equal(
+      routerSettingsSchema.safeParse({ limits: { maxConcurrentByRole: { impl: 0 } } }).success,
+      false,
+    );
+    assert.equal(
+      routerSettingsSchema.safeParse({ limits: { maxConcurrentByRole: { review: 1.5 } } }).success,
+      false,
+    );
   });
 });

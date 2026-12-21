@@ -10,8 +10,10 @@ export { ROUTER_ROLES, type RoleProfile, type RouterRole } from "../shared/setti
 
 export interface TicketSession {
   agentId: string;
+  role: RouterRole;
   profile: RoleProfile;
   workspaceId?: string;
+  createdAt: string;
   consecutiveFailures: number;
   lastFailureAlertAt?: string;
   fallbackUsed?: boolean;
@@ -34,7 +36,7 @@ export interface TicketRecord {
   ticketId: string;
   title: string;
   status: TicketStatus;
-  sessions: Partial<Record<RouterRole, TicketSession>>;
+  sessions: Record<string, TicketSession>;
   parentAgentId?: string;
   workspaceId?: string;
   reviewRounds: number;
@@ -75,51 +77,50 @@ export interface RouterState {
   updatedAt: string;
 }
 
-const ticketSessionSchema = z
-  .strictObject({
-    agentId: z.string().min(1),
-    profile: roleProfileSchema,
-    workspaceId: z.string().min(1).optional(),
-    consecutiveFailures: z.number().int().min(0),
-    lastFailureAlertAt: z.string().min(1).optional(),
-    fallbackUsed: z.boolean().optional(),
-    fallbackReason: z.string().optional(),
-    triedProfiles: z.array(roleProfileSchema).optional(),
-  });
+const ticketSessionSchema = z.strictObject({
+  agentId: z.string().min(1),
+  role: z.enum(ROUTER_ROLES),
+  profile: roleProfileSchema,
+  workspaceId: z.string().min(1).optional(),
+  createdAt: z.string().min(1),
+  consecutiveFailures: z.number().int().min(0),
+  lastFailureAlertAt: z.string().min(1).optional(),
+  fallbackUsed: z.boolean().optional(),
+  fallbackReason: z.string().optional(),
+  triedProfiles: z.array(roleProfileSchema).optional(),
+});
 
-const ticketRecordSchema = z
-  .strictObject({
-    ticketId: z.string().min(1),
-    title: z.string(),
-    status: z.enum(TICKET_STATUSES),
-    sessions: z.partialRecord(z.enum(ROUTER_ROLES), ticketSessionSchema),
-    parentAgentId: z.string().min(1).optional(),
-    workspaceId: z.string().min(1).optional(),
-    reviewRounds: z.number().int().min(0),
-    baseBranch: z.string().min(1).optional(),
-    branchName: z.string().min(1).optional(),
-    createdAt: z.string().min(1),
-    updatedAt: z.string().min(1),
-    cleanedAt: z.string().min(1).optional(),
-  });
+const ticketRecordSchema = z.strictObject({
+  ticketId: z.string().min(1),
+  title: z.string(),
+  status: z.enum(TICKET_STATUSES),
+  sessions: z.record(z.string(), ticketSessionSchema),
+  parentAgentId: z.string().min(1).optional(),
+  workspaceId: z.string().min(1).optional(),
+  reviewRounds: z.number().int().min(0),
+  baseBranch: z.string().min(1).optional(),
+  branchName: z.string().min(1).optional(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+  cleanedAt: z.string().min(1).optional(),
+});
 
-const activeRunSchema = z
-  .strictObject({
-    ticketId: z.string().min(1),
-    role: z.enum(ROUTER_ROLES),
-    agentId: z.string().min(1),
-    workspaceId: z.string().min(1).optional(),
-    parentAgentId: z.string().nullable(),
-    startedAt: z.string().min(1),
-    lastActivityAt: z.string().min(1),
-    turnStartedAt: z.string().min(1).optional(),
-    lastEndCursor: z.string().optional(),
-    lastCursorChangedAt: z.string().min(1).optional(),
-    lastAlertAt: z
-      .partialRecord(z.enum(WATCHDOG_ALERT_KINDS), z.string().min(1))
-      .optional(),
-    consecutiveFailures: z.number().int().min(0),
-  });
+const activeRunSchema = z.strictObject({
+  ticketId: z.string().min(1),
+  role: z.enum(ROUTER_ROLES),
+  agentId: z.string().min(1),
+  workspaceId: z.string().min(1).optional(),
+  parentAgentId: z.string().nullable(),
+  startedAt: z.string().min(1),
+  lastActivityAt: z.string().min(1),
+  turnStartedAt: z.string().min(1).optional(),
+  lastEndCursor: z.string().optional(),
+  lastCursorChangedAt: z.string().min(1).optional(),
+  lastAlertAt: z
+    .partialRecord(z.enum(WATCHDOG_ALERT_KINDS), z.string().min(1))
+    .optional(),
+  consecutiveFailures: z.number().int().min(0),
+});
 
 export const routerStateSchema = z.strictObject({
   version: z.literal(1),

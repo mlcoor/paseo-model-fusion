@@ -8,7 +8,6 @@ import {
 
 export const ROUTER_TOOL_NAMES = {
   delegate: "route_delegate",
-  review: "route_review",
   resume: "route_resume",
   status: "route_status",
   cleanup: "route_cleanup",
@@ -55,7 +54,7 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     label: "实现",
     shortHint: "写入/修复类子会话",
     readonly: false,
-    whenToUse: "目标明确、方案已定或可沿用现有模式",
+    whenToUse: "目标明确、方案已定、审查后修复或跨阶段实现",
     promptPoints:
       "独立 worktree 内实现并完成构建/测试（详细日志落盘、独立只读查找尽量合并）；同根因连修两次失败即停",
   },
@@ -65,7 +64,7 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "独立审查、公开 API、跨三模块重构、并发或数据完整性改动",
     promptPoints:
-      "在对应 impl worktree 只读审查；忽略本地计划及自动注入计划；报问题位置、影响与验证缺口",
+      "每次通过新会话只读审查（工单有 impl worktree 时审查该 worktree，否则审查当前工作区）；忽略本地计划及自动注入计划；报问题位置、影响与验证缺口",
   },
 };
 
@@ -109,32 +108,37 @@ function watchdogStatusText(settings: RouterSettings): string {
   return `看门狗${enabledText}，每 ${settings.watchdog.pollIntervalMinutes} 分钟巡检一次；静默超过 ${settings.watchdog.silenceTimeoutMinutes} 分钟、单轮超过 ${settings.watchdog.maxTurnMinutes} 分钟或连续失败 ${settings.watchdog.maxConsecutiveFailures} 次触发告警。`;
 }
 
+function concurrencyLimitsText(settings: RouterSettings): string {
+  const byRole = settings.limits.maxConcurrentByRole;
+  return `research ${byRole.research}、plan ${byRole.plan}、impl ${byRole.impl}、review ${byRole.review}`;
+}
+
 function fallbackHintText(settings: RouterSettings): string | undefined {
   const hasFallback = ROUTER_ROLES.some((role) => settings.roleFallbacks[role].length > 0);
   if (!hasFallback && settings.limits.minRemainingQuotaPct <= 0) return undefined;
-  return `备用模型回退：research / plan / impl 用 ${ROUTER_TOOL_NAMES.resume}(..., recreate: true, useFallback: true)，review 用 ${ROUTER_TOOL_NAMES.review}(..., recreate: true, useFallback: true)，按顺序切换未尝试的备用候选；配额阈值 ${settings.limits.minRemainingQuotaPct}%，剩余配额小于等于该值即视为耗尽。`;
+  return `备用模型回退：对任意角色调用 ${ROUTER_TOOL_NAMES.delegate}(..., useFallback: true)，按顺序切换该工单该角色未尝试的备用候选；配额阈值 ${settings.limits.minRemainingQuotaPct}%，剩余配额小于等于该值即视为耗尽。`;
 }
 
 export function buildOrchestratorInstructions(settings: RouterSettings): string {
   const fallbackHint = fallbackHintText(settings);
   return [
     "# Paseo 模型路由编排指引",
-    "确定性规则（角色→模型映射与 full-access、后台 worktree 与前后台双可见、单主控并发上限、串行写/审互斥、复审轮数、同 Profile 重建、安全边界与 `[Delegated Subagent]` 尾注、完成摘要转发及看门狗告警）由 paseo-model-router 插件在 Daemon 层强制执行并维护配置；本指引约定主控的判断与行为。",
+    "确定性规则（角色→模型映射与 full-access、后台 worktree 与前后台双可见、单主控分角色并发上限、单写者与写审互斥、审查轮数上限、安全边界与 `[Delegated Subagent]` 尾注、完成摘要转发及看门狗告警）由 paseo-model-router 插件在 Daemon 层强制执行并维护配置；本指引约定主控的判断与行为。",
     "收到 `[Delegated Subagent]` 消息时只执行分配任务，不递归委派；扩范围或改契约前交主控裁决。",
     "## 角色与边界",
     "主控定目标、做取舍、拆 `ticketId`、派发并验收。已有信息可答、单文件微调或无需完整构建测试的小改动由主控直接完成，其余按职责委派。单会话只承担一种角色，写入与审查隔离。",
     buildRoleTable(),
     "## 委派、等待与异常处置",
-    `- **工具调用**：统一使用 ${toolNamesText()}。单主控写入与审查并发上限 ${settings.limits.maxConcurrentWriteReview}，调研并发上限 ${settings.limits.maxConcurrentResearch}，复审上限 ${settings.limits.maxReviewRounds} 轮。升级更高成本模型前先问用户，并在 ${ROUTER_TOOL_NAMES.resume} 显式传 approvedUpgrade: true。遵守用户授权边界，不修改 ~/.paseo/config.json。`,
+    `- **工具调用**：统一使用 ${toolNamesText()}。单主控并发上限：${concurrencyLimitsText(settings)}，审查上限 ${settings.limits.maxReviewRounds} 轮。默认优先用 ${ROUTER_TOOL_NAMES.delegate} 创建全新子会话（包含每次独立 \`review\`、审查后新派 \`impl\` 修复、跨阶段实现与故障重派，以控制上下文开销并避免视角锚定）；仅当后续问题与某个已有 \`research\` / \`plan\` / \`impl\` 会话当前研究内容紧密相关或需回复待确认问题时，才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt }) 续聊（\`review\` 禁止续聊）。升级更高成本模型前先问用户，并在 ${ROUTER_TOOL_NAMES.delegate} 显式传 approvedUpgrade: true 与 targetModel / targetProvider。遵守用户授权边界，不修改 ~/.paseo/config.json。`,
     `- **异步等待**：本轮可并行子任务一次派发后简报 ticketId、角色与 agentId 并立即结束本轮回复等待回调；同批仅回部分时简短确认并继续停轮等待剩余；不轮询 get_agent_status / get_agent_activity（仅用于恢复、用户追问或回报带 [已截断]/truncated 标记时取全量），也不在本会话重复查改已委派范围。`,
-    `- **看门狗告警处置**：${watchdogStatusText(settings)}收到告警时先调 get_agent_activity 查看最近进展——正常推进则继续等待；卡在权限则经 list_pending_permissions 按授权放行；重复试错或偏离范围则发 send_agent_prompt 纠偏一次；僵死或连续报错则调 cancel_agent（无响应再 kill_agent）并按原 Profile 重建：research / plan / impl 用 ${ROUTER_TOOL_NAMES.resume}(..., recreate: true)，review 用 ${ROUTER_TOOL_NAMES.review}(..., recreate: true)；重建后再次失败即挂起工单交用户裁决。`,
-    `- **验收与批次**：收到结果后按风险抽核关键 diff 与验收输出；复审第 ${settings.limits.maxReviewRounds} 轮仍有阻断即停并挂起该工单，转推其他无依赖工单后汇总交用户裁决。超过 5 张票的大型 spec 按批推进，每收齐 4–5 张票落盘协调计划后开启新主控会话承接下一批。`,
+    `- **看门狗告警处置**：${watchdogStatusText(settings)}收到告警时先调 get_agent_activity 查看最近进展——正常推进则继续等待；卡在权限则经 list_pending_permissions 按授权放行；重复试错或偏离范围则发 send_agent_prompt 纠偏一次；僵死或连续报错则调 cancel_agent（无响应再 kill_agent）后通过 ${ROUTER_TOOL_NAMES.delegate} 新派干净子会话接手；重派后再次失败即挂起工单交用户裁决。`,
+    `- **验收与批次**：收到结果后按风险抽核关键 diff 与验收输出；审查发现问题时用 ${ROUTER_TOOL_NAMES.delegate} 在原工单 worktree 新派 \`impl\` 修复；审查第 ${settings.limits.maxReviewRounds} 轮仍有阻断即停并挂起该工单，转推其他无依赖工单后汇总交用户裁决。超过 5 张票的大型 spec 按批推进，每收齐 4–5 张票落盘协调计划后开启新主控会话承接下一批。`,
     "- **baseBranch**：本地分支写 `refs/heads/<branch>`，远端分支写 `origin/<branch>`；依赖环境的验证待 `paseo.json` setup 完成后运行。",
     `- **安全回收**：确认真正交付完成后调用 ${ROUTER_TOOL_NAMES.cleanup} 安全回收；若因未跟踪的 \`.planning/<PLAN_ID>/\`、目录仍在或 \`git branch -d\` 被拒而中止，不要强制删除，确认后清理或直接报告。`,
     ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
     "## 计划与恢复",
     "- **独立计划**：跨会话持久化遵循 `/skill:planning-with-files-zh`；主控以主项目为 `PWF_PLAN_ROOT`，`impl` 以 worktree 根目录为 `PWF_PLAN_ROOT`，各自独立绑定 `PLAN_ID`；主控在 `progress.md` 记录委派标识、状态与验收摘要，日常回报省略计划路径与过程日志。",
-    `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或不可续用则续办或按原 Profile 重建：research / plan / impl 用 ${ROUTER_TOOL_NAMES.resume}(..., recreate: true)，review 用 ${ROUTER_TOOL_NAMES.review}(..., recreate: true)。由接手者结合 \`git status\`、\`git diff\` 与候选计划核对剩余工作。`,
+    `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或需新阶段推进时直接用 ${ROUTER_TOOL_NAMES.delegate} 新派子会话接手（仅紧耦合追问才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt })）。由接手者结合 \`git status\`、\`git diff\` 与候选计划核对剩余工作。`,
     `- **回报长度**：子会话最终回报控制在 ${formatReportLimitText()}，不贴大段源码或日志。`,
   ].join("\n\n");
 }

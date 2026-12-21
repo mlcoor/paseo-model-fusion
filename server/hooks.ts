@@ -122,7 +122,7 @@ async function forwardTurnNotice(
   }
 }
 
-function fallbackResumeHint(
+function fallbackDelegateHint(
   settings: RouterSettings | undefined,
   session: TicketSession | undefined,
   role: RouterRole,
@@ -135,26 +135,23 @@ function fallbackResumeHint(
   const tried = session?.triedProfiles ?? [];
   const next = selectNextFallback(buildRoleCandidates(settings, role), current, tried);
   if (next === undefined) return "";
-  if (role === "review") {
-    return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_review({ ticketId: "${ticketId}", prompt: "...", recreate: true, useFallback: true }) 切换继续。`;
-  }
-  return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_resume({ ticketId: "${ticketId}", role: "${role}", prompt: "...", recreate: true, useFallback: true }) 切换继续。`;
+  return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 route_delegate({ ticketId: "${ticketId}", role: "${role}", prompt: "...", useFallback: true }) 切换继续。`;
 }
 
 async function updateTicketSession(
   stateStore: RouterStateStore,
   ticketId: string,
-  role: RouterRole,
+  agentId: string,
   update: (session: TicketSession) => TicketSession,
 ): Promise<void> {
   await stateStore.update((state) => {
     const ticket = state.tickets[ticketId];
     if (ticket === undefined) return;
-    const session = ticket.sessions[role];
+    const session = ticket.sessions[agentId];
     if (session === undefined) return;
     state.tickets[ticketId] = {
       ...ticket,
-      sessions: { ...ticket.sessions, [role]: update(session) },
+      sessions: { ...ticket.sessions, [agentId]: update(session) },
       updatedAt: new Date().toISOString(),
     };
   });
@@ -198,7 +195,7 @@ export function registerRouterHooks(
       const now = new Date().toISOString();
       await deps.stateStore.update((state) => {
         const ticket = state.tickets[ticketId];
-        const consecutiveFailures = ticket?.sessions[role]?.consecutiveFailures ?? 0;
+        const consecutiveFailures = ticket?.sessions[agent.id]?.consecutiveFailures ?? 0;
         const existing = state.activeRuns[agent.id];
         const resolvedParent = existing?.parentAgentId ?? agent.parentAgentId;
         const run: ActiveRun =
@@ -255,7 +252,7 @@ export function registerRouterHooks(
         consecutiveFailures: 0,
       };
       const ticket = await deps.stateStore.getTicket(ticketId);
-      const session = ticket?.sessions[role];
+      const session = ticket?.sessions[agent.id];
 
       if (outcome.kind === "completed") {
         await deps.stateStore.update((state) => {
@@ -263,10 +260,10 @@ export function registerRouterHooks(
           delete state.activeRuns[agent.id];
           if (currentTicket === undefined) return;
           const nextSessions = { ...currentTicket.sessions };
-          const currentSession = nextSessions[role];
+          const currentSession = nextSessions[agent.id];
           if (currentSession !== undefined) {
             const { lastFailureAlertAt: _cleared, ...rest } = currentSession;
-            nextSessions[role] = { ...rest, consecutiveFailures: 0 };
+            nextSessions[agent.id] = { ...rest, consecutiveFailures: 0 };
           }
           const hasOtherActiveRuns = Object.values(state.activeRuns).some(
             (active) => active.ticketId === ticketId,
@@ -333,9 +330,9 @@ export function registerRouterHooks(
         delete state.activeRuns[agent.id];
         if (currentTicket === undefined) return;
         const nextSessions = { ...currentTicket.sessions };
-        const currentSession = nextSessions[role];
+        const currentSession = nextSessions[agent.id];
         if (currentSession !== undefined) {
-          nextSessions[role] = { ...currentSession, consecutiveFailures };
+          nextSessions[agent.id] = { ...currentSession, consecutiveFailures };
         }
         const hasOtherActiveRuns = Object.values(state.activeRuns).some(
           (active) => active.ticketId === ticketId,
@@ -367,7 +364,7 @@ export function registerRouterHooks(
           lastFailureAlertAt =
             failedRun.lastAlertAt?.consecutive_failures ?? lastFailureAlertAt;
           if (lastFailureAlertAt !== undefined) {
-            await updateTicketSession(deps.stateStore, ticketId, role, (current) => ({
+            await updateTicketSession(deps.stateStore, ticketId, agent.id, (current) => ({
               ...current,
               lastFailureAlertAt,
             }));
@@ -377,7 +374,7 @@ export function registerRouterHooks(
       if (settings?.watchdog.forwardCompletion === true) {
         const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId, true);
         const body = summary.length > 0 ? `\n\n${summary}` : "";
-        const hint = fallbackResumeHint(settings, session, role, ticketId, summary);
+        const hint = fallbackDelegateHint(settings, session, role, ticketId, summary);
         await forwardTurnNotice(
           context.paseo,
           failedRun,

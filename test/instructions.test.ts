@@ -23,8 +23,12 @@ import {
 const customSettings: RouterSettings = routerSettingsSchema.parse({
   autoInstructions: false,
   limits: {
-    maxConcurrentWriteReview: 3,
-    maxConcurrentResearch: 4,
+    maxConcurrentByRole: {
+      research: 7,
+      plan: 2,
+      impl: 4,
+      review: 3,
+    },
     maxReviewRounds: 2,
     minRemainingQuotaPct: 15,
   },
@@ -66,10 +70,9 @@ describe("formatReportLimitText", () => {
 });
 
 describe("shared instruction constants", () => {
-  it("exposes the five router tools, labels, and slash command name", () => {
+  it("exposes the four router tools, labels, and slash command name", () => {
     assert.deepEqual(ROUTER_TOOL_NAMES, {
       delegate: "route_delegate",
-      review: "route_review",
       resume: "route_resume",
       status: "route_status",
       cleanup: "route_cleanup",
@@ -107,6 +110,7 @@ describe("buildOrchestratorInstructions", () => {
     const text = buildOrchestratorInstructions(customSettings);
     assertAllToolNames(text);
     assertAllRoles(text);
+    assert.doesNotMatch(text, /route_review/);
     for (const role of ROUTER_ROLES) {
       assert.ok(text.includes(ROLE_CATALOG[role].label), `missing role label: ${role}`);
       assert.ok(text.includes(ROLE_CATALOG[role].whenToUse), `missing whenToUse: ${role}`);
@@ -118,9 +122,8 @@ describe("buildOrchestratorInstructions", () => {
 
   it("derives every number from settings instead of hardcoding defaults", () => {
     const text = buildOrchestratorInstructions(customSettings);
-    assert.match(text, /单主控写入与审查并发上限 3/);
-    assert.match(text, /调研并发上限 4/);
-    assert.match(text, /复审上限 2 轮/);
+    assert.match(text, /research 7、plan 2、impl 4、review 3/);
+    assert.match(text, /审查上限 2 轮/);
     assert.match(text, /静默超过 33 分钟/);
     assert.match(text, /单轮超过 90 分钟/);
     assert.match(text, /连续失败 4 次/);
@@ -139,10 +142,12 @@ describe("buildOrchestratorInstructions", () => {
     assert.doesNotMatch(text, /useFallback: true/);
   });
 
-  it("mentions useFallback and review-specific recovery paths when configured", () => {
+  it("guides fresh-first delegation, agentId resume, unified fallback, and omits main-checkout review cap exception", () => {
     const text = buildOrchestratorInstructions(customSettings);
-    assert.match(text, /route_review\(\.\.\., recreate: true, useFallback: true\)/);
-    assert.match(text, /route_review\(\.\.\., recreate: true\)/);
+    assert.match(text, /route_delegate\(\.\.\., useFallback: true\)/);
+    assert.match(text, /route_resume\(\{ agentId, prompt \}\)/);
+    assert.match(text, /`review` 禁止续聊/);
+    assert.doesNotMatch(text, /主 checkout|main checkout|不受上限/i);
     assert.match(text, /refs\/heads\/<branch>/);
     assert.match(text, /origin\/<branch>/);
     assert.match(text, /\.planning\/<PLAN_ID>\//);
@@ -191,9 +196,12 @@ describe("parseRouterSettingsOrDefault", () => {
     assert.equal(fromRpc.limits.maxReviewRounds, 3);
     assert.equal(fromRpc.autoInstructions, false);
 
-    const fromRaw = parseRouterSettingsOrDefault({ limits: { maxConcurrentResearch: 9 } });
-    assert.equal(fromRaw.limits.maxConcurrentResearch, 9);
+    const fromRaw = parseRouterSettingsOrDefault({
+      limits: { maxConcurrentByRole: { research: 9 } },
+    });
+    assert.equal(fromRaw.limits.maxConcurrentByRole.research, 9);
+    assert.equal(fromRaw.limits.maxConcurrentByRole.plan, 3);
+    assert.equal(fromRaw.limits.maxConcurrentByRole.impl, 5);
     assert.equal(fromRaw.autoInstructions, true);
-    assert.equal(fromRaw.limits.maxConcurrentWriteReview, 5);
   });
 });

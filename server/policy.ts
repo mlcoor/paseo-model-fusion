@@ -5,6 +5,7 @@ import type {
   RouterRole,
   RouterState,
   TicketRecord,
+  TicketSession,
   TicketStatus,
 } from "./types";
 
@@ -21,12 +22,9 @@ export type TicketTransitionEvent =
   | TicketTransitionEventName
   | { type: TicketTransitionEventName; role?: RouterRole };
 
-export interface ActiveRunCounts {
-  research: number;
-  writeReview: number;
-}
+export type ActiveRunCountsByRole = Record<RouterRole, number>;
 
-export interface ResumeUpgradeRequest {
+export interface UpgradeProfileRequest {
   targetModel?: string;
   targetProvider?: string;
   approvedUpgrade?: boolean;
@@ -35,22 +33,40 @@ export interface ResumeUpgradeRequest {
 export interface DelegateCheckContext {
   ticketId: string;
   existingTicket?: TicketRecord;
+  targetWorkspaceId?: string;
 }
 
-function isWriteReviewRole(role: RouterRole): boolean {
-  return role === "impl" || role === "review";
-}
-
-export function countActiveByBucket(runs: ActiveRun[]): ActiveRunCounts {
-  const counts: ActiveRunCounts = { research: 0, writeReview: 0 };
+export function countActiveByRole(runs: ActiveRun[]): ActiveRunCountsByRole {
+  const counts: ActiveRunCountsByRole = { research: 0, plan: 0, impl: 0, review: 0 };
   for (const run of runs) {
-    if (isWriteReviewRole(run.role)) {
-      counts.writeReview += 1;
-      continue;
-    }
-    counts.research += 1;
+    counts[run.role] += 1;
   }
   return counts;
+}
+
+export function findLatestRoleSession(
+  ticket: TicketRecord,
+  role: RouterRole,
+): TicketSession | undefined {
+  let latest: TicketSession | undefined;
+  for (const session of Object.values(ticket.sessions)) {
+    if (session.role !== role) continue;
+    if (latest === undefined || session.createdAt >= latest.createdAt) {
+      latest = session;
+    }
+  }
+  return latest;
+}
+
+export function findSessionByAgentId(
+  state: RouterState,
+  agentId: string,
+): { ticket: TicketRecord; session: TicketSession } | undefined {
+  for (const ticket of Object.values(state.tickets)) {
+    const session = ticket.sessions[agentId];
+    if (session !== undefined) return { ticket, session };
+  }
+  return undefined;
 }
 
 export function filterStatusView(
@@ -77,17 +93,16 @@ export function assertWithinConcurrencyLimit(
   limits: RouterSettings["limits"],
   parentAgentId: string,
 ): void {
-  const scopedRuns = runs.filter((run) => run.parentAgentId === parentAgentId);
-  const counts = countActiveByBucket(scopedRuns);
-  const isWriteReview = isWriteReviewRole(role);
-  const bucketRuns = scopedRuns.filter((run) => isWriteReviewRole(run.role) === isWriteReview);
-  const active = isWriteReview ? counts.writeReview : counts.research;
-  const limit = isWriteReview ? limits.maxConcurrentWriteReview : limits.maxConcurrentResearch;
+  const roleRuns = runs.filter(
+    (run) => run.parentAgentId === parentAgentId && run.role === role,
+  );
+  const active = roleRuns.length;
+  const limit = limits.maxConcurrentByRole[role];
   if (active < limit) return;
 
-  const agentIds = bucketRuns.map((run) => run.agentId).join(", ") || "无";
+  const agentIds = roleRuns.map((run) => run.agentId).join(", ") || "无";
   throw new Error(
-    `当前主控并发已达上限：${isWriteReview ? "写入/审查" : "只读"}活跃 ${active}/${limit}，当前 agentId：${agentIds}`,
+    `当前主控 ${role} 并发已达上限：活跃 ${active}/${limit}，当前 agentId：${agentIds}`,
   );
 }
 
@@ -100,6 +115,56 @@ export function assertTicketNotTerminal(ticket: TicketRecord): void {
   }
 }
 
+// 仅对拥有独立实现 worktree 的工单执行审查轮次硬上限；主 checkout 审查不设代码硬限。
+export function shouldEnforceWorktreeReviewCap(ticket: TicketRecord | undefined): boolean {
+  return ticket?.workspaceId !== undefined;
+}
+
+export function isWorktreeReviewExhausted(
+  ticket: TicketRecord | undefined,
+  limits: RouterSettings["limits"],
+): boolean {
+  if (!shouldEnforceWorktreeReviewCap(ticket) || ticket === undefined) return false;
+  return ticket.reviewRounds >= limits.maxReviewRounds;
+}
+
+export function assertDelegateGate(
+  runs: ActiveRun[],
+  role: RouterRole,
+  context?: DelegateCheckContext,
+): void {
+  if (context === undefined) return;
+  if (context.existingTicket !== undefined) {
+    assertTicketNotTerminal(context.existingTicket);
+  }
+  const targetWorkspaceId = context.targetWorkspaceId ?? context.existingTicket?.workspaceId;
+  if (role === "impl") {
+    const conflict = runs.find((run) => {
+      if (run.role !== "impl" && run.role !== "review") return false;
+      if (run.ticketId === context.ticketId) return true;
+      return targetWorkspaceId !== undefined && run.workspaceId === targetWorkspaceId;
+    });
+    if (conflict !== undefined) {
+      throw new Error(
+        `工单 ${context.ticketId} 所在工作区已有运行中的 ${conflict.role}（agentId：${conflict.agentId}），不能同时委派 impl`,
+      );
+    }
+    return;
+  }
+  if (role === "review") {
+    const writer = runs.find((run) => {
+      if (run.role !== "impl") return false;
+      if (run.ticketId === context.ticketId) return true;
+      return targetWorkspaceId !== undefined && run.workspaceId === targetWorkspaceId;
+    });
+    if (writer !== undefined) {
+      throw new Error(
+        `工单 ${context.ticketId} 所在工作区仍有运行中的 impl 写者（agentId：${writer.agentId}），需等待其结束后再发起审查`,
+      );
+    }
+  }
+}
+
 export function assertCanDelegate(
   runs: ActiveRun[],
   role: RouterRole,
@@ -107,136 +172,69 @@ export function assertCanDelegate(
   parentAgentId: string,
   context?: DelegateCheckContext,
 ): void {
-  if (role === "review") {
-    throw new Error("审查请改用 route_review 工具");
-  }
-  if (context !== undefined) {
-    if (context.existingTicket?.status === "completed") {
-      throw new Error(`工单 ${context.ticketId} 已清理完成，请使用新的 ticketId 重新派发`);
-    }
-    if (context.existingTicket?.status === "suspended") {
-      throw new Error(`工单 ${context.ticketId} 已挂起，待用户裁决后再继续`);
-    }
-    if (role !== "research" && context.existingTicket?.sessions[role] !== undefined) {
-      throw new Error(
-        `工单 ${context.ticketId} 已存在 ${role} 会话，请改用 route_resume 续办，不要覆盖现有会话`,
-      );
-    }
-    if (role === "impl") {
-      const conflict = runs.find(
-        (run) =>
-          run.ticketId === context.ticketId && (run.role === "impl" || run.role === "review"),
-      );
-      if (conflict !== undefined) {
-        throw new Error(
-          `工单 ${context.ticketId} 已有运行中的 ${conflict.role}（agentId：${conflict.agentId}），不能重复委派 impl`,
-        );
-      }
-    }
-  }
+  assertDelegateGate(runs, role, context);
   assertWithinConcurrencyLimit(runs, role, limits, parentAgentId);
 }
 
 export function assertCanResume(
   ticket: TicketRecord,
-  role: RouterRole,
+  session: TicketSession,
   runs: ActiveRun[],
   limits: RouterSettings["limits"],
   parentAgentId: string,
-  existingSessionAgentId: string,
-  recreate: boolean,
-  targetWorkspaceId: string | undefined,
 ): void {
   assertTicketNotTerminal(ticket);
-  if (role === "review") {
-    throw new Error(
-      "复审请改用 route_review（会话失效时可传 recreate: true），不要用 route_resume 绕过复审轮次与写审互斥",
-    );
+  if (session.role === "review") {
+    throw new Error("审查会话禁止续聊，请调用 route_delegate 新派独立 review 会话");
   }
-  if (recreate && runs.some((run) => run.agentId === existingSessionAgentId)) {
-    throw new Error(
-      `工单 ${ticket.ticketId} 的 ${role} 会话 ${existingSessionAgentId} 仍在运行中，请先等待结束或 cancel_agent 后再传 recreate: true 重建`,
-    );
-  }
-  if (role === "impl" && targetWorkspaceId !== undefined) {
-    const reviewer = runs.find(
-      (run) => run.role === "review" && run.workspaceId === targetWorkspaceId,
-    );
+  if (session.role === "impl") {
+    const targetWorkspaceId = session.workspaceId ?? ticket.workspaceId;
+    const reviewer = runs.find((run) => {
+      if (run.role !== "review") return false;
+      if (run.ticketId === ticket.ticketId) return true;
+      return targetWorkspaceId !== undefined && run.workspaceId === targetWorkspaceId;
+    });
     if (reviewer !== undefined) {
       throw new Error(
-        `工单 ${ticket.ticketId} 的同工作区仍有 review 运行中（agentId：${reviewer.agentId}），需等待审查结束`,
+        `工单 ${ticket.ticketId} 所在工作区仍有 review 运行中（agentId：${reviewer.agentId}），需等待审查结束`,
       );
     }
-  }
-  if (role === "impl") {
-    const otherWriter = runs.find(
-      (run) =>
-        run.ticketId === ticket.ticketId &&
-        run.role === "impl" &&
-        run.agentId !== existingSessionAgentId,
-    );
+    const otherWriter = runs.find((run) => {
+      if (run.role !== "impl" || run.agentId === session.agentId) return false;
+      if (run.ticketId === ticket.ticketId) return true;
+      return targetWorkspaceId !== undefined && run.workspaceId === targetWorkspaceId;
+    });
     if (otherWriter !== undefined) {
       throw new Error(
-        `工单 ${ticket.ticketId} 已有另一运行中的 impl（agentId：${otherWriter.agentId}），不能重复续办`,
+        `工单 ${ticket.ticketId} 所在工作区已有另一运行中的 impl（agentId：${otherWriter.agentId}），不能重复续聊`,
       );
     }
   }
-  const existingRun = runs.find((run) => run.agentId === existingSessionAgentId);
-  if (!recreate && existingRun !== undefined && existingRun.parentAgentId === parentAgentId) {
+  const existingRun = runs.find((run) => run.agentId === session.agentId);
+  if (existingRun !== undefined && existingRun.parentAgentId === parentAgentId) {
     return;
   }
-  assertWithinConcurrencyLimit(runs, role, limits, parentAgentId);
+  assertWithinConcurrencyLimit(runs, session.role, limits, parentAgentId);
 }
 
-export function assertReviewDispatchGate(
-  ticket: TicketRecord,
-  runs: ActiveRun[],
-  existingSessionAgentId: string | undefined,
-  recreate: boolean,
-): void {
-  if (ticket.workspaceId === undefined) {
-    throw new Error(`工单 ${ticket.ticketId} 缺少 impl 托管工作区，无法发起审查`);
-  }
-  const writer = runs.find(
-    (run) => run.role === "impl" && run.workspaceId === ticket.workspaceId,
-  );
-  if (writer !== undefined) {
-    throw new Error(
-      `工单 ${ticket.ticketId} 的同一工作区仍有 impl 写者运行中（agentId：${writer.agentId}），需等待其结束`,
-    );
-  }
-  if (
-    recreate &&
-    existingSessionAgentId !== undefined &&
-    runs.some((run) => run.agentId === existingSessionAgentId)
-  ) {
-    throw new Error(
-      `工单 ${ticket.ticketId} 的 review 会话 ${existingSessionAgentId} 仍在运行中，请先停止旧审查会话后再传 recreate: true 重建`,
-    );
-  }
-  const reviewer = runs.find(
-    (run) => run.role === "review" && run.workspaceId === ticket.workspaceId,
-  );
-  if (reviewer !== undefined) {
-    throw new Error(
-      `工单 ${ticket.ticketId} 的同一工作区已有运行中的 review（agentId：${reviewer.agentId}），需等待当前审查结束后再发起复审`,
-    );
-  }
-}
-
-export function resolveResumeProfile(
-  existing: RoleProfile,
-  requestedUpgrade: ResumeUpgradeRequest,
-): RoleProfile {
-  const requestedModel = requestedUpgrade.targetModel;
-  const requestedProvider = requestedUpgrade.targetProvider;
+export function resolveUpgradeProfile(
+  baseProfile: RoleProfile,
+  request: UpgradeProfileRequest,
+): RoleProfile | undefined {
+  const requestedModel = request.targetModel;
+  const requestedProvider = request.targetProvider;
   const hasUpgrade = requestedModel !== undefined || requestedProvider !== undefined;
-  if (!hasUpgrade) return existing;
-  if (requestedUpgrade.approvedUpgrade !== true) {
+  if (!hasUpgrade) {
+    if (request.approvedUpgrade === true) {
+      throw new Error("传入 approvedUpgrade: true 时需同时指定 targetModel 或 targetProvider");
+    }
+    return undefined;
+  }
+  if (request.approvedUpgrade !== true) {
     throw new Error("切换模型或 provider 前需先获得用户显式确认（approvedUpgrade: true）");
   }
   return {
-    ...existing,
+    ...baseProfile,
     ...(requestedProvider !== undefined ? { provider: requestedProvider } : {}),
     ...(requestedModel !== undefined ? { model: requestedModel } : {}),
   };
@@ -261,11 +259,10 @@ export function transitionTicketStatus(
       if (current === "running") return "open";
       return current;
     case "turn_failed":
-      if (current === "suspended" || current === "completed") return current;
       if (hasOtherActiveRuns) return current;
+      if (current === "suspended" || current === "completed") return current;
       return "failed";
     case "turn_canceled":
-      if (current === "suspended" || current === "completed") return current;
       if (hasOtherActiveRuns) return current;
       if (current === "running") return "open";
       return current;
@@ -276,6 +273,7 @@ export function transitionTicketStatus(
     case "review_exhausted":
       return "suspended";
     case "cleaned_up":
-      return current === "suspended" ? "suspended" : "completed";
+      if (current === "suspended") return "suspended";
+      return "completed";
   }
 }

@@ -46,12 +46,25 @@ const defaultRoles = {
   },
 } satisfies Record<RouterRole, RoleProfile>;
 
+const DEFAULT_MAX_CONCURRENT_BY_ROLE: Record<RouterRole, number> = {
+  research: 6,
+  plan: 3,
+  impl: 5,
+  review: 5,
+};
+
+const maxConcurrentByRoleSchema = z.object({
+  research: z.number().int().positive().default(DEFAULT_MAX_CONCURRENT_BY_ROLE.research),
+  plan: z.number().int().positive().default(DEFAULT_MAX_CONCURRENT_BY_ROLE.plan),
+  impl: z.number().int().positive().default(DEFAULT_MAX_CONCURRENT_BY_ROLE.impl),
+  review: z.number().int().positive().default(DEFAULT_MAX_CONCURRENT_BY_ROLE.review),
+});
+
 export const routerSettingsSchema = z.object({
   autoInstructions: z.boolean().default(true),
   limits: z
     .object({
-      maxConcurrentWriteReview: z.number().int().positive().default(5),
-      maxConcurrentResearch: z.number().int().positive().default(6),
+      maxConcurrentByRole: maxConcurrentByRoleSchema.prefault({}),
       maxReviewRounds: z.number().int().positive().default(2),
       minRemainingQuotaPct: z.number().min(0).max(100).default(0),
     })

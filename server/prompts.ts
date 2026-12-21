@@ -68,7 +68,7 @@ export function buildWatchdogAlert(alert: WatchdogAlertInput): string {
   if (metrics.length > 0) lines.push(`指标：${metrics.join("；")}`);
   if (alert.detail !== undefined) lines.push(`详情：${alert.detail}`);
   lines.push(
-    "建议处置：先查 get_agent_activity 确认进展，再决定继续等待、纠偏、cancel_agent 重建或挂起工单。",
+    "建议处置：先查 get_agent_activity 确认进展，再决定继续等待、纠偏、cancel_agent 后新派子会话或挂起工单。",
   );
   return lines.join("\n");
 }

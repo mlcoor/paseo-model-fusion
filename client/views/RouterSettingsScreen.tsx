@@ -44,9 +44,11 @@ interface NumberFieldDef {
 }
 
 const NUMBER_FIELD_DEFS = [
-  { key: "limits.maxConcurrentWriteReview", label: "单主控写入/审查并发上限", hint: "单个主控同时活跃的实现与审查子会话数量", integer: true },
-  { key: "limits.maxConcurrentResearch", label: "单主控调研并发上限", hint: "单个主控同时活跃的只读调研子会话数量", integer: true },
-  { key: "limits.maxReviewRounds", label: "复审轮数上限", hint: "超过后挂起并转推其他工单", integer: true },
+  { key: "limits.maxConcurrentByRole.research", label: "单主控调研（research）并发上限", hint: "单个主控同时活跃的调研子会话数量", integer: true },
+  { key: "limits.maxConcurrentByRole.plan", label: "单主控规划（plan）并发上限", hint: "单个主控同时活跃的规划子会话数量", integer: true },
+  { key: "limits.maxConcurrentByRole.impl", label: "单主控实现（impl）并发上限", hint: "单个主控同时活跃的实现子会话数量", integer: true },
+  { key: "limits.maxConcurrentByRole.review", label: "单主控审查（review）并发上限", hint: "单个主控同时活跃的审查子会话数量", integer: true },
+  { key: "limits.maxReviewRounds", label: "worktree 审查轮数上限", hint: "单个实现 worktree 达到该审查次数后挂起工单交用户裁决", integer: true },
   { key: "limits.minRemainingQuotaPct", label: "配额回退阈值 (%)", hint: "剩余配额百分比小于等于该阈值时视为耗尽并回退备用模型；0 表示仅在 0% 耗尽时回退", integer: false, allowZero: true, max: 100 },
   { key: "watchdog.pollIntervalMinutes", label: "轮询间隔（分钟）", hint: "看门狗巡检活跃运行的周期", integer: false },
   { key: "watchdog.silenceTimeoutMinutes", label: "静默超时（分钟）", hint: "超过后触发静默告警", integer: false },
@@ -62,8 +64,10 @@ const NUMBER_KEYS = NUMBER_FIELD_DEFS.map((def) => def.key) as NumberKey[];
 
 function readNumberField(values: RouterSettings, key: NumberKey): number {
   switch (key) {
-    case "limits.maxConcurrentWriteReview": return values.limits.maxConcurrentWriteReview;
-    case "limits.maxConcurrentResearch": return values.limits.maxConcurrentResearch;
+    case "limits.maxConcurrentByRole.research": return values.limits.maxConcurrentByRole.research;
+    case "limits.maxConcurrentByRole.plan": return values.limits.maxConcurrentByRole.plan;
+    case "limits.maxConcurrentByRole.impl": return values.limits.maxConcurrentByRole.impl;
+    case "limits.maxConcurrentByRole.review": return values.limits.maxConcurrentByRole.review;
     case "limits.maxReviewRounds": return values.limits.maxReviewRounds;
     case "limits.minRemainingQuotaPct": return values.limits.minRemainingQuotaPct;
     case "watchdog.pollIntervalMinutes": return values.watchdog.pollIntervalMinutes;
@@ -76,10 +80,38 @@ function readNumberField(values: RouterSettings, key: NumberKey): number {
 
 function writeNumberField(values: RouterSettings, key: NumberKey, parsed: number): RouterSettings {
   switch (key) {
-    case "limits.maxConcurrentWriteReview":
-      return { ...values, limits: { ...values.limits, maxConcurrentWriteReview: parsed } };
-    case "limits.maxConcurrentResearch":
-      return { ...values, limits: { ...values.limits, maxConcurrentResearch: parsed } };
+    case "limits.maxConcurrentByRole.research":
+      return {
+        ...values,
+        limits: {
+          ...values.limits,
+          maxConcurrentByRole: { ...values.limits.maxConcurrentByRole, research: parsed },
+        },
+      };
+    case "limits.maxConcurrentByRole.plan":
+      return {
+        ...values,
+        limits: {
+          ...values.limits,
+          maxConcurrentByRole: { ...values.limits.maxConcurrentByRole, plan: parsed },
+        },
+      };
+    case "limits.maxConcurrentByRole.impl":
+      return {
+        ...values,
+        limits: {
+          ...values.limits,
+          maxConcurrentByRole: { ...values.limits.maxConcurrentByRole, impl: parsed },
+        },
+      };
+    case "limits.maxConcurrentByRole.review":
+      return {
+        ...values,
+        limits: {
+          ...values.limits,
+          maxConcurrentByRole: { ...values.limits.maxConcurrentByRole, review: parsed },
+        },
+      };
     case "limits.maxReviewRounds":
       return { ...values, limits: { ...values.limits, maxReviewRounds: parsed } };
     case "limits.minRemainingQuotaPct":

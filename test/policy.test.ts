@@ -3,26 +3,42 @@ import { describe, it } from "node:test";
 import {
   assertCanDelegate,
   assertCanResume,
-  assertReviewDispatchGate,
+  assertDelegateGate,
   assertTicketNotTerminal,
   assertWithinConcurrencyLimit,
-  countActiveByBucket,
+  countActiveByRole,
   filterStatusView,
-  resolveResumeProfile,
+  findLatestRoleSession,
+  findSessionByAgentId,
+  isWorktreeReviewExhausted,
+  resolveUpgradeProfile,
+  shouldEnforceWorktreeReviewCap,
   transitionTicketStatus,
 } from "../server/policy.ts";
 import type {
   ActiveRun,
   RoleProfile,
+  RouterRole,
   RouterState,
   TicketRecord,
+  TicketSession,
 } from "../server/types.ts";
 
 const limits = {
-  maxConcurrentWriteReview: 2,
-  maxConcurrentResearch: 2,
+  maxConcurrentByRole: {
+    research: 2,
+    plan: 1,
+    impl: 2,
+    review: 2,
+  },
   maxReviewRounds: 2,
   minRemainingQuotaPct: 0,
+};
+
+const baseProfile: RoleProfile = {
+  provider: "pi",
+  model: "magpie/group/deepseep-flash",
+  thinkingOptionId: "high",
 };
 
 function makeRun(
@@ -44,6 +60,21 @@ function makeRun(
   };
 }
 
+function makeSession(
+  agentId: string,
+  role: RouterRole,
+  overrides: Partial<TicketSession> = {},
+): TicketSession {
+  return {
+    agentId,
+    role,
+    profile: baseProfile,
+    createdAt: "2026-12-21T00:00:00.000Z",
+    consecutiveFailures: 0,
+    ...overrides,
+  };
+}
+
 function makeTicket(overrides: Partial<TicketRecord> = {}): TicketRecord {
   const now = new Date().toISOString();
   return {
@@ -59,96 +90,181 @@ function makeTicket(overrides: Partial<TicketRecord> = {}): TicketRecord {
   };
 }
 
-const baseProfile: RoleProfile = {
-  provider: "pi",
-  model: "magpie/group/deepseep-flash",
-  thinkingOptionId: "high",
-};
-
-describe("countActiveByBucket", () => {
-  it("counts research and plan as research, impl and review as writeReview", () => {
+describe("countActiveByRole", () => {
+  it("counts active runs independently for each of the four roles", () => {
     const runs = [
       makeRun("a", "research"),
-      makeRun("b", "plan"),
-      makeRun("c", "impl"),
-      makeRun("d", "review"),
+      makeRun("b", "research"),
+      makeRun("c", "plan"),
+      makeRun("d", "impl"),
+      makeRun("e", "review"),
     ];
-    assert.deepEqual(countActiveByBucket(runs), { research: 2, writeReview: 2 });
+    assert.deepEqual(countActiveByRole(runs), {
+      research: 2,
+      plan: 1,
+      impl: 1,
+      review: 1,
+    });
   });
 });
 
-describe("assertCanDelegate", () => {
-  it("rejects the review role and points to route_review", () => {
-    assert.throws(
-      () => assertCanDelegate([], "review", limits, "parent"),
-      /审查请改用 route_review 工具/,
-    );
+describe("session lookup helpers", () => {
+  it("finds the latest session for a given role by createdAt", () => {
+    const first = makeSession("agent-i1", "impl", { createdAt: "2026-12-21T00:00:01.000Z" });
+    const second = makeSession("agent-i2", "impl", { createdAt: "2026-12-21T00:00:05.000Z" });
+    const review = makeSession("agent-r1", "review", { createdAt: "2026-12-21T00:00:10.000Z" });
+    const ticket = makeTicket({
+      sessions: {
+        [first.agentId]: first,
+        [second.agentId]: second,
+        [review.agentId]: review,
+      },
+    });
+    assert.equal(findLatestRoleSession(ticket, "impl")?.agentId, "agent-i2");
+    assert.equal(findLatestRoleSession(ticket, "review")?.agentId, "agent-r1");
+    assert.equal(findLatestRoleSession(ticket, "plan"), undefined);
   });
 
-  it("allows delegation below the limit", () => {
-    assert.doesNotThrow(() =>
-      assertCanDelegate([makeRun("a", "research")], "research", limits, "parent"),
+  it("locates a session and owning ticket across state by agentId", () => {
+    const session = makeSession("agent-r1", "research");
+    const ticket = makeTicket({ ticketId: "T-9", sessions: { "agent-r1": session } });
+    const state: RouterState = {
+      version: 1,
+      tickets: { "T-9": ticket },
+      activeRuns: {},
+      updatedAt: new Date().toISOString(),
+    };
+    const found = findSessionByAgentId(state, "agent-r1");
+    assert.equal(found?.ticket.ticketId, "T-9");
+    assert.equal(found?.session.role, "research");
+    assert.equal(findSessionByAgentId(state, "missing"), undefined);
+  });
+});
+
+describe("worktree review cap helpers", () => {
+  it("enforces review cap only on tickets with a dedicated impl worktree", () => {
+    assert.equal(shouldEnforceWorktreeReviewCap(undefined), false);
+    assert.equal(shouldEnforceWorktreeReviewCap(makeTicket({ workspaceId: undefined })), false);
+    assert.equal(shouldEnforceWorktreeReviewCap(makeTicket({ workspaceId: "ws-1" })), true);
+
+    assert.equal(
+      isWorktreeReviewExhausted(makeTicket({ workspaceId: undefined, reviewRounds: 99 }), limits),
+      false,
+    );
+    assert.equal(
+      isWorktreeReviewExhausted(makeTicket({ workspaceId: "ws-1", reviewRounds: 1 }), limits),
+      false,
+    );
+    assert.equal(
+      isWorktreeReviewExhausted(makeTicket({ workspaceId: "ws-1", reviewRounds: 2 }), limits),
+      true,
     );
   });
+});
 
-  it("scopes concurrency limits per orchestrator parentAgentId", () => {
+describe("assertCanDelegate and assertDelegateGate", () => {
+  it("allows delegating all four roles including fresh sessions after ended historical sessions", () => {
+    const ticket = makeTicket({
+      sessions: {
+        "agent-impl-1": makeSession("agent-impl-1", "impl", { workspaceId: "ws-1" }),
+        "agent-plan-1": makeSession("agent-plan-1", "plan"),
+        "agent-review-1": makeSession("agent-review-1", "review", { workspaceId: "ws-1" }),
+      },
+    });
+    for (const role of ["research", "plan", "impl", "review"] as const) {
+      assert.doesNotThrow(() =>
+        assertCanDelegate([], role, limits, "parent", {
+          ticketId: "T-1",
+          existingTicket: ticket,
+          targetWorkspaceId: "ws-1",
+        }),
+      );
+    }
+  });
+
+  it("enforces per-role concurrency limits independently per orchestrator", () => {
     const runs = [
-      makeRun("agent-i1", "impl", undefined, "orch-a"),
-      makeRun("agent-v1", "review", undefined, "orch-a"),
-      makeRun("agent-r1", "research", undefined, "orch-a"),
       makeRun("agent-p1", "plan", undefined, "orch-a"),
+      makeRun("agent-r1", "research", undefined, "orch-a"),
+      makeRun("agent-i1", "impl", "ws-a", "orch-a"),
+      makeRun("agent-v1", "review", "ws-b", "orch-a"),
     ];
     assert.throws(
-      () => assertCanDelegate(runs, "impl", limits, "orch-a"),
-      /当前主控并发已达上限.*2\/2/,
+      () => assertCanDelegate(runs, "plan", limits, "orch-a"),
+      /当前主控 plan 并发已达上限：活跃 1\/1.*agent-p1/,
     );
-    assert.doesNotThrow(() => assertCanDelegate(runs, "impl", limits, "orch-b"));
-    assert.doesNotThrow(() => assertCanDelegate(runs, "research", limits, "orch-b"));
+    assert.doesNotThrow(() => assertCanDelegate(runs, "research", limits, "orch-a"));
+    assert.doesNotThrow(() => assertCanDelegate(runs, "impl", limits, "orch-a"));
+    assert.doesNotThrow(() => assertCanDelegate(runs, "review", limits, "orch-a"));
+    assert.doesNotThrow(() => assertCanDelegate(runs, "plan", limits, "orch-b"));
   });
 
-  it("throws with active count and agent ids when research is full", () => {
-    const runs = [makeRun("agent-r1", "research"), makeRun("agent-p1", "plan")];
-    assert.throws(
-      () => assertCanDelegate(runs, "research", limits, "parent"),
-      (error: unknown) => {
-        assert.ok(error instanceof Error);
-        assert.match(error.message, /2\/2/);
-        assert.match(error.message, /agent-r1/);
-        assert.match(error.message, /agent-p1/);
-        return true;
-      },
-    );
-  });
-
-  it("throws when writeReview bucket is full", () => {
-    const runs = [makeRun("agent-i1", "impl"), makeRun("agent-v1", "review")];
-    assert.throws(
-      () => assertCanDelegate(runs, "impl", limits, "parent"),
-      (error: unknown) => {
-        assert.ok(error instanceof Error);
-        assert.match(error.message, /2\/2/);
-        assert.match(error.message, /agent-i1/);
-        return true;
-      },
-    );
-  });
-
-  it("rejects duplicate impl delegation for the same ticket even from another orchestrator", () => {
-    const runs = [makeRun("agent-i1", "impl", undefined, "orch-a")];
+  it("blocks impl delegation while an impl or review is active on the same ticket or workspace", () => {
+    const activeImpl = makeRun("agent-i1", "impl", "ws-1", "orch-a");
     assert.throws(
       () =>
-        assertCanDelegate(runs, "impl", limits, "orch-b", {
+        assertCanDelegate([activeImpl], "impl", limits, "orch-b", {
           ticketId: "T-agent-i1",
+          targetWorkspaceId: "ws-1",
         }),
-      /不能重复委派 impl/,
+      /不能同时委派 impl/,
     );
-    const reviewRun = { ...makeRun("agent-v1", "review", undefined, "orch-a"), ticketId: "T-shared" };
+    const activeReview = {
+      ...makeRun("agent-v1", "review", "ws-1", "orch-a"),
+      ticketId: "T-shared",
+    };
     assert.throws(
       () =>
-        assertCanDelegate([reviewRun], "impl", limits, "orch-b", {
+        assertCanDelegate([activeReview], "impl", limits, "orch-b", {
           ticketId: "T-shared",
+          targetWorkspaceId: "ws-1",
         }),
       /已有运行中的 review/,
+    );
+    assert.throws(
+      () =>
+        assertDelegateGate([activeReview], "impl", {
+          ticketId: "T-other",
+          targetWorkspaceId: "ws-1",
+        }),
+      /已有运行中的 review/,
+    );
+  });
+
+  it("allows parallel read-only reviews on the same workspace while blocking review during active impl", () => {
+    const activeReview = {
+      ...makeRun("agent-v1", "review", "ws-1"),
+      ticketId: "T-1",
+    };
+    assert.doesNotThrow(() =>
+      assertCanDelegate([activeReview], "review", limits, "parent", {
+        ticketId: "T-1",
+        existingTicket: makeTicket(),
+        targetWorkspaceId: "ws-1",
+      }),
+    );
+
+    const activeImpl = {
+      ...makeRun("agent-i1", "impl", "ws-1"),
+      ticketId: "T-1",
+    };
+    assert.throws(
+      () =>
+        assertCanDelegate([activeImpl], "review", limits, "parent", {
+          ticketId: "T-1",
+          existingTicket: makeTicket(),
+          targetWorkspaceId: "ws-1",
+        }),
+      /仍有运行中的 impl 写者/,
+    );
+
+    const otherWorkspaceImpl = makeRun("agent-i2", "impl", "ws-2");
+    assert.doesNotThrow(() =>
+      assertCanDelegate([otherWorkspaceImpl], "review", limits, "parent", {
+        ticketId: "T-1",
+        existingTicket: makeTicket({ workspaceId: "ws-1" }),
+        targetWorkspaceId: "ws-1",
+      }),
     );
   });
 
@@ -163,43 +279,16 @@ describe("assertCanDelegate", () => {
     );
     assert.throws(
       () =>
-        assertCanDelegate([], "research", limits, "parent", {
+        assertCanDelegate([], "review", limits, "parent", {
           ticketId: "T-1",
           existingTicket: makeTicket({ status: "suspended" }),
         }),
       /已挂起/,
     );
   });
-
-  it("rejects re-delegating a role that already has a session", () => {
-    const ticket = makeTicket({
-      sessions: {
-        impl: {
-          agentId: "agent-impl",
-          profile: baseProfile,
-          workspaceId: "ws-1",
-          consecutiveFailures: 0,
-        },
-      },
-    });
-    assert.throws(
-      () =>
-        assertCanDelegate([], "impl", limits, "parent", {
-          ticketId: "T-1",
-          existingTicket: ticket,
-        }),
-      /改用 route_resume 续办/,
-    );
-    assert.doesNotThrow(() =>
-      assertCanDelegate([], "research", limits, "parent", {
-        ticketId: "T-1",
-        existingTicket: ticket,
-      }),
-    );
-  });
 });
 
-describe("assertTicketNotTerminal and assertReviewDispatchGate", () => {
+describe("assertTicketNotTerminal and assertWithinConcurrencyLimit", () => {
   it("rejects completed and suspended tickets", () => {
     assert.throws(
       () => assertTicketNotTerminal(makeTicket({ status: "completed" })),
@@ -211,283 +300,113 @@ describe("assertTicketNotTerminal and assertReviewDispatchGate", () => {
     );
   });
 
-  it("blocks a second review while any review runs in the same workspace", () => {
-    const runs = [makeRun("agent-review-a", "review", "ws-1")];
-    assert.throws(
-      () => assertReviewDispatchGate(makeTicket(), runs, undefined, false),
-      /需等待当前审查结束后再发起复审/,
-    );
-    assert.throws(
-      () => assertReviewDispatchGate(makeTicket(), runs, "agent-review-a", false),
-      /需等待当前审查结束后再发起复审/,
-    );
-  });
-
-  it("rejects recreate while the old review session is still running", () => {
-    const runs = [makeRun("agent-review-a", "review", "ws-1")];
-    assert.throws(
-      () => assertReviewDispatchGate(makeTicket(), runs, "agent-review-a", true),
-      /请先停止旧审查会话后再传 recreate: true 重建/,
-    );
-  });
-
-  it("requires a ticket workspace", () => {
-    assert.throws(
-      () => assertReviewDispatchGate(makeTicket({ workspaceId: undefined }), [], undefined, false),
-      /缺少 impl 托管工作区/,
-    );
-  });
-
-  it("blocks review while an impl writer runs in the same workspace", () => {
-    const runs = [makeRun("agent-impl", "impl", "ws-1")];
-    assert.throws(
-      () => assertReviewDispatchGate(makeTicket(), runs, undefined, false),
-      /agent-impl/,
-    );
-  });
-
-  it("allows impl runs in another workspace", () => {
-    const runs = [makeRun("agent-impl", "impl", "ws-2")];
-    assert.doesNotThrow(() => assertReviewDispatchGate(makeTicket(), runs, undefined, false));
-  });
-});
-
-describe("assertWithinConcurrencyLimit", () => {
-  it("counts only runs of the same parentAgentId", () => {
+  it("counts only runs of the same parentAgentId and same role", () => {
     const runs = [
       makeRun("agent-r1", "research", undefined, "orch-a"),
-      makeRun("agent-p1", "plan", undefined, "orch-a"),
-      makeRun("agent-r2", "research", undefined, "orch-b"),
+      makeRun("agent-r2", "research", undefined, "orch-a"),
+      makeRun("agent-r3", "research", undefined, "orch-b"),
     ];
     assert.throws(
       () => assertWithinConcurrencyLimit(runs, "research", limits, "orch-a"),
-      /只读.*2\/2/,
+      /research 并发已达上限：活跃 2\/2/,
     );
     assert.doesNotThrow(() => assertWithinConcurrencyLimit(runs, "research", limits, "orch-b"));
-    assert.doesNotThrow(() => assertWithinConcurrencyLimit(runs, "impl", limits, "orch-a"));
+    assert.doesNotThrow(() => assertWithinConcurrencyLimit(runs, "plan", limits, "orch-a"));
   });
 });
 
 describe("assertCanResume", () => {
-  it("rejects recreate while the old session is still running", () => {
-    const runs = [makeRun("agent-impl", "impl", "ws-1")];
+  it("forbids resuming review sessions and directs callers to route_delegate", () => {
     assert.throws(
       () =>
         assertCanResume(
           makeTicket(),
-          "impl",
-          runs,
+          makeSession("agent-review", "review", { workspaceId: "ws-1" }),
+          [],
           limits,
           "parent",
-          "agent-impl",
-          true,
-          "ws-1",
         ),
-      /仍在运行中，请先等待结束或 cancel_agent 后再传 recreate: true 重建/,
-    );
-  });
-
-  it("applies caller limits when reusing another orchestrator's active session", () => {
-    const full = [
-      makeRun("agent-r1", "research", undefined, "orch-other"),
-      makeRun("agent-p1", "plan", undefined, "parent"),
-      makeRun("agent-p2", "plan", undefined, "parent"),
-    ];
-    assert.throws(
-      () =>
-        assertCanResume(
-          makeTicket(),
-          "research",
-          full,
-          limits,
-          "parent",
-          "agent-r1",
-          false,
-          undefined,
-        ),
-      /只读活跃 2\/2/,
+      /审查会话禁止续聊.*route_delegate/,
     );
   });
 
   it("rejects completed and suspended tickets", () => {
+    const implSession = makeSession("agent-impl", "impl", { workspaceId: "ws-1" });
     assert.throws(
-      () =>
-        assertCanResume(
-          makeTicket({ status: "completed" }),
-          "impl",
-          [],
-          limits,
-          "parent",
-          "agent-impl",
-          false,
-          "ws-1",
-        ),
+      () => assertCanResume(makeTicket({ status: "completed" }), implSession, [], limits, "parent"),
       /已清理完成/,
     );
     assert.throws(
-      () =>
-        assertCanResume(
-          makeTicket({ status: "suspended" }),
-          "impl",
-          [],
-          limits,
-          "parent",
-          "agent-impl",
-          false,
-          "ws-1",
-        ),
+      () => assertCanResume(makeTicket({ status: "suspended" }), implSession, [], limits, "parent"),
       /已挂起/,
     );
   });
 
-  it("rejects the review role with routing guidance", () => {
+  it("blocks impl resume while a review or another impl runs on the same ticket or workspace", () => {
+    const implSession = makeSession("agent-impl", "impl", { workspaceId: "ws-1" });
     assert.throws(
       () =>
         assertCanResume(
           makeTicket(),
-          "review",
-          [],
+          implSession,
+          [makeRun("agent-review", "review", "ws-1")],
           limits,
           "parent",
-          "agent-review",
-          false,
-          undefined,
         ),
-      /route_review/,
+      /仍有 review 运行中/,
     );
-  });
-
-  it("blocks impl resume while a review runs in the same workspace", () => {
-    const runs = [makeRun("agent-review", "review", "ws-1")];
     assert.throws(
       () =>
         assertCanResume(
           makeTicket(),
-          "impl",
-          runs,
+          implSession,
+          [{ ...makeRun("agent-other", "impl", "ws-1"), ticketId: "T-1" }],
           limits,
           "parent",
-          "agent-impl",
-          false,
-          "ws-1",
-        ),
-      /同工作区仍有 review 运行中/,
-    );
-  });
-
-  it("checks workspace exclusion against the target workspace", () => {
-    const runs = [makeRun("agent-review", "review", "ws-session")];
-    assert.throws(
-      () =>
-        assertCanResume(
-          makeTicket({ workspaceId: "ws-ticket" }),
-          "impl",
-          runs,
-          limits,
-          "parent",
-          "agent-impl",
-          false,
-          "ws-session",
-        ),
-      /同工作区仍有 review 运行中/,
-    );
-    assert.doesNotThrow(() =>
-      assertCanResume(
-        makeTicket({ workspaceId: "ws-ticket" }),
-        "impl",
-        runs,
-        limits,
-        "parent",
-        "agent-impl",
-        false,
-        "ws-other",
-      ),
-    );
-  });
-
-  it("keeps impl exclusion when the ticket has no workspace", () => {
-    const runs = [{ ...makeRun("agent-other", "impl"), ticketId: "T-1" }];
-    assert.throws(
-      () =>
-        assertCanResume(
-          makeTicket({ workspaceId: undefined }),
-          "impl",
-          runs,
-          limits,
-          "parent",
-          "agent-impl",
-          false,
-          undefined,
         ),
       /另一运行中的 impl/,
     );
   });
 
-  it("blocks impl resume when another impl of the same ticket is running", () => {
-    const runs = [{ ...makeRun("agent-other", "impl", "ws-1"), ticketId: "T-1" }];
-    assert.throws(
-      () =>
-        assertCanResume(
-          makeTicket(),
-          "impl",
-          runs,
-          limits,
-          "parent",
-          "agent-impl",
-          false,
-          "ws-1",
-        ),
-      /另一运行中的 impl/,
-    );
-  });
-
-  it("skips the concurrency check when reusing the caller's active session", () => {
+  it("exempts concurrency limit only when reusing the caller's own active session", () => {
     const runs = [
-      makeRun("agent-r1", "research"),
-      makeRun("agent-p1", "plan"),
-      makeRun("agent-impl", "impl", "ws-1"),
+      makeRun("agent-r1", "research", undefined, "parent"),
+      makeRun("agent-r2", "research", undefined, "parent"),
     ];
     assert.doesNotThrow(() =>
       assertCanResume(
         makeTicket(),
-        "research",
+        makeSession("agent-r1", "research"),
         runs,
         limits,
         "parent",
-        "agent-r1",
-        false,
-        undefined,
       ),
     );
-  });
-
-  it("applies the concurrency check when the session is not active", () => {
-    const runs = [makeRun("agent-r1", "research"), makeRun("agent-p1", "plan")];
     assert.throws(
       () =>
         assertCanResume(
           makeTicket(),
-          "research",
+          makeSession("agent-idle", "research"),
           runs,
           limits,
           "parent",
-          "agent-gone",
-          false,
-          undefined,
         ),
-      /只读.*2\/2/,
+      /research 并发已达上限：活跃 2\/2/,
     );
-    assert.doesNotThrow(() =>
-      assertCanResume(
-        makeTicket(),
-        "impl",
-        [],
-        limits,
-        "parent",
-        "agent-gone",
-        false,
-        "ws-1",
-      ),
+    const otherOwnerRuns = [
+      makeRun("agent-r0", "research", undefined, "orch-other"),
+      ...runs,
+    ];
+    assert.throws(
+      () =>
+        assertCanResume(
+          makeTicket(),
+          makeSession("agent-r0", "research"),
+          otherOwnerRuns,
+          limits,
+          "parent",
+        ),
+      /research 并发已达上限：活跃 2\/2/,
     );
   });
 });
@@ -554,24 +473,28 @@ describe("filterStatusView", () => {
   });
 });
 
-describe("resolveResumeProfile", () => {
-  it("locks the existing profile when no upgrade is requested", () => {
-    assert.equal(resolveResumeProfile(baseProfile, {}), baseProfile);
+describe("resolveUpgradeProfile", () => {
+  it("returns undefined when no upgrade is requested", () => {
+    assert.equal(resolveUpgradeProfile(baseProfile, {}), undefined);
   });
 
-  it("rejects model or provider changes without explicit approval", () => {
+  it("rejects model or provider changes without explicit approval and approvedUpgrade without target", () => {
     assert.throws(
-      () => resolveResumeProfile(baseProfile, { targetModel: "other/model" }),
+      () => resolveUpgradeProfile(baseProfile, { targetModel: "other/model" }),
       /approvedUpgrade: true/,
     );
     assert.throws(
-      () => resolveResumeProfile(baseProfile, { targetProvider: "codex", approvedUpgrade: false }),
+      () => resolveUpgradeProfile(baseProfile, { targetProvider: "codex", approvedUpgrade: false }),
       /approvedUpgrade: true/,
+    );
+    assert.throws(
+      () => resolveUpgradeProfile(baseProfile, { approvedUpgrade: true }),
+      /targetModel 或 targetProvider/,
     );
   });
 
   it("applies approved model and provider upgrades", () => {
-    const upgraded = resolveResumeProfile(baseProfile, {
+    const upgraded = resolveUpgradeProfile(baseProfile, {
       targetModel: "other/model",
       targetProvider: "codex",
       approvedUpgrade: true,

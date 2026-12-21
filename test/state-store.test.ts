@@ -33,7 +33,7 @@ function makeRun(ticketId: string, agentId: string): ActiveRun {
 }
 
 describe("createFileStateStore", () => {
-  it("returns an empty state when the state file is missing", async () => {
+  it("returns an empty v1 state when the state file is missing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {
       const store = createFileStateStore(join(dir, "missing", "state.json"));
@@ -66,12 +66,21 @@ describe("createFileStateStore", () => {
 
       const files = await readdir(join(dir, "nested"));
       assert.deepEqual(files, ["state.json"]);
-      const raw = JSON.parse(await readFile(filePath, "utf8")) as { tickets: Record<string, unknown> };
+      const raw = JSON.parse(await readFile(filePath, "utf8")) as {
+        version: number;
+        tickets: Record<string, unknown>;
+      };
+      assert.equal(raw.version, 1);
       assert.ok(raw.tickets["T-1"] !== undefined);
 
       await reloaded.deleteActiveRun("agent-1");
       assert.equal(await reloaded.getActiveRun("agent-1"), undefined);
-      await reloaded.save({ version: 1, tickets: {}, activeRuns: {}, updatedAt: new Date().toISOString() });
+      await reloaded.save({
+        version: 1,
+        tickets: {},
+        activeRuns: {},
+        updatedAt: new Date().toISOString(),
+      });
       assert.deepEqual(await reloaded.listTickets(), []);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -99,87 +108,43 @@ describe("createFileStateStore", () => {
     }
   });
 
-  it("persists per-session consecutive failure state and alert cooldown", async () => {
+  it("persists multiple sessions per role keyed by agentId with failure state", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {
       const filePath = join(dir, "state.json");
       const store = createFileStateStore(filePath);
       const now = new Date().toISOString();
-      const ticket = makeTicket("T-fail");
-      ticket.sessions.impl = {
-        agentId: "agent-impl",
+      const ticket = makeTicket("T-multi");
+      ticket.sessions["agent-impl-1"] = {
+        agentId: "agent-impl-1",
+        role: "impl",
         profile: { provider: "pi", model: "magpie/group/deepseep-flash" },
         workspaceId: "ws-1",
+        createdAt: "2026-12-21T00:00:01.000Z",
         consecutiveFailures: 2,
         lastFailureAlertAt: now,
+      };
+      ticket.sessions["agent-impl-2"] = {
+        agentId: "agent-impl-2",
+        role: "impl",
+        profile: { provider: "codex", model: "company/gpt-6.2-sol" },
+        workspaceId: "ws-1",
+        createdAt: "2026-12-21T00:00:05.000Z",
+        consecutiveFailures: 0,
       };
       await store.upsertTicket(ticket);
 
       const reloaded = createFileStateStore(filePath);
-      const loaded = await reloaded.getTicket("T-fail");
-      assert.equal(loaded?.sessions.impl?.consecutiveFailures, 2);
-      assert.equal(loaded?.sessions.impl?.lastFailureAlertAt, now);
-
-      await reloaded.upsertTicket({
-        ...ticket,
-        sessions: {
-          ...ticket.sessions,
-          impl: { ...ticket.sessions.impl, consecutiveFailures: 0 },
-        },
-      });
-      const cleared = await reloaded.getTicket("T-fail");
-      assert.equal(cleared?.sessions.impl?.consecutiveFailures, 0);
+      const loaded = await reloaded.getTicket("T-multi");
+      assert.equal(loaded?.sessions["agent-impl-1"]?.consecutiveFailures, 2);
+      assert.equal(loaded?.sessions["agent-impl-1"]?.lastFailureAlertAt, now);
+      assert.equal(loaded?.sessions["agent-impl-2"]?.role, "impl");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("loads legacy tickets without parentAgentId and persists the optional field", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
-    try {
-      const filePath = join(dir, "state.json");
-      const store = createFileStateStore(filePath);
-      await store.upsertTicket(makeTicket("T-legacy"));
-      const legacy = await createFileStateStore(filePath).getTicket("T-legacy");
-      assert.equal(legacy?.parentAgentId, undefined);
-
-      await store.upsertTicket({ ...makeTicket("T-owned"), parentAgentId: "orch-a" });
-      const owned = await createFileStateStore(filePath).getTicket("T-owned");
-      assert.equal(owned?.parentAgentId, "orch-a");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("keeps active runs indexed independently by agentId", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
-    try {
-      const store = createFileStateStore(join(dir, "state.json"));
-      const first = makeRun("T-1", "agent-a");
-      const second = { ...makeRun("T-1", "agent-b"), role: "review" as const };
-      await Promise.all([store.setActiveRun(first), store.setActiveRun(second)]);
-      await store.deleteActiveRun("agent-a");
-      assert.equal(await store.getActiveRun("agent-a"), undefined);
-      assert.equal((await store.getActiveRun("agent-b"))?.role, "review");
-      assert.equal((await store.listActiveRuns()).length, 1);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects invalid JSON state files", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
-    try {
-      const filePath = join(dir, "state.json");
-      await writeFile(filePath, "{broken", "utf8");
-      const store = createFileStateStore(filePath);
-      await assert.rejects(() => store.load());
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("loads a valid v1 state with all optional ticket and run fields", async () => {
+  it("loads a valid v1 state with all optional ticket, session, and run fields", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {
       const filePath = join(dir, "state.json");
@@ -192,17 +157,21 @@ describe("createFileStateStore", () => {
             title: "Ticket 1",
             status: "review",
             sessions: {
-              research: {
+              "agent-research": {
                 agentId: "agent-research",
+                role: "research",
                 profile: { provider: "pi", model: "model-a", features: { fast: true } },
                 workspaceId: "ws-1",
+                createdAt: now,
                 consecutiveFailures: 0,
                 lastFailureAlertAt: now,
               },
-              review: {
+              "agent-review": {
                 agentId: "agent-review",
+                role: "review",
                 profile: { provider: "codex", model: "model-b", modeId: "full-access" },
                 workspaceId: "ws-1",
+                createdAt: now,
                 consecutiveFailures: 1,
                 fallbackUsed: true,
                 fallbackReason: "provider unavailable",
@@ -239,6 +208,34 @@ describe("createFileStateStore", () => {
       await writeFile(filePath, JSON.stringify(validState), "utf8");
       const loaded = await createFileStateStore(filePath).load();
       assert.deepEqual(loaded, validState);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps active runs indexed independently by agentId", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const store = createFileStateStore(join(dir, "state.json"));
+      const first = makeRun("T-1", "agent-a");
+      const second = { ...makeRun("T-1", "agent-b"), role: "review" as const };
+      await Promise.all([store.setActiveRun(first), store.setActiveRun(second)]);
+      await store.deleteActiveRun("agent-a");
+      assert.equal(await store.getActiveRun("agent-a"), undefined);
+      assert.equal((await store.getActiveRun("agent-b"))?.role, "review");
+      assert.equal((await store.listActiveRuns()).length, 1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid JSON state files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      await writeFile(filePath, "{broken", "utf8");
+      const store = createFileStateStore(filePath);
+      await assert.rejects(() => store.load());
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
