@@ -20,6 +20,7 @@ import {
 } from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
+import type { FusionService } from "./fusion.ts";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
 import type { ActiveRun, RouterRole, SessionFailureKind, TicketSession } from "./types";
 import type { RouterPaseoAccessor, RouterWatchdog } from "./watchdog";
@@ -32,6 +33,7 @@ export interface RouterHookDependencies {
   watchdog: RouterWatchdog;
   tools: AgentToolDefinition[];
   paseoAccessor: RouterPaseoAccessor;
+  fusionService?: FusionService;
 }
 
 interface MetadataCarrier {
@@ -330,6 +332,12 @@ export function registerRouterHooks(
       const session = ticket?.sessions[agent.id];
 
       if (outcome.kind === "completed") {
+        await deps.fusionService?.recordTurn({
+          ticketId,
+          agentId: agent.id,
+          now,
+          outcome: "completed",
+        });
         await deps.stateStore.update((state) => {
           const currentTicket = state.tickets[ticketId];
           delete state.activeRuns[agent.id];
@@ -371,6 +379,12 @@ export function registerRouterHooks(
         return;
       }
       if (outcome.kind === "canceled") {
+        await deps.fusionService?.recordTurn({
+          ticketId,
+          agentId: agent.id,
+          now,
+          outcome: "canceled",
+        });
         await deps.stateStore.update((state) => {
           const currentTicket = state.tickets[ticketId];
           delete state.activeRuns[agent.id];
@@ -399,6 +413,12 @@ export function registerRouterHooks(
       }
 
       const outcomeErrorText = formatOutcomeError(outcome.error);
+      await deps.fusionService?.recordTurn({
+        ticketId,
+        agentId: agent.id,
+        now,
+        outcome: "failed",
+      });
       let failure = classifyTurnFailure(outcomeErrorText, "");
       const consecutiveFailures =
         (session?.consecutiveFailures ?? existing?.consecutiveFailures ?? 0) + 1;

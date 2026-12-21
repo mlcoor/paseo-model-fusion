@@ -24,6 +24,7 @@ import {
   transitionTicketStatus,
 } from "./policy";
 import { buildDelegatedPrompt } from "./prompts";
+import type { FusionService } from "./fusion.ts";
 import {
   buildRoleCandidates,
   evaluateProfileAvailability,
@@ -33,7 +34,8 @@ import {
   type ProviderUsageListLike,
 } from "../shared/quota";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
-import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { resolveCollaborationModeFromMetadata, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
 import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types";
@@ -45,6 +47,7 @@ type WorkspaceHandle = ReturnType<RouterPaseo["workspaces"]["ref"]>;
 export interface RouterToolDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
   stateStore: RouterStateStore;
+  fusionService?: FusionService;
   paseoAccessor: RouterPaseoAccessor;
   ensureReconciled: (paseo: RouterPaseo) => Promise<void>;
 }
@@ -94,11 +97,16 @@ function toAgentConfig(profile: RoleProfile) {
   };
 }
 
-function routerTags(ticketId: string, role: RouterRole): Record<string, string> {
+function routerTags(
+  ticketId: string,
+  role: RouterRole,
+  mode: RouterCollaborationMode,
+): Record<string, string> {
   return {
     [ROUTER_LABELS.delegated]: "true",
     [ROUTER_LABELS.ticket]: ticketId,
     [ROUTER_LABELS.role]: role,
+    [ROUTER_LABELS.collaborationMode]: mode,
   };
 }
 
@@ -121,10 +129,11 @@ interface CreateRouterAgentInput {
   prompt: string;
   profile: RoleProfile;
   workspaceId: string;
+  collaborationMode: RouterCollaborationMode;
 }
 
 async function createRouterAgent(input: CreateRouterAgentInput): Promise<string> {
-  const tags = routerTags(input.ticketId, input.role);
+  const tags = routerTags(input.ticketId, input.role, input.collaborationMode);
   // Use workspace-scoped create so the SDK includes placement.workspaceId;
   // paseo.agents.create omits workspaceId and lets daemon bind to parent's workspace.
   const handle = await input.paseo.workspaces.ref(input.workspaceId).agents.create({
@@ -226,6 +235,7 @@ interface CreateAgentWithFallbackInput {
   candidates: readonly RoleProfile[];
   minRemainingQuotaPct: number;
   priorTried: readonly RoleProfile[];
+  collaborationMode: RouterCollaborationMode;
   fallbackReasonHint?: string;
 }
 
@@ -278,6 +288,7 @@ async function createAgentWithFallback(
       prompt: input.prompt,
       profile,
       workspaceId: input.workspaceId,
+      collaborationMode: input.collaborationMode,
     });
     const triedProfiles = uniqueProfiles(input.priorTried);
     const fallbackUsed = triedProfiles.length > 0;
@@ -314,6 +325,7 @@ async function createAgentWithFallback(
         prompt: input.prompt,
         profile,
         workspaceId: input.workspaceId,
+        collaborationMode: input.collaborationMode,
       });
       const triedProfiles = uniqueProfiles([
         ...input.priorTried,
@@ -438,6 +450,27 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     .describe("Role that selects the provider, model, mode, and concurrency limit.");
   const ticketIdSchema = z.string().min(1).describe("Ticket identifier.");
 
+  const resolveTicketMode = async (input: {
+    ticketId: string;
+    existingTicket: TicketRecord | undefined;
+    settings: RouterSettings;
+    metadata: Readonly<Record<string, unknown>>;
+  }): Promise<RouterCollaborationMode> => {
+    if (deps.fusionService === undefined) {
+      if (input.existingTicket !== undefined) return "classic";
+      return resolveCollaborationModeFromMetadata(
+        input.settings.collaborationMode,
+        input.metadata,
+      );
+    }
+    return deps.fusionService.resolveTicketMode({
+      ticketId: input.ticketId,
+      hasRouteTicket: input.existingTicket !== undefined,
+      defaultMode: input.settings.collaborationMode,
+      sourceMetadata: input.metadata,
+    });
+  };
+
   const routeDelegateTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.delegate,
     title: "Delegate ticket",
@@ -483,6 +516,12 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           await deps.ensureReconciled(context.paseo);
           const settings = await readSettings(deps.settings);
           const existingTicket = await deps.stateStore.getTicket(input.ticketId);
+          const collaborationMode = await resolveTicketMode({
+            ticketId: input.ticketId,
+            existingTicket,
+            settings,
+            metadata: context.agent.metadata,
+          });
           const title = input.title ?? existingTicket?.title;
           if (title === undefined) {
             throw new Error(`新建工单 ${input.ticketId} 时必须提供 title`);
@@ -582,6 +621,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             candidates: candidatePlan.candidates,
             minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
             priorTried: candidatePlan.priorTried,
+            collaborationMode,
             ...(candidatePlan.fallbackReasonHint !== undefined
               ? { fallbackReasonHint: candidatePlan.fallbackReasonHint }
               : {}),
@@ -640,6 +680,20 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             state.activeRuns[agentId] = run;
             return ticket;
           });
+          if (deps.fusionService !== undefined) {
+            await deps.fusionService.bindSession({
+              ticketId: input.ticketId,
+              role: input.role,
+              agentId,
+              workspaceId,
+              profile: created.profile,
+              parentAgentId: context.agent.id,
+              now,
+              defaultMode: settings.collaborationMode,
+              sourceMetadata: context.agent.metadata,
+              creationId: agentId,
+            });
+          }
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
@@ -647,6 +701,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               agentId,
               workspaceId,
               profile: created.profile,
+              collaborationMode,
               fallbackUsed: created.fallbackUsed,
               ...(created.fallbackReason !== undefined
                 ? { fallbackReason: created.fallbackReason }
@@ -863,6 +918,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               cleanedAt: now,
             };
           });
+          if (deps.fusionService !== undefined) {
+            await deps.fusionService.deleteTicket(input.ticketId);
+          }
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
