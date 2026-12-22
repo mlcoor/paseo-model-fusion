@@ -15,8 +15,10 @@ import {
   readWorktreeEntries,
 } from "./cleanup.ts";
 import {
+  RE_REVIEW_REASONS,
   assertCanResume,
   assertDelegateGate,
+  assertReviewReason,
   assertWithinConcurrencyLimit,
   filterStatusView,
   findLatestRoleSession,
@@ -662,6 +664,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     input: z.object({
       ticketId: ticketIdSchema,
       role: roleSchema,
+      reReviewReason: z.enum(RE_REVIEW_REASONS).optional().describe(
+        "仅用于例外复审。常规只审一轮，普通修复由主控核验。复审须在 prompt 中写明具体风险和范围。",
+      ),
       title: z
         .string()
         .min(1)
@@ -756,6 +761,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             };
           }
 
+          if (input.role === "review") assertReviewReason(existingTicket, input.reReviewReason);
           assertWithinConcurrencyLimit(runs, input.role, settings.limits, context.agent.id);
 
           const candidatePlan = buildDelegateCandidatePlan(settings, input.role, existingTicket, {

@@ -31,7 +31,7 @@
 
 ### 工具参数签名
 
-- `route_delegate`：`{ ticketId, role, title?, prompt, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider? }`
+- `route_delegate`：`{ ticketId, role, title?, prompt, reReviewReason?, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider? }`
 - `route_resume`：`{ agentId, prompt }`
 - `route_cleanup` 接收 `{ ticketId, targetBranch, dryRun? }`。所属主控在整票验收后调用，`dryRun: true` 只做预检。无独立工作区时保留 `targetBranch` 参数以兼容原调用格式，工具只核验并归档本票已停止的子会话，保留共享工作区和分支。独立工作区仍需通过合并及干净检查。单次回合结束只释放运行占位，保留后续续聊、审查和修复所需的资源。
 - `route_status`：`{ ticketId?, scope?, includeCompleted? }`（`scope` 默认 `mine`，`includeCompleted` 默认 `false`）
@@ -56,7 +56,8 @@
 
 - **分角色并发上限**：`limits.maxConcurrentByRole`（`research` / `plan` / `impl` / `review`）按主控（`parentAgentId`）和角色分别独立计数。
 - **并发上限豁免**：`route_resume` 仅当目标 `agentId` 已处于运行中且 `parentAgentId` 等于调用方时跳过并发检查；其余新建或唤醒空闲会话均计入上限。
-- **工作区互斥**：同工单或同工作区全局保持单 `impl` 写者独占与 `impl` / `review` 写审互斥；允许多个只读 `review` 会话在同一工作区并行运行。
+- **工作区互斥**：同工单或同工作区全局保持单 `impl` 写者独占与 `impl` / `review` 写审互斥；单个实现 worktree 同时只允许一个审查。不同 worktree 和主工作区的独立审查仍可并行。
+- 常规只审一轮。普通修复由主控核验差异和测试。例外复审须传 `reReviewReason` 并在提示中说明范围，可选 `blocking_risk`（阻断风险仍存）、`scope_changed`（范围实质变化）、`incomplete`（上轮无有效结论）、`user_requested`（用户明确要求）。
 - **worktree 审查轮次上限**：仅当 `role === "review"` 且工单拥有独立 `impl` worktree（`ticket.workspaceId !== undefined`）时，每次审查委派递增 `reviewRounds`；达到 `limits.maxReviewRounds` 时拒绝新审查并将工单置为不可解锁的 `suspended`（仅允许 `route_cleanup`）。在主工作区（无 `impl` worktree）直接发起的独立审查不受代码层上限拦截。
 
 ### `route_status` 过滤规则
@@ -87,7 +88,7 @@
 | `limits` | `maxConcurrentByRole.plan` | `3` | 单主控同时活跃的规划子会话上限 |
 | `limits` | `maxConcurrentByRole.impl` | `5` | 单主控同时活跃的实现子会话上限 |
 | `limits` | `maxConcurrentByRole.review` | `5` | 单主控同时活跃的审查子会话上限 |
-| `limits` | `maxReviewRounds` | `2` | 单个 `impl` worktree 的审查轮数上限，达到后挂起工单 |
+| `limits` | `maxReviewRounds` | `2` | 单个 `impl` worktree 常规一轮，例外复审计入上限，超限请求触发挂起 |
 | `limits` | `minRemainingQuotaPct` | `0` | 配额回退阈值（0–100），剩余配额 `<=` 该值视为耗尽 |
 | `watchdog` | `enabled` | `true` | 是否启用看门狗巡检 |
 | `watchdog` | `pollIntervalMinutes` | `2` | 看门狗巡检间隔（分钟） |

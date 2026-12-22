@@ -4,6 +4,7 @@ import {
   assertCanDelegate,
   assertCanResume,
   assertDelegateGate,
+  assertReviewReason,
   assertTicketNotTerminal,
   assertWithinConcurrencyLimit,
   countActiveByRole,
@@ -231,15 +232,30 @@ describe("assertCanDelegate and assertDelegateGate", () => {
     );
   });
 
-  it("allows parallel read-only reviews on the same workspace while blocking review during active impl", () => {
+  it("requires a reason for subsequent worktree reviews and leaves ordinary fixes alone", () => {
+    const context = { ticketId: "T-1", existingTicket: makeTicket({ reviewRounds: 1 }) };
+    assertReviewReason(makeTicket(), undefined);
+    assert.throws(() => assertReviewReason(context.existingTicket, undefined), /reReviewReason/);
+    assertDelegateGate([], "impl", context);
+    assertReviewReason(context.existingTicket, "blocking_risk");
+    assertReviewReason(context.existingTicket, "user_requested");
+  });
+
+  it("serializes reviews per implementation worktree and preserves shared workspace concurrency", () => {
     const activeReview = {
       ...makeRun("agent-v1", "review", "ws-1"),
       ticketId: "T-1",
     };
+    assert.throws(() => assertCanDelegate([activeReview], "review", limits, "parent", {
+      ticketId: "T-1", existingTicket: makeTicket(),
+    }), /正在审查/);
+    assertCanDelegate([activeReview], "review", limits, "parent", {
+      ticketId: "T-2", existingTicket: makeTicket({ ticketId: "T-2", workspaceId: "ws-2" }),
+    });
     assert.doesNotThrow(() =>
       assertCanDelegate([activeReview], "review", limits, "parent", {
         ticketId: "T-1",
-        existingTicket: makeTicket(),
+        existingTicket: makeTicket({ workspaceId: undefined }),
         targetWorkspaceId: "ws-1",
       }),
     );

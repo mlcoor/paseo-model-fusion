@@ -30,6 +30,8 @@ export interface UpgradeProfileRequest {
   approvedUpgrade?: boolean;
 }
 
+export const RE_REVIEW_REASONS = ["blocking_risk", "scope_changed", "incomplete", "user_requested"] as const;
+
 export interface DelegateCheckContext {
   ticketId: string;
   existingTicket?: TicketRecord;
@@ -128,6 +130,14 @@ export function isWorktreeReviewExhausted(
   return ticket.reviewRounds >= limits.maxReviewRounds;
 }
 
+export function assertReviewReason(
+  ticket: TicketRecord | undefined,
+  reason: (typeof RE_REVIEW_REASONS)[number] | undefined,
+): void {
+  if (!ticket?.workspaceId || ticket.reviewRounds === 0 || reason) return;
+  throw new Error("常规审查只做一轮。普通修复由主控核验差异和测试。仅特殊情况可传 reReviewReason 并在提示中说明复审范围。");
+}
+
 export function assertDelegateGate(
   runs: ActiveRun[],
   role: RouterRole,
@@ -152,6 +162,12 @@ export function assertDelegateGate(
     return;
   }
   if (role === "review") {
+    const ticket = context.existingTicket;
+    if (ticket?.workspaceId !== undefined) {
+      const reviewing = runs.some((run) => run.role === "review" &&
+        (run.ticketId === ticket.ticketId || run.workspaceId === ticket.workspaceId));
+      if (reviewing) throw new Error(`工单 ${ticket.ticketId} 正在审查，请等待本轮结果`);
+    }
     const writer = runs.find((run) => {
       if (run.role !== "impl") return false;
       if (run.ticketId === context.ticketId) return true;

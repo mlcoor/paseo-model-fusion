@@ -51,7 +51,7 @@ const NUMBER_FIELD_DEFS = [
   { key: "limits.maxConcurrentByRole.plan", label: "规划并发上限", hint: "单主控同时活跃的 plan 子会话数", integer: true },
   { key: "limits.maxConcurrentByRole.impl", label: "实现并发上限", hint: "单主控同时活跃的 impl 子会话数", integer: true },
   { key: "limits.maxConcurrentByRole.review", label: "审查并发上限", hint: "单主控同时活跃的 review 子会话数", integer: true },
-  { key: "limits.maxReviewRounds", label: "worktree 审查上限", hint: "单个实现 worktree 达到此次数后挂起工单", integer: true },
+  { key: "limits.maxReviewRounds", label: "worktree 审查上限", hint: "每个实现 worktree 常规只审一轮，例外复审计入上限", integer: true },
   { key: "limits.minRemainingQuotaPct", label: "配额回退阈值（%）", hint: "剩余配额 ≤ 此值时自动切换备用模型（0 表示用尽时切换）", integer: false, allowZero: true, max: 100 },
   { key: "watchdog.pollIntervalMinutes", label: "轮询间隔（分钟）", hint: "看门狗巡检活跃运行的周期", integer: false },
   { key: "watchdog.silenceTimeoutMinutes", label: "静默超时（分钟）", hint: "超过后触发静默告警", integer: false },
