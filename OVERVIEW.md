@@ -40,7 +40,7 @@ No separate accounts or API keys are required beyond the providers already confi
 ### Controlling routing instructions
 
 - **Default injection**: Enabled by default (`autoInstructions: true`) for new interactive sessions whose provider supports `appendSystemPrompt`.
-- **Composer selector (Off, Classic, Fusion by default)**: Overrides per-session instructions metadata without reloading the plugin. In drafts and new workspaces, toggling before sending the first message takes effect when the session opens. In already-open sessions, the override applies the next time the session opens.
+- **Composer selector** offers Off, Classic, and Fusion (default). Drafts and new workspaces use the selection from the first message. In existing sessions, routing tools check the saved mode on each call. A removable reminder on the next message prompts the agent to check the mode. Switching modes sends no message and leaves running tasks alone.
 - **Slash command**: `/paseo-model-routing [task]` immediately injects the current routing instructions into an existing attachment-free session and queues the optional task prompt.
 
 ## Capabilities, settings, data, permissions, and limits

@@ -111,6 +111,12 @@
 
 「路由指引」提供关闭、Classic 路由、Fusion 协作（默认）三档。关闭时保留手动工具，新工单按 Classic 处理；Classic 自动注入指引；Fusion 额外显示新工单活动。会话选择一次写入 `instructions` 和 `collaborationMode` 两个元数据字段，选择全局默认档时同时清除覆盖。委派子会话隐藏选择器。指引在会话打开时注入；已有工单保持原模式。
 
+已有会话切档保存后，`route_delegate` 与 `route_resume` 在执行前校验调用者的当前模式。关闭时拒绝自动派发和续聊。仅当用户明确要求手动路由时，主控才可传 `manual: true`。该参数由主控声明，插件无法独立验证用户意图。
+
+切档后输入框为下一条消息附加「同步路由指引」提醒。提醒可移除，连续切换共用一条，附件不携带具体档位或授权。主控用 `route_status({ modeOnly: true })` 查询当前档位，无需读取工单。开启后缺少指引时可加 `includeInstructions: true` 获取全文。关闭时仅返回简短说明，解除本插件的自动委派与等待要求。普通回合无需轮询。
+
+切档不重启会话、不改写历史系统提示，也不单独发消息。移除提醒后，模型可能仍引用历史指引，工具校验继续生效。缓存命中由模型服务决定。
+
 ### 斜杠命令 `/paseo-model-routing`
 
 客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-routing`）、`context: "agent"`。执行时通过 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中记录 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" })`。`args` 非空时拼为路由指引加任务说明，为空时追加一句“请简短确认已加载模型路由指引，并等待下一步任务”。

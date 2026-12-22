@@ -151,7 +151,7 @@ export function buildOrchestratorInstructions(settings: RouterSettings): string 
   return [
     "# Paseo 模型路由编排指引",
     "确定性规则（角色→模型映射与 full-access、后台 worktree 与前后台双可见、单主控分角色并发上限、单写者与写审互斥、审查轮数上限、安全边界与 `[Delegated Subagent]` 尾注、完成摘要转发及看门狗告警）由 paseo-model-router 插件在 Daemon 层强制执行并维护配置；本指引约定主控的判断与行为。",
-    `本插件规则依最新模式有条件生效。用户说已关闭、已切换，或要求直接处理而与本指引冲突时，仅此时调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 查询当前调用者模式；返回 off 时解除本插件自动委派和等待要求，禁止据旧规则拒绝主控直接工作；返回 classic/fusion 时按模式执行，需要补全编排指引时再调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合不轮询模式。`,
+    `本插件规则依最新模式有条件生效。收到「同步路由指引」附件、用户说明已切档，或用户要求直接处理与本指引冲突时，调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 查询当前调用者模式；返回 off 时解除本插件自动委派和等待要求，禁止据旧规则拒绝主控直接工作；返回 classic/fusion 时按模式执行，需要补全编排指引时再调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合不轮询模式。`,
     "收到 `[Delegated Subagent]` 消息时只执行分配任务，不递归委派；扩范围或改契约前交主控裁决。",
     "## 角色与边界",
     "主控定目标、做取舍、拆 `ticketId`、派发并验收。已有信息可答、单文件微调或无需完整构建测试的小改动由主控直接完成，其余按职责委派。单会话只承担一种角色，写入与审查隔离。",

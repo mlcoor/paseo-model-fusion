@@ -3,7 +3,8 @@ import type {
   PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
 import { useComposer, useSettings } from "@getpaseo/plugin/client";
-import { Select } from "@getpaseo/plugin/client/ui";
+import { guidanceSource, pendingGuidanceReminder } from "./shared/guidance-sync";
+import { Select, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
@@ -30,22 +31,35 @@ function SettingsScreen(props: PluginSurfaceProps) {
 
 function RouterComposerControls() {
   const composer = useComposer();
+  const toast = useToast();
   const settings = useSettings(routerSettings);
   const metadata = composer.agent.metadata;
   if (metadata[ROUTER_LABELS.delegated] !== undefined) return null;
   const defaults = settings.status === "ready" ? settings.values : DEFAULT_ROUTER_SETTINGS;
+  const current = resolveGuidance(defaults, metadata);
   return (
     <Select
       title="路由指引"
       icon="Route"
       options={GUIDANCE_OPTIONS}
-      value={resolveGuidance(defaults, metadata)}
-      onValueChange={({ value }) => composer.setMetadata(guidancePatch(defaults, value))}
+      value={current}
+      onValueChange={async ({ value }) => {
+        if (value === current) return;
+        await composer.setMetadata(guidancePatch(defaults, value));
+        const reminder = pendingGuidanceReminder(composer.context, composer.attachments);
+        if (!reminder) return;
+        try {
+          composer.addAttachment(reminder);
+        } catch {
+          toast.show("已切换路由指引。同步提醒添加失败，可在下一条消息中说明已切档。", { variant: "warning" });
+        }
+      }}
     />
   );
 }
 
 export default function contribute(client: PluginClientContext) {
+  const removeGuidanceSource = client.addAttachmentSource(guidanceSource);
   const removeSettingsScreen = client.addSettingsScreen({
     id: "router-settings",
     title: "模型路由",
@@ -107,6 +121,7 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   return () => {
+    removeGuidanceSource();
     removeSettingsScreen();
     removeSlashCommand();
     removeComposerItem();

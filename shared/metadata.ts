@@ -1,5 +1,6 @@
 import {
   COLLABORATION_MODE_LABELS,
+  type RouterGuidanceMode,
   ROUTER_LABELS,
   resolveCollaborationModeFromMetadata,
   resolveInstructionsEnabled,
@@ -8,7 +9,11 @@ import {
 import { toggleCollaborationModeOverride, type RouterSettings } from "./settings.ts";
 
 type GuidanceDefaults = Pick<RouterSettings, "autoInstructions" | "collaborationMode">;
-export type GuidanceMode = "off" | GuidanceDefaults["collaborationMode"];
+export type GuidanceMode = RouterGuidanceMode;
+
+export function allowsRouting(mode: GuidanceMode, manual: boolean | undefined) {
+  return mode !== "off" || manual === true;
+}
 
 export const GUIDANCE_OPTIONS = [
   { value: "off", label: "关闭", description: "仅保留手动路由工具" },

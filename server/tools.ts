@@ -36,7 +36,7 @@ import {
   type ProviderUsageListLike,
 } from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
-import { resolveGuidance } from "../shared/metadata.ts";
+import { allowsRouting, resolveGuidance } from "../shared/metadata.ts";
 import { buildGuidanceModeQuery, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
@@ -662,7 +662,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         return await runExclusive(async () => {
           const settings = await readSettings(deps.settings);
           const guidance = resolveGuidance(settings, context.agent.metadata);
-          if (guidance === "off" && input.manual !== true) {
+          if (!allowsRouting(guidance, input.manual)) {
             return {
               isError: true,
               text: `当前调用者的路由指引为关闭（off），已停用自动派发，未创建任何子会话或工作区。请由主控直接处理当前任务；仅当用户明确要求委派时，才可显式手动调用 ${ROUTER_TOOL_NAMES.delegate}({ ..., manual: true })，或先用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对当前模式。`,
@@ -953,7 +953,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         return await runExclusive(async () => {
           const settings = await readSettings(deps.settings);
           const guidance = resolveGuidance(settings, context.agent.metadata);
-          if (guidance === "off" && input.manual !== true) {
+          if (!allowsRouting(guidance, input.manual)) {
             return {
               isError: true,
               text: `当前调用者的路由指引为关闭（off），已停用自动续聊，未向任何子会话发送消息。请由主控直接处理当前任务；仅当用户明确要求续聊时，才可显式手动调用 ${ROUTER_TOOL_NAMES.resume}({ ..., manual: true })。`,
