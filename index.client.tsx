@@ -4,7 +4,7 @@ import type {
 } from "@getpaseo/plugin/client";
 import { useComposer, useSettings } from "@getpaseo/plugin/client";
 import { guidanceSource, pendingGuidanceReminder } from "./shared/guidance-sync";
-import { Select, useToast } from "@getpaseo/plugin/client/ui";
+import { Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
@@ -23,7 +23,7 @@ import {
   DEFAULT_ROUTER_SETTINGS,
   routerSettings,
 } from "./shared/settings";
-import { GUIDANCE_OPTIONS, guidancePatch, resolveGuidance } from "./shared/metadata";
+import { guidancePatch, resolveGuidance } from "./shared/metadata";
 
 function SettingsScreen(props: PluginSurfaceProps) {
   return <RouterSettingsScreen {...props} />;
@@ -36,16 +36,15 @@ function RouterComposerControls() {
   const metadata = composer.agent.metadata;
   if (metadata[ROUTER_LABELS.delegated] !== undefined) return null;
   const defaults = settings.status === "ready" ? settings.values : DEFAULT_ROUTER_SETTINGS;
-  const current = resolveGuidance(defaults, metadata);
+  const enabled = resolveGuidance(defaults, metadata) === "on";
   return (
-    <Select
+    <Toggle
       title="Fusion 协作"
       icon="Route"
-      options={GUIDANCE_OPTIONS}
-      value={current}
+      value={enabled}
       onValueChange={async ({ value }) => {
-        if (value === current) return;
-        await composer.setMetadata(guidancePatch(defaults, value));
+        if (value === enabled) return;
+        await composer.setMetadata(guidancePatch(defaults, value ? "on" : "off"));
         const reminder = pendingGuidanceReminder(composer.context, composer.attachments);
         if (!reminder) return;
         try {

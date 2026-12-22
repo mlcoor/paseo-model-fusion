@@ -7,7 +7,7 @@
 ## 目录结构
 
 - `index.server.ts`：服务端组合根，注册配置、附件搜索 RPC 与 hook，注入工具、协作服务与看门狗依赖，管理生命周期。
-- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型协作` 注册设置页面，注册 `/paseo-model-fusion` 斜杠命令、输入框「Fusion 协作」选择器、切档提醒附件源与右侧 Explorer 协作侧边栏。
+- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型协作` 注册设置页面，注册 `/paseo-model-fusion` 斜杠命令、输入框「Fusion 协作」开关、切档提醒附件源与右侧 Explorer 协作侧边栏。
 - `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `autoInstructions`、`limits` 与 `watchdog`。
 - `client/activity/`：右侧 Explorer 协作侧边栏视图、客户端本地时间线追踪与按工单聚合逻辑。
 - `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与 `DEFAULT_ROUTER_SETTINGS` 默认值。

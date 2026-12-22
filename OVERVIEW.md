@@ -40,7 +40,7 @@ No separate accounts or API keys are required beyond the providers already confi
 ### Controlling collaboration guidance
 
 - **Default injection**: Enabled by default (`autoInstructions: true`) for new interactive sessions whose provider supports `appendSystemPrompt`.
-- **Composer selector** offers On (default) and Off. Drafts and new workspaces use the selection from the first message. In existing sessions, delegation and resume tools check the saved state on each call. A removable reminder on the next message prompts the agent to check the state via `fusion_status({ modeOnly: true })`. Switching states sends no message and leaves running tasks alone.
+- **Composer toggle** switches between On (highlighted, default) and Off. Drafts and new workspaces use the selection from the first message. In existing sessions, delegation and resume tools check the saved state on each call. A removable reminder on the next message prompts the agent to check the state via `fusion_status({ modeOnly: true })`. Switching states sends no message and leaves running tasks alone.
 - **Slash command**: `/paseo-model-fusion [task]` immediately injects the current collaboration instructions into an existing attachment-free session and queues the optional task prompt.
 
 ## Capabilities, settings, data, permissions, and limits
@@ -49,7 +49,7 @@ No separate accounts or API keys are required beyond the providers already confi
 
 - **Agent tools**: `fusion_delegate`, `fusion_resume`, `fusion_status`, `fusion_cleanup`, and `fusion_steer` for leads; `fusion_report` for delegates; `fusion_ask_lead` for non-review delegates.
 - **Server hooks**: `agent.open.before`, `agent.turn.before`, `agent.turn.after`, `agent.close.after`, `agent.archive.after`.
-- **Client UI**: Host settings screen (`Settings > Plugins > Model Fusion`), composer selector (`Fusion 协作`), `/paseo-model-fusion` slash command, and a workspace Explorer sidebar panel (`Fusion 协作`) toggled from a composer pill or Command Center item.
+- **Client UI**: Host settings screen (`Settings > Plugins > Model Fusion`), composer toggle (`Fusion 协作`), `/paseo-model-fusion` slash command, and a workspace Explorer sidebar panel (`Fusion 协作`) toggled from a composer pill or Command Center item.
 
 ### Host settings
 
@@ -76,5 +76,5 @@ No separate accounts or API keys are required beyond the providers already confi
 - For tickets with a dedicated implementation worktree, reaching `maxReviewRounds` suspends the ticket until manual intervention (only `fusion_cleanup` remains permitted).
 - Switching model or provider via `fusion_delegate` requires `approvedUpgrade: true` with `targetModel` or `targetProvider`, except when stepping through configured `roleFallbacks` with `useFallback: true`.
 - Forwarded turn summaries are truncated at 3,500 characters.
-- `/paseo-model-fusion` is available only in existing sessions without attachments; use the composer selector for drafts, new workspaces, and sessions with attachments.
+- `/paseo-model-fusion` is available only in existing sessions without attachments; use the composer toggle for drafts, new workspaces, and sessions with attachments.
 - `fusion_cleanup` aborts without force-deleting if the worktree has uncommitted or untracked files, is on a detached HEAD, still has active runs or busy agents, or has not been merged into the target branch.

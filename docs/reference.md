@@ -110,7 +110,7 @@
 
 状态文件保存在 `~/.paseo/plugin-data/paseo-model-fusion/state.json` 与 `fusion-state.json`，插件不修改 `~/.paseo/config.json`。状态格式为 `version: 1`，读取时使用 Zod `strictObject` 严格校验，未知版本或损坏文件会直接报错并保留原文件不覆盖。
 
-### 默认启用协作指引（`autoInstructions`）与输入框选择器
+### 默认启用协作指引（`autoInstructions`）与输入框开关
 
 `autoInstructions` 为布尔开关，默认开启（`true`）。交互会话（`agent.open.before` 中 `purpose === "interactive"` 且未带委派标签）打开时：
 
@@ -118,7 +118,7 @@
 - 当请求声明 `capabilities.appendSystemPrompt` 时，由 `resolveInstructionsEnabled(settings.autoInstructions, request.metadata["paseo-model-fusion.instructions"])` 决定是否追加 `buildOrchestratorInstructions(settings)`：`true` 强制开启、`false` 强制关闭、`null` 或缺省沿用全局 `autoInstructions`。插件不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
 - 指引中的工具名、分角色并发上限、审查轮数、看门狗阈值与回报长度全部来自 `shared/instructions.ts` 常量与当前配置。
 
-输入框「Fusion 协作」选择器提供「开启（默认）」与「关闭」两档。选择全局默认档时清除会话元数据覆盖，委派子会话隐藏选择器。所有新派工单（包括关闭状态下用户显式要求传 `manual: true` 手动派发的工单）统一按 Fusion 协作模型运行。
+输入框「Fusion 协作」开关提供「开启（默认，高亮）」与「关闭（不高亮）」两档，点击直接切换。切回全局默认档时清除会话元数据覆盖，委派子会话隐藏开关。所有新派工单（包括关闭状态下用户显式要求传 `manual: true` 手动派发的工单）统一按 Fusion 协作模型运行。
 
 已有会话切档保存后，`fusion_delegate` 与 `fusion_resume` 在执行前校验调用者的当前状态。关闭时拒绝自动派发和续聊；仅当用户明确要求手动委派时，主控才可传 `manual: true`。该参数由主控声明，插件无法独立验证用户意图。
 
@@ -130,4 +130,4 @@
 
 客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-fusion`）、`context: "agent"`。执行时通过 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中记录 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" })`。`args` 非空时拼为协作指引加任务说明，为空时追加一句“请简短确认已加载模型协作指引，并等待下一步任务”。
 
-已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景使用输入框「Fusion 协作」选择器。命令名需避免与外部同名 Skill 冲突。
+已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景使用输入框「Fusion 协作」开关。命令名需避免与外部同名 Skill 冲突。

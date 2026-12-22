@@ -48,7 +48,7 @@ Daemon 看门狗在启动时自动对账活跃运行，并按配置周期巡检�
 ### 控制协作指引
 
 - **默认自动注入**：`autoInstructions` 默认开启，新建支持 `appendSystemPrompt` 的交互会话时自动注入编排指引。
-- **输入框选择器**提供「开启」「关闭」两档，默认开启。草稿和新工作区从首条消息开始应用；已有会话切换保存后，委派与续聊工具按最新状态校验，输入框自动为下一条消息添加可移除的「同步协作指引」附件提醒主控查询最新状态。切档本身不发送消息，也不中断正在执行的任务。
+- **输入框开关**点击即可在「开启」（高亮，默认）与「关闭」（不高亮）间切换。草稿和新工作区从首条消息开始应用；已有会话切换保存后，委派与续聊工具按最新状态校验，输入框自动为下一条消息添加可移除的「同步协作指引」附件提醒主控查询最新状态。切档本身不发送消息，也不中断正在执行的任务。
 - **斜杠命令**：在已打开的无附件会话中输入 `/paseo-model-fusion [任务说明]`，立即注入当前主机配置对应的编排指引并排队执行任务。
 
 ## 能力、配置、数据与限制
@@ -57,7 +57,7 @@ Daemon 看门狗在启动时自动对账活跃运行，并按配置周期巡检�
 
 - **Agent 工具**：主控使用 `fusion_delegate`、`fusion_resume`、`fusion_status`、`fusion_cleanup`、`fusion_steer`；委派搭档使用 `fusion_report`，非审查搭档还可使用 `fusion_ask_lead` 请求裁决。
 - **服务端 Hook**：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`。
-- **客户端界面**：主机级设置页面（**设置 > 插件 > 模型协作**）、输入框「Fusion 协作」选择器、`/paseo-model-fusion` 斜杠命令以及右侧边栏「Fusion 协作」面板。
+- **客户端界面**：主机级设置页面（**设置 > 插件 > 模型协作**）、输入框「Fusion 协作」开关、`/paseo-model-fusion` 斜杠命令以及右侧边栏「Fusion 协作」面板。
 
 ### 主机配置项
 
@@ -84,5 +84,5 @@ Daemon 看门狗在启动时自动对账活跃运行，并按配置周期巡检�
 - 对带有独立 `impl` worktree 的工单，审查次数达到 `maxReviewRounds` 后工单转为挂起（`suspended`）交人工介入（仅放行 `fusion_cleanup`）。
 - 通过 `fusion_delegate` 显式更换模型或 Provider 时需传入 `approvedUpgrade: true` 及 `targetModel` 或 `targetProvider`；通过 `useFallback: true` 按配置的备用列表顺延切换时无需额外授权。
 - 自动转发给父主控的末轮摘要超过 3,500 字时会被截断。
-- `/paseo-model-fusion` 仅适用于已打开且无附件的会话；草稿页、新建工作区页与带附件会话请使用输入框「Fusion 协作」选择器。
+- `/paseo-model-fusion` 仅适用于已打开且无附件的会话；草稿页、新建工作区页与带附件会话请使用输入框「Fusion 协作」开关。
 - 当 worktree 存在未提交改动、未跟踪文件、处于 detached HEAD、仍有活跃任务或运行中 Agent，或分支尚未合入目标分支时，`fusion_cleanup` 会直接中止且不强制删除。
