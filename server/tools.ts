@@ -37,7 +37,7 @@ import {
 } from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import { resolveGuidance } from "../shared/metadata.ts";
-import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { buildGuidanceModeQuery, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
@@ -612,7 +612,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     name: ROUTER_TOOL_NAMES.delegate,
     title: "Delegate ticket",
     description:
-      "Asynchronously create a fresh role-specific agent session for a ticket (initial work, each independent review, post-review fixes, fallback, or approved model upgrades); returns immediately after dispatch, and the orchestrator waits for the completion callback.",
+      "Asynchronously create a fresh role-specific agent session for a ticket (initial work, each independent review, post-review fixes, fallback, or approved model upgrades); returns immediately after dispatch, and the orchestrator waits for the completion callback. When the latest guidance mode for this caller is off, dispatch is rejected before any side effect; explicit manual routing remains available only when the user explicitly requests delegation and the call passes manual: true.",
     input: z.object({
       ticketId: ticketIdSchema,
       role: roleSchema,
@@ -643,6 +643,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         .min(1)
         .optional()
         .describe("Provider to use after an approved upgrade."),
+      manual: z
+        .boolean()
+        .optional()
+        .describe("Confirm an explicit user-requested manual delegation when guidance mode is off."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
@@ -656,8 +660,15 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         | undefined;
       try {
         return await runExclusive(async () => {
-          await deps.ensureReconciled(context.paseo);
           const settings = await readSettings(deps.settings);
+          const guidance = resolveGuidance(settings, context.agent.metadata);
+          if (guidance === "off" && input.manual !== true) {
+            return {
+              isError: true,
+              text: `当前调用者的路由指引为关闭（off），已停用自动派发，未创建任何子会话或工作区。请由主控直接处理当前任务；仅当用户明确要求委派时，才可显式手动调用 ${ROUTER_TOOL_NAMES.delegate}({ ..., manual: true })，或先用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对当前模式。`,
+            };
+          }
+          await deps.ensureReconciled(context.paseo);
           const existingTicket = await deps.stateStore.getTicket(input.ticketId);
           const title = input.title ?? existingTicket?.title;
           if (title === undefined) {
@@ -927,17 +938,28 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     name: ROUTER_TOOL_NAMES.resume,
     title: "Resume session",
     description:
-      "Asynchronously send a tightly coupled follow-up prompt to an existing non-review delegated session by agentId; prefer route_delegate for fresh sessions, reviews, post-review fixes, fallback, or upgrades.",
+      "Asynchronously send a tightly coupled follow-up prompt to an existing non-review delegated session by agentId; prefer route_delegate for fresh sessions, reviews, post-review fixes, fallback, or upgrades. When the latest guidance mode for this caller is off, automatic resume is rejected before sending unless the user explicitly requests it and the call passes manual: true.",
     input: z.object({
       agentId: z.string().min(1).describe("Agent ID of the existing delegated session to resume."),
       prompt: z.string().min(1).describe("Follow-up prompt for the existing session."),
+      manual: z
+        .boolean()
+        .optional()
+        .describe("Confirm an explicit user-requested manual resume when guidance mode is off."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
       try {
         return await runExclusive(async () => {
-          await deps.ensureReconciled(context.paseo);
           const settings = await readSettings(deps.settings);
+          const guidance = resolveGuidance(settings, context.agent.metadata);
+          if (guidance === "off" && input.manual !== true) {
+            return {
+              isError: true,
+              text: `当前调用者的路由指引为关闭（off），已停用自动续聊，未向任何子会话发送消息。请由主控直接处理当前任务；仅当用户明确要求续聊时，才可显式手动调用 ${ROUTER_TOOL_NAMES.resume}({ ..., manual: true })。`,
+            };
+          }
+          await deps.ensureReconciled(context.paseo);
           const state = await deps.stateStore.load();
           const located = findSessionByAgentId(state, input.agentId);
           if (located === undefined) {
@@ -1170,7 +1192,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const routeStatusTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.status,
     title: "Routing status",
-    description: "Report routing status for one ticket or all tickets.",
+    description:
+      "Report routing status for one ticket or all tickets. With modeOnly: true, only read the caller agent's latest guidance mode from its metadata plus global defaults and return no ticket data; pass includeInstructions: true to also receive the full orchestration instructions when guidance is enabled.",
     input: z.object({
       ticketId: ticketIdSchema.optional().describe("Ticket to inspect; omit to list all tickets."),
       scope: z
@@ -1181,10 +1204,28 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         .boolean()
         .default(false)
         .describe("Include cleaned-up tickets in the list view."),
+      modeOnly: z
+        .boolean()
+        .default(false)
+        .describe("Only read this caller's current guidance mode; ignores ticket filters and returns no tickets."),
+      includeInstructions: z
+        .boolean()
+        .optional()
+        .describe("When modeOnly is true and guidance is enabled, also return the full orchestration instructions."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
       try {
+        if (input.modeOnly) {
+          const settings = await readSettings(deps.settings);
+          const mode = resolveGuidance(settings, context.agent.metadata);
+          return {
+            text: JSON.stringify({
+              agentId: context.agent.id,
+              ...buildGuidanceModeQuery(mode, settings, input.includeInstructions === true),
+            }),
+          };
+        }
         const state = await deps.stateStore.load();
         if (input.ticketId !== undefined) {
           const ticket = state.tickets[input.ticketId];

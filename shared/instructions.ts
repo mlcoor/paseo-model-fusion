@@ -34,6 +34,14 @@ export const COLLABORATION_MODE_LABELS: Readonly<Record<RouterCollaborationMode,
   classic: "Classic 路由",
 };
 
+export type RouterGuidanceMode = "off" | RouterCollaborationMode;
+
+export const GUIDANCE_MODE_LABELS: Readonly<Record<RouterGuidanceMode, string>> = {
+  off: "关闭",
+  classic: COLLABORATION_MODE_LABELS.classic,
+  fusion: COLLABORATION_MODE_LABELS.fusion,
+};
+
 export function resolveCollaborationModeFromMetadata(
   defaultMode: RouterCollaborationMode,
   metadata: Readonly<Record<string, unknown>>,
@@ -143,6 +151,7 @@ export function buildOrchestratorInstructions(settings: RouterSettings): string 
   return [
     "# Paseo 模型路由编排指引",
     "确定性规则（角色→模型映射与 full-access、后台 worktree 与前后台双可见、单主控分角色并发上限、单写者与写审互斥、审查轮数上限、安全边界与 `[Delegated Subagent]` 尾注、完成摘要转发及看门狗告警）由 paseo-model-router 插件在 Daemon 层强制执行并维护配置；本指引约定主控的判断与行为。",
+    `本插件规则依最新模式有条件生效。用户说已关闭、已切换，或要求直接处理而与本指引冲突时，仅此时调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 查询当前调用者模式；返回 off 时解除本插件自动委派和等待要求，禁止据旧规则拒绝主控直接工作；返回 classic/fusion 时按模式执行，需要补全编排指引时再调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合不轮询模式。`,
     "收到 `[Delegated Subagent]` 消息时只执行分配任务，不递归委派；扩范围或改契约前交主控裁决。",
     "## 角色与边界",
     "主控定目标、做取舍、拆 `ticketId`、派发并验收。已有信息可答、单文件微调或无需完整构建测试的小改动由主控直接完成，其余按职责委派。单会话只承担一种角色，写入与审查隔离。",
@@ -160,6 +169,30 @@ export function buildOrchestratorInstructions(settings: RouterSettings): string 
     `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或需新阶段推进时直接用 ${ROUTER_TOOL_NAMES.delegate} 新派子会话接手（仅紧耦合追问才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt })）。若子会话因输出截断（\`max_output_tokens\`）失败，禁止对原会话续聊，${truncationRecovery}。由接手者结合 \`git status\`、\`git diff\` 与候选计划核对剩余工作。`,
     `- **回报长度**：子会话最终回报控制在 ${formatReportLimitText()}，不贴大段源码或日志。`,
   ].join("\n\n");
+}
+
+export function buildGuidanceModeQuery(
+  mode: RouterGuidanceMode,
+  settings: RouterSettings,
+  includeInstructions: boolean,
+): { mode: RouterGuidanceMode; modeQuery: string; modeInstructions?: string } {
+  if (mode === "off") {
+    return {
+      mode,
+      modeQuery: `当前路由指引为关闭（off）：解除 paseo-model-router 的自动委派和等待要求，主控可直接处理；${ROUTER_TOOL_NAMES.delegate} / ${ROUTER_TOOL_NAMES.resume} 仅保留用户显式要求时的手动路由（需显式传 manual: true），旧指引不得触发自动派发。`,
+    };
+  }
+  if (!includeInstructions) {
+    return {
+      mode,
+      modeQuery: `当前路由指引为${GUIDANCE_MODE_LABELS[mode]}，按模式执行编排指引；如需补全完整编排指引，调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。`,
+    };
+  }
+  return {
+    mode,
+    modeQuery: `当前路由指引为${GUIDANCE_MODE_LABELS[mode]}，按模式执行编排指引。`,
+    modeInstructions: buildOrchestratorInstructions(settings),
+  };
 }
 
 export function buildSlashCommandPrompt(settings: RouterSettings, args: string): string {
