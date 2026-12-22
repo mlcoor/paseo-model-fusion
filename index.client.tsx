@@ -161,13 +161,14 @@ function RouterComposerControls(props: PluginComposerItemProps) {
           />
           <Text style={[styles.sheetLabel, { color: colors.foreground }]}>路由指引</Text>
         </View>
-        <Switch
-          value={enabled}
-          disabled={instructionsPending}
-          onValueChange={(value) => void applyInstructions(value)}
-          trackColor={{ false: colors.surface2, true: colors.accent }}
-          thumbColor={colors.foreground}
-        />
+        <View pointerEvents="none">
+          <Switch
+            value={enabled}
+            disabled={instructionsPending}
+            trackColor={{ false: colors.surface2, true: colors.accent }}
+            thumbColor={colors.foreground}
+          />
+        </View>
       </Pressable>
       <Pressable
         accessibilityRole="switch"
@@ -190,13 +191,14 @@ function RouterComposerControls(props: PluginComposerItemProps) {
             {COLLABORATION_MODE_LABELS.fusion}
           </Text>
         </View>
-        <Switch
-          value={fusionEnabled}
-          disabled={modePending}
-          onValueChange={(value) => void applyMode(value)}
-          trackColor={{ false: colors.surface2, true: colors.accent }}
-          thumbColor={colors.foreground}
-        />
+        <View pointerEvents="none">
+          <Switch
+            value={fusionEnabled}
+            disabled={modePending}
+            trackColor={{ false: colors.surface2, true: colors.accent }}
+            thumbColor={colors.foreground}
+          />
+        </View>
       </Pressable>
     </View>
   );

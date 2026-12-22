@@ -19,7 +19,7 @@ import { useActivitySnapshot } from "./useActivitySnapshot";
 
 export interface ActivityViewProps extends PluginHostProps {
   leadAgentId: string | null;
-  openAgent(agentId: string): void;
+  openAgent(agentId: string, hostId: string): void;
   compact?: boolean;
 }
 
@@ -36,7 +36,7 @@ export function ActivityRowView(props: {
   row: ActivityRow;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  onOpen(agentId: string): void;
+  onOpen(agentId: string, hostId: string): void;
   showDetails: boolean;
 }) {
   const { row, nowMs, colors, onOpen, showDetails } = props;
@@ -67,7 +67,7 @@ export function ActivityRowView(props: {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={formatRowActionText(row)}
-            onPress={() => onOpen(row.sessionRef)}
+            onPress={() => onOpen(row.sessionRef, row.hostId)}
             style={({ pressed }) => [
               styles.rowAction,
               { backgroundColor: pressed ? colors.surface2 : colors.surface0, borderColor: colors.border },
@@ -149,7 +149,7 @@ export function ActivityStrip(props: {
   rows: readonly ActivityRow[];
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  onOpen(agentId: string): void;
+  onOpen(agentId: string, hostId: string): void;
   onViewAll(): void;
 }) {
   const { rows, nowMs, colors, onOpen, onViewAll } = props;
@@ -181,7 +181,7 @@ export function ActivityStrip(props: {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={formatRowActionText(row)}
-            onPress={() => onOpen(row.sessionRef)}
+            onPress={() => onOpen(row.sessionRef, row.hostId)}
           >
             <Text style={[styles.stripAction, { color: colors.accent }]}>
               {formatRowActionText(row)}
@@ -213,8 +213,8 @@ export function ActivityView(props: ActivityViewProps) {
     [detailAgentId, rows],
   );
   const openAgent = useCallback(
-    (agentId: string) => {
-      props.openAgent(agentId);
+    (agentId: string, hostId: string) => {
+      props.openAgent(agentId, hostId);
     },
     [props],
   );

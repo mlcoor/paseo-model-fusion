@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaseoAgentTimelineEvent } from "@getpaseo/client";
-import { useAgent, useAgents, useHosts, usePaseo } from "@getpaseo/plugin/client";
-import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { useAgents, useHosts, usePaseo } from "@getpaseo/plugin/client";
 import {
   isLeadEnabledForFusion,
   safeModelLabel,
@@ -13,16 +11,20 @@ import {
   type ActivityRow,
   type ActivitySnapshot,
   type ActivitySummary,
+  type FusionAgentLike,
 } from "./model.ts";
 import type { RouterCollaborationMode, RouterRole } from "../../shared/settings.ts";
 import {
-  createActivityTracker,
   type ActivityTimelineSource,
-  type ActivityTracker,
   type SessionActivityView,
   type TimelineRefetchResult,
   type TimelineSubscriptionHandle,
 } from "./tracker.ts";
+import {
+  acquireActivityTracker,
+  releaseActivityTracker,
+  type ActivityRegistryEntry,
+} from "./registry.ts";
 
 export interface UseActivitySnapshotInput {
   defaultMode: RouterCollaborationMode;
@@ -35,23 +37,23 @@ export interface ActivitySnapshotState {
   summary: ActivitySummary;
 }
 
-interface TimelineAgentHandle {
-  readonly timeline: {
-    subscribe(handler: (event: PaseoAgentTimelineEvent) => void): {
-      readonly ready: Promise<void>;
-      release(): Promise<void>;
-    };
-    refetch(options?: {
-      direction?: "tail";
-      limit?: number;
-      wholeTurns?: boolean;
-      projection?: "projected";
-    }): Promise<TimelineRefetchResult>;
-  };
+interface ResolvedSidekick {
+  hostId: string;
+  agentId: string;
+  ticketId: string;
+  role: RouterRole;
+  model: string | null;
+  createdAt: string;
+  status: string;
+  attentionReason: "finished" | "error" | "permission" | null | undefined;
+  lastActivityAt: string;
+  pendingPermissions: number;
 }
 
 interface RawAgentSnapshot {
   id: string;
+  parentAgentId?: string | null;
+  hostId?: string;
   workspaceId?: string;
   model: string | null;
   createdAt: string;
@@ -78,68 +80,29 @@ interface AgentSnapshotSource {
   }) => void): () => void;
 }
 
-interface ResolvedSidekick {
-  agentId: string;
-  ticketId: string;
-  role: RouterRole;
-  model: string | null;
-  createdAt: string;
-  status: string;
-  attentionReason: "finished" | "error" | "permission" | null | undefined;
-  lastActivityAt: string;
-  pendingPermissions: number;
-}
-
-function toFusionAgent(
-  agent: RawAgentSnapshot,
-  parentAgentId: string,
-  hostId: string,
-): PluginAgentSnapshot & {
-  lastActivityAt: string;
-  pendingPermissionCount: number;
-  archivedAt: string | null;
-} {
-  const labels = agent.labels ?? {};
-  const metadata = agent.metadata ?? {};
+function toFusionAgent(agent: RawAgentSnapshot, hostId: string): FusionAgentLike {
   return {
-    ref: { kind: "agent", key: JSON.stringify([hostId, agent.id]), hostId, id: agent.id },
-    hostId,
-    workspace: {
-      kind: "workspace",
-      key: JSON.stringify([hostId, agent.workspaceId ?? ""]),
-      hostId,
-      id: agent.workspaceId ?? "",
-    },
-    parentAgent: null,
     id: agent.id,
-    workspaceId: agent.workspaceId ?? "",
-    provider: "",
-    status: agent.status as PluginAgentSnapshot["status"],
-    backgroundWork: { count: 0 },
-    background: false,
+    parentAgentId: agent.parentAgentId ?? null,
     createdAt: agent.createdAt,
-    updatedAt: agent.updatedAt,
-    lastActivityAt: agent.updatedAt,
-    title: agent.title,
-    cwd: "",
+    status: agent.status,
     model: agent.model,
-    currentModeId: null,
-    thinkingOptionId: null,
+    labels: agent.labels ?? {},
+    metadata: agent.metadata ?? {},
+    lastActivityAt: agent.updatedAt,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
-    parentAgentId,
-    labels,
-    metadata: metadata as Record<string, JsonValue>,
-    pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
     archivedAt: agent.archivedAt ?? null,
   };
 }
 
 function toResolvedSidekick(
   entry: ReturnType<typeof selectFusionSidekicks>[number],
+  hostId: string,
 ): ResolvedSidekick {
-  const agent = entry.agent as ReturnType<typeof toFusionAgent>;
+  const agent = entry.agent;
   return {
+    hostId,
     agentId: agent.id,
     ticketId: entry.ticketId,
     role: entry.role,
@@ -148,12 +111,7 @@ function toResolvedSidekick(
     status: agent.status,
     attentionReason: agent.attentionReason ?? null,
     lastActivityAt: agent.lastActivityAt,
-    pendingPermissions:
-      agent.pendingPermissionCount > 0
-        ? agent.pendingPermissionCount
-        : agent.attentionReason === "permission"
-          ? 1
-          : 0,
+    pendingPermissions: agent.attentionReason === "permission" ? 1 : 0,
   };
 }
 
@@ -163,10 +121,11 @@ function buildSnapshot(
 ): Pick<ActivitySnapshot, "rows" | "connection"> {
   const rows: ActivityRow[] = sortRows(
     sessions.map((session) => ({
+      hostId: session.hostId,
       ticketRef: session.ticketId,
       ticketShort: shortTicketRef(session.ticketId),
       sessionRef: session.agentId,
-      sessionGeneration: session.agentId,
+      sessionGeneration: `${session.hostId}:${session.startedAt}`,
       role: session.role,
       modelLabel: session.modelLabel,
       startedAt: session.startedAt,
@@ -182,18 +141,36 @@ function buildSnapshot(
   return { rows, connection: connected ? "live" : "interrupted" };
 }
 
+function toTrackerAgent(sidekick: ResolvedSidekick) {
+  return {
+    hostId: sidekick.hostId,
+    agentId: sidekick.agentId,
+    ticketId: sidekick.ticketId,
+    role: sidekick.role,
+    modelLabel: safeModelLabel(sidekick.model),
+    startedAt: sidekick.createdAt,
+    agentStatus: sidekick.status,
+    pendingPermissions: sidekick.pendingPermissions,
+    attentionReason: sidekick.attentionReason,
+    lastActivityAt: sidekick.lastActivityAt,
+  };
+}
+
 export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySnapshotState {
   const hosts = useHosts();
   const paseo = usePaseo();
-  const leadAgent = useAgent(input.leadAgentId ?? "");
-  const directChildRefs = useAgents(
+  const allRefs = useAgents(
     input.leadAgentId === null
       ? { where: () => false }
-      : { where: (agent) => agent.parentAgentId === input.leadAgentId },
+      : {
+          hosts: [input.hostId],
+          where: (agent) =>
+            agent.hostId === input.hostId && agent.parentAgentId === input.leadAgentId,
+        },
   );
   const streamIdRef = useRef(`client-${Math.random().toString(36).slice(2, 10)}`);
   const revisionRef = useRef(0);
-  const trackerRef = useRef<ActivityTracker | null>(null);
+  const entryRef = useRef<ActivityRegistryEntry | null>(null);
   const [rawAgents, setRawAgents] = useState<readonly RawAgentSnapshot[]>([]);
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>(() => ({
     streamId: streamIdRef.current,
@@ -254,48 +231,34 @@ export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySn
   }, [paseo]);
 
   const directChildIds = useMemo(
-    () => new Set(directChildRefs.map((ref) => ref.id)),
-    [directChildRefs],
+    () => new Set(allRefs.map((ref) => ref.id)),
+    [allRefs],
   );
-  const agents = useMemo<readonly PluginAgentSnapshot[]>(() => {
-    const result: PluginAgentSnapshot[] = [];
-    if (leadAgent !== null) result.push(leadAgent);
-    if (input.leadAgentId === null) return result;
+  const agents = useMemo<readonly FusionAgentLike[]>(() => {
+    if (input.leadAgentId === null || input.hostId.length === 0) return [];
+    const result: FusionAgentLike[] = [];
     for (const rawAgent of rawAgents) {
       if (!directChildIds.has(rawAgent.id)) continue;
-      result.push(toFusionAgent(rawAgent, input.leadAgentId, input.hostId));
+      result.push(toFusionAgent(rawAgent, input.hostId));
     }
     return result;
-  }, [directChildIds, input.hostId, input.leadAgentId, leadAgent, rawAgents]);
+  }, [directChildIds, input.hostId, input.leadAgentId, rawAgents]);
 
   const sidekicks = useMemo<readonly ResolvedSidekick[]>(() => {
     if (input.leadAgentId === null) return [];
     if (!isLeadEnabledForFusion(input.leadAgentId, agents, input.defaultMode)) return [];
-    return selectFusionSidekicks(input.leadAgentId, agents).map(toResolvedSidekick);
-  }, [agents, input.defaultMode, input.leadAgentId]);
-
-  const connectedRef = useRef(connected);
-  connectedRef.current = connected;
-  const refresh = useCallback(() => {
-    const tracker = trackerRef.current;
-    const nextRevision = revisionRef.current + 1;
-    revisionRef.current = nextRevision;
-    const sessions = tracker === null ? [] : tracker.getSessions();
-    const next = buildSnapshot(sessions, connectedRef.current);
-    setSnapshot({
-      streamId: streamIdRef.current,
-      revision: nextRevision,
-      observedAt: new Date().toISOString(),
-      ...next,
-    });
-    setSummary(summarizeRows(next.rows));
-  }, []);
+    return selectFusionSidekicks(input.leadAgentId, agents).map((entry) =>
+      toResolvedSidekick(entry, input.hostId),
+    );
+  }, [agents, input.defaultMode, input.hostId, input.leadAgentId]);
 
   const sourceFor = useCallback(
-    (agentId: string): ActivityTimelineSource => {
-      const handle = paseo.agents.ref(agentId) as unknown as TimelineAgentHandle;
+    (agentId: string, hostId: string): ActivityTimelineSource | null => {
+      if (hostId.length === 0) return null;
+      const handle = paseo.agents.ref(agentId);
+      if (handle.address.serverId !== hostId) return null;
       return {
-        subscribe(handler) {
+        subscribe(handler: (event: PaseoAgentTimelineEvent) => void) {
           const subscription = handle.timeline.subscribe(handler);
           const wrapped: TimelineSubscriptionHandle = {
             ready: subscription.ready,
@@ -304,53 +267,50 @@ export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySn
           return wrapped;
         },
         refetch(options) {
-          return handle.timeline.refetch(options);
+          return handle.timeline.refetch(options) as Promise<TimelineRefetchResult>;
         },
       };
     },
     [paseo],
   );
 
+  const refresh = useCallback(() => {
+    const entry = entryRef.current;
+    const sessions = entry === null ? [] : entry.tracker.getSessions();
+    const nextRevision = revisionRef.current + 1;
+    revisionRef.current = nextRevision;
+    const next = buildSnapshot(sessions, connected);
+    setSnapshot({
+      streamId: streamIdRef.current,
+      revision: nextRevision,
+      observedAt: new Date().toISOString(),
+      ...next,
+    });
+    setSummary(summarizeRows(next.rows));
+  }, [connected]);
+
   const sidekickKey = sidekicks
-    .map((sidekick) => sidekick.agentId)
+    .map((sidekick) => `${sidekick.hostId}:${sidekick.agentId}`)
     .sort()
     .join("|");
 
   useEffect(() => {
-    trackerRef.current?.dispose();
-    trackerRef.current = null;
-    if (sidekickKey.length === 0) {
+    if (input.leadAgentId === null || input.hostId.length === 0 || sidekickKey.length === 0) {
       refresh();
       return;
     }
-    const tracker = createActivityTracker({ sourceFor, onChange: refresh });
-    trackerRef.current = tracker;
-    tracker.update({ agents: sidekicks.map(toTrackerAgent), connected: connectedRef.current });
+    const key = JSON.stringify([input.hostId, input.leadAgentId]);
+    const entry = acquireActivityTracker(key, sourceFor);
+    entry.listeners.add(refresh);
+    entryRef.current = entry;
+    entry.tracker.update({ agents: sidekicks.map(toTrackerAgent), connected });
+    refresh();
     return () => {
-      tracker.dispose();
-      if (trackerRef.current === tracker) trackerRef.current = null;
+      entry.listeners.delete(refresh);
+      releaseActivityTracker(key, entry);
+      if (entryRef.current === entry) entryRef.current = null;
     };
-  }, [refresh, sidekickKey, sourceFor]);
-
-  useEffect(() => {
-    const tracker = trackerRef.current;
-    if (tracker === null) return;
-    tracker.update({ agents: sidekicks.map(toTrackerAgent), connected });
-  }, [connected, sidekicks]);
+  }, [connected, input.hostId, input.leadAgentId, refresh, sidekickKey, sidekicks, sourceFor]);
 
   return { snapshot, summary };
-}
-
-function toTrackerAgent(sidekick: ResolvedSidekick) {
-  return {
-    agentId: sidekick.agentId,
-    ticketId: sidekick.ticketId,
-    role: sidekick.role,
-    modelLabel: safeModelLabel(sidekick.model),
-    startedAt: sidekick.createdAt,
-    agentStatus: sidekick.status,
-    pendingPermissions: sidekick.pendingPermissions,
-    attentionReason: sidekick.attentionReason,
-    lastActivityAt: sidekick.lastActivityAt,
-  };
 }

@@ -33,10 +33,12 @@ function useTicker(intervalMs: number): number {
   return now;
 }
 
-function useOpenAgent(navigation: PluginHostNavigationActions | undefined): (agentId: string) => void {
+function useOpenAgent(
+  navigation: PluginHostNavigationActions | undefined,
+): (agentId: string, hostId: string) => void {
   return useCallback(
-    (agentId: string) => {
-      navigation?.openAgent({ agentId });
+    (agentId: string, hostId: string) => {
+      navigation?.openAgent({ agentId, serverId: hostId });
     },
     [navigation],
   );
@@ -46,20 +48,20 @@ function useOpenScreenWithAgent(
   navigation: PluginHostNavigationActions | undefined,
   openScreen: (input: { screenId: string; params?: Record<string, string> }) => void,
   hostId: string,
-): (agentId: string) => void {
+): (agentId: string, hostId: string) => void {
   return useCallback(
-    (agentId: string) => {
+    (agentId: string, targetHostId: string) => {
       if (navigation !== undefined) {
-        navigation.openAgent({ agentId });
+        navigation.openAgent({ agentId, serverId: targetHostId });
         return;
       }
       // 底部条缺少宿主导航时退到详情页，保留原生会话入口提示。
       openScreen({
         screenId: FUSION_ACTIVITY_SCREEN_ID,
-        params: { hostId, leadAgentId: agentId },
+        params: { hostId: targetHostId, leadAgentId: agentId },
       });
     },
-    [hostId, navigation, openScreen],
+    [navigation, openScreen],
   );
 }
 

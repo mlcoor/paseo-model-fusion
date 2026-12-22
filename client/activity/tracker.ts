@@ -20,6 +20,8 @@ function isRewindEvent(event: PaseoAgentTimelineEvent): event is RewindEvent {
 }
 
 export const ACTIVITY_WINDOW_MS = 500;
+export const ACTIVITY_RETRY_BASE_MS = 1000;
+export const ACTIVITY_RETRY_MAX_MS = 30000;
 export const ACTIVITY_MAX_PER_SESSION = 30;
 export const ACTIVITY_TAIL_LIMIT = 30;
 export const ACTIVITY_RECENT_LIMIT = 8;
@@ -57,6 +59,7 @@ export interface ActivityTimelineSource {
 }
 
 export interface ActivityTrackerAgent {
+  hostId: string;
   agentId: string;
   ticketId: string;
   role: RouterRole;
@@ -74,6 +77,7 @@ export interface ActivityTrackerInput {
 }
 
 export interface SessionActivityView {
+  hostId: string;
   agentId: string;
   ticketId: string;
   role: RouterRole;
@@ -88,10 +92,27 @@ export interface SessionActivityView {
   historyIncomplete: boolean;
 }
 
-interface TrackedActivity extends Activity {
+export interface TrackedActivity extends Activity {
   turnId?: string;
   seqStart: number;
   seqEnd: number;
+}
+
+export interface TrackedActivityInput {
+  key: string;
+  category: ActivityCategory;
+  at: string;
+  outcome: ActivityOutcome;
+  turnId?: string;
+  seqStart: number;
+  seqEnd: number;
+}
+
+export interface ActivityWindowState {
+  activities: TrackedActivity[];
+  epoch?: string;
+  historyIncomplete: boolean;
+  retiredBeforeSeq: number;
 }
 
 interface TurnState {
@@ -102,6 +123,7 @@ interface TurnState {
 }
 
 interface SessionState {
+  hostId: string;
   agentId: string;
   ticketId: string;
   role: RouterRole;
@@ -113,14 +135,27 @@ interface SessionState {
   attentionReason: "finished" | "error" | "permission" | null | undefined;
   subscription?: TimelineSubscriptionHandle;
   subscriptionFailed: boolean;
+  timelineUnavailable: boolean;
   ready: boolean;
   epoch?: string;
   historyIncomplete: boolean;
   generation: number;
+  retryAttempt: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
   activities: TrackedActivity[];
   currentTurn: TurnState | undefined;
   retiredBeforeSeq: number;
   connected: boolean;
+}
+
+export function sessionKey(hostId: string, agentId: string): string {
+  return JSON.stringify([hostId, agentId]);
+}
+
+export function nextRetryDelay(attempt: number, baseMs: number, maxMs: number): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  const delay = baseMs * 2 ** safeAttempt;
+  return Math.min(maxMs, Math.max(baseMs, delay));
 }
 
 function timelineItemKey(
@@ -154,11 +189,112 @@ function boundedActivities(activities: readonly TrackedActivity[]): TrackedActiv
     .slice(activities.length - ACTIVITY_MAX_PER_SESSION);
 }
 
+export function mergeTrackedActivity(
+  activities: readonly TrackedActivity[],
+  input: TrackedActivityInput,
+): TrackedActivity[] {
+  const existingIndex = activities.findIndex((activity) => activity.key === input.key);
+  if (existingIndex >= 0) {
+    const existing = activities[existingIndex];
+    if (existing === undefined) return [...activities];
+    const outcome =
+      existing.outcome === "succeeded" || existing.outcome === "failed"
+        ? existing.outcome
+        : input.outcome;
+    const next: TrackedActivity = {
+      ...existing,
+      at: input.at,
+      outcome,
+      seqStart: Math.min(existing.seqStart, input.seqStart),
+      seqEnd: Math.max(existing.seqEnd, input.seqEnd),
+      ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
+    };
+    if (
+      next.at === existing.at &&
+      next.outcome === existing.outcome &&
+      next.seqStart === existing.seqStart &&
+      next.seqEnd === existing.seqEnd &&
+      next.turnId === existing.turnId
+    ) {
+      return [...activities];
+    }
+    const copy = [...activities];
+    copy[existingIndex] = next;
+    return boundedActivities(copy);
+  }
+  return boundedActivities([
+    ...activities,
+    {
+      key: input.key,
+      category: input.category,
+      at: input.at,
+      outcome: input.outcome,
+      ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
+      seqStart: input.seqStart,
+      seqEnd: input.seqEnd,
+    },
+  ]);
+}
+
+export function applyRewindToActivities(
+  activities: readonly TrackedActivity[],
+  retireFromSeq: number,
+  seq: number,
+): TrackedActivity[] {
+  return activities.filter(
+    (activity) => !(activity.seqStart >= retireFromSeq && activity.seqStart < seq),
+  );
+}
+
+export function applyTimelineRefetch(
+  state: ActivityWindowState,
+  result: TimelineRefetchResult,
+): { state: ActivityWindowState; changed: boolean } {
+  const epochChanged = state.epoch !== undefined && state.epoch !== result.epoch;
+  const replaceWindow = result.reset || result.gap || result.staleCursor || epochChanged;
+  let activities = replaceWindow ? [] : [...state.activities];
+  let retiredBeforeSeq = state.retiredBeforeSeq;
+  const historyIncomplete = state.historyIncomplete || replaceWindow || result.gap;
+  let changed = replaceWindow;
+  for (const retirement of result.retirements ?? []) {
+    retiredBeforeSeq = Math.max(retiredBeforeSeq, retirement.retireFromSeq);
+    const next = activities.filter(
+      (activity) =>
+        !(activity.seqStart >= retirement.retireFromSeq && activity.seqStart < retirement.seq),
+    );
+    if (next.length !== activities.length) changed = true;
+    activities = next;
+  }
+  for (const entry of result.entries) {
+    const category = categoryForItem(entry.item);
+    if (category === undefined || entry.seqStart < retiredBeforeSeq) continue;
+    const next = mergeTrackedActivity(activities, {
+      key: timelineItemKey(entry.item, entry.turnId, entry.seqStart, entry.seqEnd),
+      category,
+      at: entry.timestamp,
+      outcome: outcomeForItem(entry.item) ?? "unknown",
+      ...(entry.turnId !== undefined ? { turnId: entry.turnId } : {}),
+      seqStart: entry.seqStart,
+      seqEnd: entry.seqEnd,
+    });
+    if (next.length !== activities.length || next.some((item, index) => item !== activities[index])) {
+      changed = true;
+    }
+    activities = next;
+  }
+  return {
+    state: { activities, epoch: result.epoch, historyIncomplete, retiredBeforeSeq },
+    changed,
+  };
+}
+
 export interface ActivityTrackerOptions {
-  now?: () => number;
+  now: () => number;
+  windowMs: number;
+  retryBaseMs: number;
+  retryMaxMs: number;
   onChange?: (sessions: readonly SessionActivityView[]) => void;
-  windowMs?: number;
-  sourceFor: (agentId: string) => ActivityTimelineSource;
+  sourceFor: (agentId: string, hostId: string) => ActivityTimelineSource | null;
 }
 
 export interface ActivityTracker {
@@ -168,8 +304,6 @@ export interface ActivityTracker {
 }
 
 export function createActivityTracker(options: ActivityTrackerOptions): ActivityTracker {
-  const now = options.now ?? (() => Date.now());
-  const windowMs = options.windowMs ?? ACTIVITY_WINDOW_MS;
   const sessions = new Map<string, SessionState>();
   let disposed = false;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -182,14 +316,15 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
   };
 
   const markDirty = (): void => {
+    if (disposed) return;
     dirty = true;
     if (flushTimer !== undefined) return;
     flushTimer = setTimeout(() => {
       flushTimer = undefined;
-      if (!dirty) return;
+      if (disposed || !dirty) return;
       dirty = false;
       notify();
-    }, windowMs);
+    }, options.windowMs);
   };
 
   const notifyImmediately = (): void => {
@@ -201,8 +336,15 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     notify();
   };
 
+  const clearRetry = (session: SessionState): void => {
+    if (session.retryTimer === undefined) return;
+    clearTimeout(session.retryTimer);
+    session.retryTimer = undefined;
+  };
+
   const releaseSession = (session: SessionState): void => {
     session.generation += 1;
+    clearRetry(session);
     const subscription = session.subscription;
     session.subscription = undefined;
     if (subscription !== undefined) {
@@ -217,6 +359,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         .slice(0, ACTIVITY_RECENT_LIMIT)
         .map((activity) => sanitizeActivity(activity));
       return {
+        hostId: session.hostId,
         agentId: session.agentId,
         ticketId: session.ticketId,
         role: session.role,
@@ -225,54 +368,15 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         lastActivityAt: session.lastActivityAt,
         runState: resolveSessionRunState(session),
         observation: resolveSessionObservation(session),
-        granularity: session.subscriptionFailed || !session.ready ? "snapshot" : "timeline",
+        granularity:
+          session.timelineUnavailable || session.subscriptionFailed || !session.ready
+            ? "snapshot"
+            : "timeline",
         pendingPermissions: session.pendingPermissions,
         recent,
         historyIncomplete: session.historyIncomplete,
       };
     });
-  };
-
-  const upsertActivity = (
-    session: SessionState,
-    input: {
-      key: string;
-      category: ActivityCategory;
-      at: string;
-      outcome: ActivityOutcome;
-      turnId?: string;
-      seqStart: number;
-      seqEnd: number;
-    },
-  ): void => {
-    if (input.seqStart < session.retiredBeforeSeq) return;
-    const existingIndex = session.activities.findIndex((activity) => activity.key === input.key);
-    const existing = existingIndex >= 0 ? session.activities[existingIndex] : undefined;
-    if (existing !== undefined) {
-      const outcome =
-        existing.outcome === "succeeded" || existing.outcome === "failed"
-          ? existing.outcome
-          : input.outcome;
-      session.activities[existingIndex] = {
-        ...existing,
-        at: input.at,
-        outcome,
-        seqStart: Math.min(existing.seqStart, input.seqStart),
-        seqEnd: Math.max(existing.seqEnd, input.seqEnd),
-        ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
-      };
-      return;
-    }
-    session.activities.push({
-      key: input.key,
-      category: input.category,
-      at: input.at,
-      outcome: input.outcome,
-      ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
-      seqStart: input.seqStart,
-      seqEnd: input.seqEnd,
-    });
-    session.activities = boundedActivities(session.activities);
   };
 
   const applyTimelineItem = (
@@ -285,7 +389,8 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
   ): boolean => {
     const category = categoryForItem(item);
     if (category === undefined) return false;
-    upsertActivity(session, {
+    if (seqStart < session.retiredBeforeSeq) return false;
+    session.activities = mergeTrackedActivity(session.activities, {
       key: timelineItemKey(item, turnId, seqStart, seqEnd),
       category,
       at: timestamp,
@@ -317,40 +422,55 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
   };
 
   const applyRefetch = (session: SessionState, result: TimelineRefetchResult): void => {
-    const epochChanged = session.epoch !== undefined && session.epoch !== result.epoch;
-    const replaceWindow = result.reset || result.gap || result.staleCursor || epochChanged;
-    if (replaceWindow) {
-      session.activities = [];
-      session.historyIncomplete = true;
+    const next = applyTimelineRefetch(
+      {
+        activities: session.activities,
+        epoch: session.epoch,
+        historyIncomplete: session.historyIncomplete,
+        retiredBeforeSeq: session.retiredBeforeSeq,
+      },
+      result,
+    );
+    session.activities = next.state.activities;
+    session.epoch = next.state.epoch;
+    session.historyIncomplete = next.state.historyIncomplete;
+    session.retiredBeforeSeq = next.state.retiredBeforeSeq;
+    if (next.changed) markDirty();
+  };
+
+  const scheduleRetry = (session: SessionState): void => {
+    if (
+      disposed ||
+      !connected ||
+      session.retryTimer !== undefined ||
+      session.timelineUnavailable ||
+      session.subscription !== undefined
+    ) {
+      return;
     }
-    session.epoch = result.epoch;
-    if (result.gap) session.historyIncomplete = true;
-    for (const retirement of result.retirements ?? []) {
-      session.retiredBeforeSeq = Math.max(session.retiredBeforeSeq, retirement.retireFromSeq);
-      session.activities = session.activities.filter(
-        (activity) =>
-          !(activity.seqStart >= retirement.retireFromSeq && activity.seqStart < retirement.seq),
-      );
-    }
-    let changed = replaceWindow;
-    for (const entry of result.entries) {
-      const applied = applyTimelineItem(
-        session,
-        entry.item,
-        entry.turnId,
-        entry.timestamp,
-        entry.seqStart,
-        entry.seqEnd,
-      );
-      if (applied) changed = true;
-    }
-    if (changed) markDirty();
+    const delay = nextRetryDelay(session.retryAttempt, options.retryBaseMs, options.retryMaxMs);
+    session.retryAttempt += 1;
+    session.retryTimer = setTimeout(() => {
+      session.retryTimer = undefined;
+      if (
+        disposed ||
+        !connected ||
+        sessions.get(sessionKey(session.hostId, session.agentId)) !== session
+      ) {
+        return;
+      }
+      ensureSubscription(session, true);
+    }, delay);
   };
 
   const requestTailRead = (session: SessionState): void => {
     const generation = session.generation;
-    void options
-      .sourceFor(session.agentId)
+    const source = options.sourceFor(session.agentId, session.hostId);
+    if (source === null) {
+      session.timelineUnavailable = true;
+      return;
+    }
+    void source
       .refetch({
         direction: "tail",
         limit: ACTIVITY_TAIL_LIMIT,
@@ -365,14 +485,34 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
       .catch(() => {
         if (disposed || session.generation !== generation) return;
         session.subscriptionFailed = true;
+        session.ready = false;
         session.historyIncomplete = true;
+        releaseSession(session);
         notifyImmediately();
+        scheduleRetry(session);
       });
   };
 
-  const handleTimelineEvent = (session: SessionState, event: PaseoAgentTimelineEvent): void => {
-    if (disposed || session.generation === 0) return;
+  const handleTimelineEvent = (
+    session: SessionState,
+    event: PaseoAgentTimelineEvent,
+    generation: number,
+  ): void => {
+    if (disposed || session.generation !== generation) return;
+    if ("event" in event && event.event.type === "error") {
+      session.subscriptionFailed = true;
+      session.ready = false;
+      session.historyIncomplete = true;
+      releaseSession(session);
+      notifyImmediately();
+      scheduleRetry(session);
+      return;
+    }
     if ("event" in event && event.event.type === "subscription_restored") {
+      session.subscriptionFailed = false;
+      session.ready = true;
+      session.retryAttempt = 0;
+      clearRetry(session);
       requestTailRead(session);
       return;
     }
@@ -387,24 +527,19 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     if (isRewindEvent(event)) {
       const rewind = event.event;
       session.retiredBeforeSeq = Math.max(session.retiredBeforeSeq, rewind.retireFromSeq);
-      session.activities = session.activities.filter(
-        (activity) =>
-          !(activity.seqStart >= rewind.retireFromSeq && activity.seqStart < rewind.seq),
+      session.activities = applyRewindToActivities(
+        session.activities,
+        rewind.retireFromSeq,
+        rewind.seq,
       );
       markDirty();
-      return;
-    }
-    if ("event" in event && event.event.type === "error") {
-      session.subscriptionFailed = true;
-      session.historyIncomplete = true;
-      notifyImmediately();
       return;
     }
     const stream = event as PaseoAgentStream;
     const timestamp =
       typeof stream.timestamp === "string" && stream.timestamp.length > 0
         ? stream.timestamp
-        : new Date(now()).toISOString();
+        : new Date(options.now()).toISOString();
     const seq = typeof stream.seq === "number" ? stream.seq : 0;
     const turnId =
       "turnId" in stream.event && typeof stream.event.turnId === "string"
@@ -448,20 +583,32 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     }
   };
 
-  const ensureSubscription = (session: SessionState): void => {
-    if (!connected || session.subscription !== undefined || session.subscriptionFailed) return;
+  const ensureSubscription = (session: SessionState, allowRetry: boolean): void => {
+    if (disposed || !connected || session.subscription !== undefined) return;
+    if (session.subscriptionFailed && !allowRetry) return;
+    const source = options.sourceFor(session.agentId, session.hostId);
+    if (source === null) {
+      session.timelineUnavailable = true;
+      session.subscriptionFailed = false;
+      session.ready = false;
+      return;
+    }
+    session.timelineUnavailable = false;
     session.generation += 1;
     const generation = session.generation;
     try {
-      const subscription = options.sourceFor(session.agentId).subscribe((event) => {
-        if (session.generation !== generation) return;
-        handleTimelineEvent(session, event);
+      const subscription = source.subscribe((event) => {
+        if (disposed || session.generation !== generation) return;
+        handleTimelineEvent(session, event, generation);
       });
       session.subscription = subscription;
       void subscription.ready
         .then(() => {
           if (disposed || session.generation !== generation) return;
           session.ready = true;
+          session.subscriptionFailed = false;
+          session.retryAttempt = 0;
+          clearRetry(session);
           requestTailRead(session);
         })
         .catch(() => {
@@ -470,63 +617,80 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
           session.ready = false;
           releaseSession(session);
           notifyImmediately();
+          scheduleRetry(session);
         });
     } catch {
       session.subscriptionFailed = true;
       session.ready = false;
+      releaseSession(session);
+      notifyImmediately();
+      scheduleRetry(session);
     }
   };
 
   const onConnectivityChanged = (session: SessionState, nextConnected: boolean): void => {
     if (nextConnected) {
-      if (session.subscriptionFailed) {
-        session.subscriptionFailed = false;
-        session.ready = false;
-        ensureSubscription(session);
+      session.ready = false;
+      if (session.timelineUnavailable) return;
+      ensureSubscription(session, session.subscriptionFailed);
+      if (session.subscriptionFailed && session.retryTimer === undefined) {
+        scheduleRetry(session);
       }
       return;
     }
-    session.subscriptionFailed = true;
+    if (!session.timelineUnavailable) session.subscriptionFailed = true;
     session.ready = false;
     releaseSession(session);
     notifyImmediately();
   };
 
+  const createSession = (agent: ActivityTrackerAgent, isConnected: boolean): SessionState => ({
+    hostId: agent.hostId,
+    agentId: agent.agentId,
+    ticketId: agent.ticketId,
+    role: agent.role,
+    modelLabel: agent.modelLabel,
+    startedAt: agent.startedAt,
+    lastActivityAt: agent.lastActivityAt,
+    agentStatus: agent.agentStatus,
+    pendingPermissions: agent.pendingPermissions,
+    attentionReason: agent.attentionReason,
+    connected: isConnected,
+    subscriptionFailed: false,
+    timelineUnavailable: false,
+    ready: false,
+    historyIncomplete: false,
+    generation: 0,
+    retryAttempt: 0,
+    activities: [],
+    currentTurn: undefined,
+    retiredBeforeSeq: 0,
+  });
+
   return {
     update(input) {
       if (disposed) return;
       connected = input.connected;
-      const incoming = new Set(input.agents.map((agent) => agent.agentId));
-      for (const [agentId, session] of sessions) {
-        if (!incoming.has(agentId)) {
+      const incoming = new Set(
+        input.agents.map((agent) => sessionKey(agent.hostId, agent.agentId)),
+      );
+      for (const [key, session] of sessions) {
+        if (!incoming.has(key)) {
           releaseSession(session);
-          sessions.delete(agentId);
+          sessions.delete(key);
         }
       }
       for (const agent of input.agents) {
-        const existing = sessions.get(agent.agentId);
-        if (existing === undefined) {
-          const session: SessionState = {
-            agentId: agent.agentId,
-            ticketId: agent.ticketId,
-            role: agent.role,
-            modelLabel: agent.modelLabel,
-            startedAt: agent.startedAt,
-            lastActivityAt: agent.lastActivityAt,
-            agentStatus: agent.agentStatus,
-            pendingPermissions: agent.pendingPermissions,
-            attentionReason: agent.attentionReason,
-            connected: input.connected,
-            subscriptionFailed: false,
-            ready: false,
-            historyIncomplete: false,
-            generation: 0,
-            activities: [],
-            currentTurn: undefined,
-            retiredBeforeSeq: 0,
-          };
-          sessions.set(agent.agentId, session);
-          ensureSubscription(session);
+        const key = sessionKey(agent.hostId, agent.agentId);
+        const existing = sessions.get(key);
+        if (existing === undefined || existing.startedAt !== agent.startedAt) {
+          if (existing !== undefined) {
+            releaseSession(existing);
+            sessions.delete(key);
+          }
+          const session = createSession(agent, input.connected);
+          sessions.set(key, session);
+          ensureSubscription(session, false);
           continue;
         }
         existing.ticketId = agent.ticketId;
@@ -546,9 +710,16 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
           existing.lastActivityAt > agent.lastActivityAt
             ? existing.lastActivityAt
             : agent.lastActivityAt;
-        if (agent.agentStatus !== "running" && agent.agentStatus !== "initializing") {
-          existing.subscriptionFailed = false;
-          ensureSubscription(existing);
+        if (input.connected && existing.subscription === undefined && !existing.subscriptionFailed) {
+          ensureSubscription(existing, false);
+        }
+        if (
+          input.connected &&
+          existing.subscriptionFailed &&
+          !existing.timelineUnavailable &&
+          existing.retryTimer === undefined
+        ) {
+          scheduleRetry(existing);
         }
       }
       markDirty();
@@ -583,6 +754,6 @@ function resolveSessionRunState(session: SessionState): ActivityRunState {
 
 function resolveSessionObservation(session: SessionState): ObservationState {
   if (!session.connected || session.subscriptionFailed) return "stale";
-  if (!session.ready || session.historyIncomplete) return "partial";
+  if (!session.ready || session.historyIncomplete || session.timelineUnavailable) return "partial";
   return "live";
 }

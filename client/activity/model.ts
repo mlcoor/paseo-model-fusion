@@ -41,6 +41,7 @@ export interface Activity {
 }
 
 export interface ActivityRow {
+  hostId: string;
   ticketRef: string;
   ticketShort: string;
   sessionRef: string;
