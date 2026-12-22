@@ -101,7 +101,7 @@
 
 状态文件保存在 `~/.paseo/plugin-data/paseo-model-router/state.json`，插件不修改 `~/.paseo/config.json`。状态格式为 `version: 1`（工单下 `sessions` 按 `agentId` 索引并记录 `role` 与 `createdAt`），读取时使用 Zod `strictObject` 严格校验，未知版本或损坏文件会直接报错并保留原文件不覆盖。
 
-### 默认启用路由指引（`autoInstructions`）与输入框开关
+### 默认启用路由指引（`autoInstructions`）与输入框选择器
 
 `autoInstructions` 为布尔开关，默认开启（`true`）。交互会话（`agent.open.before` 中 `purpose === "interactive"` 且未带委派标签）打开时：
 
@@ -109,10 +109,10 @@
 - 当请求声明 `capabilities.appendSystemPrompt` 时，由 `resolveInstructionsEnabled(settings.autoInstructions, request.metadata["paseo-model-router.instructions"])` 决定是否追加 `buildOrchestratorInstructions(settings)`：`true` 强制开启、`false` 强制关闭、`null` 或缺省沿用全局 `autoInstructions`。插件不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
 - 指引中的工具名、分角色并发上限、审查轮数、看门狗阈值与回报长度全部来自 `shared/instructions.ts` 常量与当前配置。
 
-客户端 `index.client.tsx` 通过 `client.addComposerItem({ id: "routing-instructions-toggle", Component: RoutingInstructionsToggle })` 注册「路由指引」布尔开关（图标 `Route`），覆盖 `agent`、`draft` 与 `new-workspace` 三种上下文且不受附件限制。点击仅写入 `metadata["paseo-model-router.instructions"]`（与全局默认一致时写 `null` 清除覆写，不一致时写 `true` / `false`），不调用 `reload()`，零重启等待：新建草稿页与新建工作区页切好后发送首条消息即生效；已有会话中如需立刻注入可调用 `/paseo-model-routing`。委派子会话隐藏该开关；返回的清理函数同时释放设置页面、斜杠命令与输入框开关三项注册。
+「路由指引」提供关闭、Classic 路由、Fusion 协作（默认）三档。关闭时保留手动工具，新工单按 Classic 处理；Classic 自动注入指引；Fusion 额外显示新工单活动。会话选择一次写入 `instructions` 和 `collaborationMode` 两个元数据字段，选择全局默认档时同时清除覆盖。委派子会话隐藏选择器。指引在会话打开时注入；已有工单保持原模式。
 
 ### 斜杠命令 `/paseo-model-routing`
 
 客户端通过 `client.addSlashCommand` 注册 `name: ROUTER_SLASH_COMMAND_NAME`（`paseo-model-routing`）、`context: "agent"`。执行时通过 `rpc(settingsRpc(routerSettings.id).read, {})` 读取当前主机配置，读取失败或返回值无效时回退 `DEFAULT_ROUTER_SETTINGS`（`try/catch` 中记录 `console.warn`），再调用 `paseo.agents.ref(agent.id).send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" })`。`args` 非空时拼为路由指引加任务说明，为空时追加一句“请简短确认已加载模型路由指引，并等待下一步任务”。
 
-已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景使用输入框「路由指引」开关。命令名需避免与外部同名 Skill 冲突。
+已知限制：`addSlashCommand` 仅在已有会话且无附件时可用；新会话草稿与带附件场景使用输入框「路由指引」选择器。命令名需避免与外部同名 Skill 冲突。

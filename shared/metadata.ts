@@ -1,41 +1,42 @@
-export type MetadataPatchValue = string | boolean | null;
-export type MetadataPatch = Record<string, MetadataPatchValue>;
+import {
+  COLLABORATION_MODE_LABELS,
+  ROUTER_LABELS,
+  resolveCollaborationModeFromMetadata,
+  resolveInstructionsEnabled,
+  toggleInstructionsOverride,
+} from "./instructions.ts";
+import { toggleCollaborationModeOverride, type RouterSettings } from "./settings.ts";
 
-export function createSerializedMetadataWriter(
-  write: (patch: MetadataPatch) => Promise<void>,
-): (patch: MetadataPatch) => Promise<void> {
-  let tail: Promise<void> = Promise.resolve();
-  return (patch) => {
-    const next = tail.then(() => write(patch));
-    tail = next.catch(() => undefined);
-    return next;
-  };
+type GuidanceDefaults = Pick<RouterSettings, "autoInstructions" | "collaborationMode">;
+export type GuidanceMode = "off" | GuidanceDefaults["collaborationMode"];
+
+export const GUIDANCE_OPTIONS = [
+  { value: "off", label: "关闭", description: "不自动注入指引，保留手动路由工具" },
+  { value: "classic", label: COLLABORATION_MODE_LABELS.classic, description: "自动注入路由指引" },
+  { value: "fusion", label: COLLABORATION_MODE_LABELS.fusion, description: "自动注入路由指引，并显示新工单的协作活动" },
+] as const;
+
+export function resolveGuidance(
+  defaults: GuidanceDefaults,
+  metadata: Readonly<Record<string, unknown>>,
+): GuidanceMode {
+  if (!resolveInstructionsEnabled(defaults.autoInstructions, metadata[ROUTER_LABELS.instructions])) {
+    return "off";
+  }
+  return resolveCollaborationModeFromMetadata(defaults.collaborationMode, metadata);
 }
 
-export interface MetadataWriter {
-  update(
-    key: string,
-    mapValue: (current: unknown) => MetadataPatchValue,
-  ): Promise<void>;
+export function guidanceSettings(mode: GuidanceMode): GuidanceDefaults {
+  return { autoInstructions: mode !== "off", collaborationMode: mode === "fusion" ? "fusion" : "classic" };
 }
 
-export function createMetadataWriter(
-  read: (key: string) => unknown,
-  write: (patch: MetadataPatch) => Promise<void>,
-): MetadataWriter {
-  const pendingValues = new Map<string, MetadataPatchValue>();
-  const serialized = createSerializedMetadataWriter(write);
-
+export function guidancePatch(defaults: GuidanceDefaults, mode: GuidanceMode) {
+  const next = guidanceSettings(mode);
+  const inherit = toggleInstructionsOverride(defaults.autoInstructions, next.autoInstructions) === null &&
+    (mode === "off" || toggleCollaborationModeOverride(defaults.collaborationMode, next.collaborationMode) === null);
+  // 两个字段作为一组覆盖，避免全局设置变化把选定的档位拆开。
   return {
-    async update(key, mapValue) {
-      const current = pendingValues.has(key) ? pendingValues.get(key) : read(key);
-      const next = mapValue(current);
-      pendingValues.set(key, next);
-      try {
-        await serialized({ [key]: next });
-      } finally {
-        if (pendingValues.get(key) === next) pendingValues.delete(key);
-      }
-    },
+    [ROUTER_LABELS.instructions]: inherit ? null : next.autoInstructions,
+    [ROUTER_LABELS.collaborationMode]: inherit ? null : next.collaborationMode,
   };
 }

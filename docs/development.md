@@ -7,7 +7,7 @@
 ## 目录结构
 
 - `index.server.ts`：服务端组合根，注册配置与 hook，注入工具与看门狗依赖，管理生命周期。
-- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，注册 `/paseo-model-routing` 斜杠命令，并在输入框注册「路由指引」开关（支持草稿页、新建工作区页与带附件）。
+- `index.client.tsx`：客户端入口，在 `Settings → Plugins → 模型路由` 注册设置页面，注册 `/paseo-model-routing` 斜杠命令，并在输入框注册「路由指引」选择器（支持草稿页、新建工作区页与带附件）。
 - `client/views/RouterSettingsScreen.tsx`：设置页面，按角色配置 provider、model、modeId、thinkingOptionId 与备用模型列表，并编辑 `autoInstructions`、`limits` 与 `watchdog`。
 - `shared/settings.ts`：客户端与服务端共享的 v1 配置 schema、角色常量与 `DEFAULT_ROUTER_SETTINGS` 默认值。
 - `shared/instructions.ts`：路由指引的单一真相源，导出工具名、斜杠命令名、回报长度常量、`ROLE_CATALOG`、统一编排指引、斜杠命令提示词构造与配置安全解析；不依赖 `server/` 或 Node 内置模块。

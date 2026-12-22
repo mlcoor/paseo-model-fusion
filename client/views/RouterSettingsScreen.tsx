@@ -21,12 +21,12 @@ import {
   DEFAULT_ROUTER_SETTINGS,
   routerSettings,
   routerSettingsSchema,
-  type RouterCollaborationMode,
   type RoleProfile,
   type RouterRole,
   type RouterSettings,
 } from "../../shared/settings";
-import { COLLABORATION_MODE_LABELS, ROLE_CATALOG } from "../../shared/instructions";
+import { GUIDANCE_OPTIONS, guidanceSettings, resolveGuidance, type GuidanceMode } from "../../shared/metadata";
+import { ROLE_CATALOG } from "../../shared/instructions";
 import {
   addFallbackItem,
   buildSelectOptions,
@@ -347,12 +347,8 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setDraft((current) => ({ ...current, watchdog: { ...current.watchdog, [key]: value } }));
   }, []);
 
-  const setAutoInstructions = useCallback((value: boolean) => {
-    setDraft((current) => ({ ...current, autoInstructions: value }));
-  }, []);
-
-  const setCollaborationMode = useCallback((mode: RouterCollaborationMode) => {
-    setDraft((current) => ({ ...current, collaborationMode: mode }));
+  const setGuidance = useCallback((mode: GuidanceMode) => {
+    setDraft((current) => ({ ...current, ...guidanceSettings(mode) }));
   }, []);
 
   const setNumberFieldText = useCallback((key: NumberKey, text: string) => {
@@ -508,17 +504,12 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
       <SettingsSection title="常规">
         <SettingsCard>
-          <SettingsSwitch
-            label="默认启用路由指引"
-            hint="新建交互会话时自动注入编排指引；可在输入框开关按会话覆盖，关闭后仍保留 4 个路由工具"
-            value={draft.autoInstructions}
-            onValueChange={setAutoInstructions}
-          />
-          <SettingsSwitch
-            label={`默认启用 ${COLLABORATION_MODE_LABELS.fusion}`}
-            hint="新建工单默认使用 Fusion 协作；可在此关闭为 Classic。输入框旁的开关按会话覆盖"
-            value={draft.collaborationMode === "fusion"}
-            onValueChange={(value) => setCollaborationMode(value ? "fusion" : "classic")}
+          <SettingsSelect
+            label="默认路由指引"
+            hint="关闭仍保留手动路由工具。Fusion 协作会显示新工单的活动，可在输入菜单按会话选择。"
+            value={resolveGuidance(draft, {})}
+            options={GUIDANCE_OPTIONS}
+            onValueChange={setGuidance}
           />
         </SettingsCard>
       </SettingsSection>

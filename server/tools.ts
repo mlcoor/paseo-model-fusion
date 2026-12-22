@@ -36,7 +36,8 @@ import {
   type ProviderUsageListLike,
 } from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
-import { resolveCollaborationModeFromMetadata, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { resolveGuidance } from "../shared/metadata.ts";
+import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
@@ -588,12 +589,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     metadata: Readonly<Record<string, unknown>>;
     hasRouteTicket: boolean;
   }): Promise<{ mode: RouterCollaborationMode; reservationId?: string }> => {
+    const mode = resolveGuidance(input.settings, input.metadata) === "fusion" ? "fusion" : "classic";
     if (deps.fusionService === undefined) {
-      return {
-        mode: input.hasRouteTicket
-          ? "classic"
-          : resolveCollaborationModeFromMetadata(input.settings.collaborationMode, input.metadata),
-      };
+      return { mode: input.hasRouteTicket ? "classic" : mode };
     }
     const reservationId = randomUUID();
     const reserved = await deps.fusionService.reserveSession({
@@ -603,8 +601,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
       workspaceId: input.workspaceId,
       parentAgentId: input.parentAgentId,
       now: new Date().toISOString(),
-      defaultMode: input.settings.collaborationMode,
-      sourceMetadata: input.metadata,
+      defaultMode: mode,
+      sourceMetadata: {},
       hasRouteTicket: input.hasRouteTicket,
     });
     return { mode: reserved.record.mode, reservationId };
@@ -854,8 +852,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 profile: created.profile,
                 parentAgentId: context.agent.id,
                 now,
-                defaultMode: settings.collaborationMode,
-                sourceMetadata: context.agent.metadata,
+                defaultMode: collaborationMode,
+                sourceMetadata: {},
                 creationId: reservationId,
                 hasRouteTicket: existingTicket !== undefined,
               });

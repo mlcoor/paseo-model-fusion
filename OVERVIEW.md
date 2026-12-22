@@ -40,7 +40,7 @@ No separate accounts or API keys are required beyond the providers already confi
 ### Controlling routing instructions
 
 - **Default injection**: Enabled by default (`autoInstructions: true`) for new interactive sessions whose provider supports `appendSystemPrompt`.
-- **Composer toggle**: Overrides per-session instructions metadata without reloading the plugin. In drafts and new workspaces, toggling before sending the first message takes effect when the session opens. In already-open sessions, the override applies the next time the session opens.
+- **Composer selector (Off, Classic, Fusion by default)**: Overrides per-session instructions metadata without reloading the plugin. In drafts and new workspaces, toggling before sending the first message takes effect when the session opens. In already-open sessions, the override applies the next time the session opens.
 - **Slash command**: `/paseo-model-routing [task]` immediately injects the current routing instructions into an existing attachment-free session and queues the optional task prompt.
 
 ## Capabilities, settings, data, permissions, and limits
@@ -49,7 +49,7 @@ No separate accounts or API keys are required beyond the providers already confi
 
 - **Agent tools**: `route_delegate`, `route_resume`, `route_status`, `route_cleanup`.
 - **Server hooks**: `agent.open.before`, `agent.turn.before`, `agent.turn.after`, `agent.close.after`, `agent.archive.after`.
-- **Client UI**: Host settings screen (`Settings > Plugins > Model router`), composer toggle (`路由指引`), and `/paseo-model-routing` slash command.
+- **Client UI**: Host settings screen (`Settings > Plugins > Model router`), composer selector (`路由指引`), and `/paseo-model-routing` slash command.
 
 ### Host settings
 
@@ -76,5 +76,5 @@ No separate accounts or API keys are required beyond the providers already confi
 - For tickets with a dedicated implementation worktree, reaching `maxReviewRounds` suspends the ticket until manual intervention (only `route_cleanup` remains permitted).
 - Switching model or provider via `route_delegate` requires `approvedUpgrade: true` with `targetModel` or `targetProvider`, except when stepping through configured `roleFallbacks` with `useFallback: true`.
 - Forwarded turn summaries are truncated at 3,500 characters.
-- `/paseo-model-routing` is available only in existing sessions without attachments; use the composer toggle for drafts, new workspaces, and sessions with attachments.
+- `/paseo-model-routing` is available only in existing sessions without attachments; use the composer selector for drafts, new workspaces, and sessions with attachments.
 - `route_cleanup` aborts without force-deleting if the worktree has uncommitted or untracked files, is on a detached HEAD, still has active runs or busy agents, or has not been merged into the target branch.
