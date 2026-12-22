@@ -4,6 +4,8 @@ import type {
   PluginServerContext,
   PluginSettings,
 } from "@getpaseo/plugin/server";
+import { allowedFusionTool } from "./fusion-tools.ts";
+import { takeCompletion } from "./fusion-events.ts";
 import { transitionTicketStatus } from "./policy.ts";
 import {
   buildOrchestratorInstructions,
@@ -291,11 +293,16 @@ export function registerRouterHooks(
     server.addHook("agent.open.before", async ({ request }, context) => {
       deps.paseoAccessor.set(context.paseo);
       if (request.purpose !== "interactive") return undefined;
-      if (request.labels[ROUTER_LABELS.delegated] !== undefined) return undefined;
+      if (request.labels[ROUTER_LABELS.delegated] !== undefined) {
+        if (request.labels[ROUTER_LABELS.collaborationMode] !== "fusion") return undefined;
+        const review = request.labels[ROUTER_LABELS.role] === "review";
+        const allowed = deps.tools.filter(tool => allowedFusionTool(tool.name, true, review));
+        return { ...request, tools: [...request.tools, ...allowed] };
+      }
 
       const settings = await readSettingsOrDefault(deps.settings);
       // Paseo 0.21.6 reports capabilities.tools=false for pi even though pi receives mcp__paseo tools.
-      const tools = [...request.tools, ...deps.tools];
+      const tools = [...request.tools, ...deps.tools.filter(tool => allowedFusionTool(tool.name, false, false))];
       const instructionsEnabled = resolveInstructionsEnabled(
         settings.autoInstructions,
         request.metadata[ROUTER_LABELS.instructions],
@@ -320,6 +327,9 @@ export function registerRouterHooks(
       await deps.stateStore.update((state) => {
         const ticket = state.tickets[ticketId];
         const consecutiveFailures = ticket?.sessions[agent.id]?.consecutiveFailures ?? 0;
+        if (agent.metadata[ROUTER_LABELS.collaborationMode] === "fusion" &&
+            (!ticket?.sessions[agent.id] || ticket.cleanedAt || ticket.parentAgentId !== agent.parentAgentId ||
+             ticket.sessions[agent.id].role !== role || ticket.sessions[agent.id].workspaceId !== agent.workspaceId)) return;
         const existing = state.activeRuns[agent.id];
         const resolvedParent = existing?.parentAgentId ?? agent.parentAgentId;
         const run: ActiveRun =
@@ -379,6 +389,11 @@ export function registerRouterHooks(
         consecutiveFailures: 0,
       };
       const session = ticket?.sessions[agent.id];
+      if (agent.metadata[ROUTER_LABELS.collaborationMode] === "fusion" &&
+          (!session || ticket?.cleanedAt || ticket?.parentAgentId !== agent.parentAgentId ||
+           session.role !== role || session.workspaceId !== agent.workspaceId)) return;
+      const report = deps.fusionService?.reports.get(agent.id);
+      deps.fusionService?.reports.delete(agent.id);
 
       if (outcome.kind === "completed") {
         await recordFusionTurnSafely({
@@ -417,8 +432,13 @@ export function registerRouterHooks(
             updatedAt: now,
           };
         });
-        if (settings?.watchdog.forwardCompletion === true) {
-          const summary = await readLatestTurnSummary(context.paseo, agent.id, turnId, false);
+        const forward = deps.fusionService && agent.metadata[ROUTER_LABELS.collaborationMode] === "fusion"
+          ? await deps.fusionService.update(state => takeCompletion(
+              state.tickets[ticketId], agent.id, turnId ?? existing?.turnStartedAt, Boolean(report),
+            )).catch(() => true)
+          : true;
+        if (forward && settings?.watchdog.forwardCompletion === true) {
+          const summary = report ?? await readLatestTurnSummary(context.paseo, agent.id, turnId, false);
           const body = summary.length > 0 ? `\n\n${summary}` : "";
           await forwardTurnNotice(
             context.paseo,
@@ -575,6 +595,7 @@ export function registerRouterHooks(
     server.addHook("agent.close.after", async ({ agent }, context) => {
       deps.paseoAccessor.set(context.paseo);
       if (!isDelegated(agent)) return;
+      deps.fusionService?.reports.delete(agent.id);
       await deps.stateStore.deleteActiveRun(agent.id);
     }),
   );

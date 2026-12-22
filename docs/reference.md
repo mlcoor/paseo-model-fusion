@@ -36,6 +36,14 @@
 - `route_cleanup` 接收 `{ ticketId, targetBranch, dryRun? }`。所属主控在整票验收后调用，`dryRun: true` 只做预检。无独立工作区时保留 `targetBranch` 参数以兼容原调用格式，工具只核验并归档本票已停止的子会话，保留共享工作区和分支。独立工作区仍需通过合并及干净检查。单次回合结束只释放运行占位，保留后续续聊、审查和修复所需的资源。
 - `route_status`：`{ ticketId?, scope?, includeCompleted? }`（`scope` 默认 `mine`，`includeCompleted` 默认 `false`）
 
+### Fusion 协作
+
+- 子会话用 `route_report({eventId, kind, summary, evidence?, consumed?})` 提交成果 `result` 或异议 `objection`。成果正文在内存中暂存，回合结束时按 `forwardCompletion` 转发一次。插件重载丢失暂存正文时回退到终稿。异议单独排队通知。审查会话只允许 `result`。
+- 非审查搭档用 `route_ask_lead({eventId, question, options?, recommendation?, consumed?})` 提交阻塞问题后结束当前回合。每个搭档最多一个待决问题。提问和异议每票共用 8 次通知预算。文本回退不改变权限或预算。
+- 主控用 `route_steer({ticketId, agentId, eventId, text, mode?, replyTo?})` 指导直属搭档。默认 `queue`，运行中可请求 `steer`，实际生效回合依宿主和 Provider 而定。答复时 `replyTo` 取问题编号。搭档实际处理后可在成果或下一次提问中用 `consumed` 回传答复编号。缺少回执时主控核对原会话后可用 `route_steer({ticketId, agentId, confirmConsumed})` 确认答复编号，不发送新消息。
+- 同一事件重试须复用 `eventId`，同编号不同内容拒绝。每票最多 256 条事件。`submitted` 仅表示已提交，`unknown` 需人工核对，禁止重发。协作文件只保存事件摘要、引用和状态。`route_status({ticketId})` 返回 `collaboration` 供核对。
+- 同一健康 `impl` 在首次独立审查前最多接受两次指导或续聊，共用计数。主控负责判断语义范围和阶段是否变化，变化时另派。插件校验所属工单、工作区、会话、模型和审查状态。宿主原生工具权限由宿主管理。
+
 ### 异步派发与校验规则
 
 - `route_delegate` 与 `route_resume` 均为异步操作：在创建或排队 agent 回合并将工单与 `ActiveRun` 原子落盘后立即返回，不等待模型输出或回合结束。主控通过完成回调（`agent.turn.after` 转发的末轮摘要）或 `route_status` 获取后续结果。
@@ -64,8 +72,8 @@
 
 - 省略 `ticketId` 时按 `scope`（默认 `mine`）与 `includeCompleted`（默认 `false`）过滤：
   - `mine` 只返回 `parentAgentId` 为当前主控的活跃运行，以及属于当前主控或仍有当前主控活跃运行的工单；
-  - `all` 返回全部工单与活跃运行。
-- 传入 `ticketId` 时精准返回该工单（含按 `agentId` 索引的全部会话记录）及其活跃运行，不做过滤。
+  - `all` 兼容旧参数，仍限制在所属主控范围。
+- 传入 `ticketId` 时精准返回该工单（含按 `agentId` 索引的全部会话记录）及其活跃运行，仅所属主控可查。
 
 ## 备用模型（Fallback）机制
 
@@ -106,7 +114,7 @@
 
 `autoInstructions` 为布尔开关，默认开启（`true`）。交互会话（`agent.open.before` 中 `purpose === "interactive"` 且未带委派标签）打开时：
 
-- 始终挂载 `route_delegate`、`route_resume`、`route_status`、`route_cleanup` 四个工具，与 `autoInstructions` 状态无关。
+- 始终挂载 `route_delegate`、`route_resume`、`route_status`、`route_cleanup`、`route_steer` 五个工具，与 `autoInstructions` 状态无关。
 - 当请求声明 `capabilities.appendSystemPrompt` 时，由 `resolveInstructionsEnabled(settings.autoInstructions, request.metadata["paseo-model-router.instructions"])` 决定是否追加 `buildOrchestratorInstructions(settings)`：`true` 强制开启、`false` 强制关闭、`null` 或缺省沿用全局 `autoInstructions`。插件不改写 `config.systemPrompt`，也不使用已弃用的 `server.before`。
 - 指引中的工具名、分角色并发上限、审查轮数、看门狗阈值与回报长度全部来自 `shared/instructions.ts` 常量与当前配置。
 

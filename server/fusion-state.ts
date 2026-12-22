@@ -61,11 +61,14 @@ export interface FusionSessionBinding {
   model: string;
   boundAt: string;
   reuseCount: number;
+  notice?: "ask" | "objection";
+  lastCompletion?: string;
 }
 
 export interface FusionPendingRecord {
   eventKey: string;
   kind: FusionPendingKind;
+  replyKey?: string;
   agentId: string;
   sessionGeneration: number;
   state: FusionPendingState;
@@ -136,11 +139,14 @@ const sessionBindingSchema = z.strictObject({
   model: z.string().min(1),
   boundAt: z.string().min(1),
   reuseCount: z.number().int().min(0),
+  notice: z.enum(["ask", "objection"]).optional(),
+  lastCompletion: z.string().optional(),
 });
 
 const pendingSchema = z.strictObject({
   eventKey: z.string().min(1),
   kind: z.enum(FUSION_PENDING_KINDS),
+  replyKey: z.string().optional(),
   agentId: z.string().min(1),
   sessionGeneration: z.number().int().positive(),
   state: z.enum(FUSION_PENDING_STATES),

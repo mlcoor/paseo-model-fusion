@@ -5,6 +5,7 @@ import type {
   AgentToolResult,
   PluginSettings,
 } from "@getpaseo/plugin/server";
+import { collaborate, createFusionTools } from "./fusion-tools.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -184,7 +185,7 @@ async function createRouterAgent(input: CreateRouterAgentInput): Promise<string>
     config: toAgentConfig(input.profile),
     parent: input.context.agent.id,
     title: input.title,
-    prompt: input.prompt,
+    ...(input.collaborationMode === "fusion" ? {} : { prompt: input.prompt }),
     labels: tags,
     metadata: tags,
   });
@@ -721,6 +722,12 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           }
           await deps.ensureReconciled(context.paseo);
           const existingTicket = await deps.stateStore.getTicket(input.ticketId);
+          if (existingTicket && existingTicket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可派发");
+          if (existingTicket && input.role === "review" && deps.fusionService) {
+            const record = await deps.fusionService.getTicket(input.ticketId);
+            const waiting = Object.values(record?.pending ?? {}).some(item => item.state === "open");
+            if (waiting) throw new Error("本票仍有待裁决问题，请先答复再审查");
+          }
           const title = input.title ?? existingTicket?.title;
           if (title === undefined) {
             throw new Error(`新建工单 ${input.ticketId} 时必须提供 title`);
@@ -821,6 +828,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           }
 
           const prompt = buildDelegatedPrompt({
+            fusion: collaborationMode === "fusion",
             ticketId: input.ticketId,
             role: input.role,
             title,
@@ -938,6 +946,15 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               }
             }
           }
+          if (collaborationMode === "fusion") {
+            try {
+              await context.paseo.agents.ref(agentId).send(prompt, { activeTurnBehavior: "queue", messageId: randomUUID() });
+            } catch {
+              const reason = "首轮投递结果不确定，禁止重发，请核对原会话";
+              if (deps.fusionService) await freezeFusionTicketSafely(deps.fusionService, { ticketId: input.ticketId, reason, now });
+              return { isError: true, text: JSON.stringify({ ticketId: input.ticketId, agentId, reason }) };
+            }
+          }
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
@@ -1018,6 +1035,15 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             throw new Error(`未找到已托管的子会话：${input.agentId}`);
           }
           const { ticket, session } = located;
+          if (ticket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可续聊");
+          const target = (await context.paseo.agents.ref(session.agentId).refresh())?.agent;
+          if (!target || target.archivedAt || target.workspaceId !== session.workspaceId ||
+              target.labels?.["paseo.parent-agent-id"] !== context.agent.id) throw new Error("无法核验续聊目标归属");
+          const isFusion = target.labels?.[ROUTER_LABELS.collaborationMode] === "fusion";
+          if (isFusion) {
+            return collaborate(deps, context, { kind: "steer", ticketId: ticket.ticketId, agentId: session.agentId,
+              eventId: randomUUID(), text: input.prompt, mode: "queue", manualResume: input.manual === true });
+          }
           const runs = Object.values(state.activeRuns);
           assertCanResume(ticket, session, runs, settings.limits, context.agent.id);
 
@@ -1232,13 +1258,13 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     name: ROUTER_TOOL_NAMES.status,
     title: "Routing status",
     description:
-      "Report routing status for one ticket or all tickets. With modeOnly: true, only read the caller agent's latest guidance mode from its metadata plus global defaults and return no ticket data; pass includeInstructions: true to also receive the full orchestration instructions when guidance is enabled.",
+      "Report routing status for owned tickets. With modeOnly: true, only read the caller agent's latest guidance mode from its metadata plus global defaults and return no ticket data; pass includeInstructions: true to also receive the full orchestration instructions when guidance is enabled.",
     input: z.object({
       ticketId: ticketIdSchema.optional().describe("Ticket to inspect; omit to list all tickets."),
       scope: z
         .enum(["mine", "all"])
         .default("mine")
-        .describe("Show only this orchestrator's tickets or all tickets."),
+        .describe("Only the caller’s tickets are visible."),
       includeCompleted: z
         .boolean()
         .default(false)
@@ -1269,14 +1295,21 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
         if (input.ticketId !== undefined) {
           const ticket = state.tickets[input.ticketId];
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+          if (ticket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可查询");
+          const record = await deps.fusionService?.getTicket(ticket.ticketId).catch(() => undefined);
+          const collaboration = record?.mode === "fusion" ? {
+            pending: Object.values(record.pending ?? {}).filter(item => item.state !== "resolved"),
+            wakeups: record.wakeups, implReuses: record.implReuses, frozen: record.frozen,
+            deliveries: Object.values(record.deliveries ?? {}).map(item => item.state === "sending" ? { ...item, state: "unknown" } : item),
+          } : undefined;
           const activeRuns = Object.values(state.activeRuns).filter(
             (run) => run.ticketId === input.ticketId,
           );
-          return { text: JSON.stringify({ ticket, activeRuns }) };
+          return { text: JSON.stringify({ ticket, activeRuns, collaboration }) };
         }
         const view = filterStatusView(state, {
           callerAgentId: context.agent.id,
-          scope: input.scope,
+          scope: "mine",
           includeCompleted: input.includeCompleted,
         });
         return { text: JSON.stringify(view) };
@@ -1286,5 +1319,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     },
   });
 
-  return [routeDelegateTool, routeResumeTool, routeCleanupTool, routeStatusTool];
+  return [routeDelegateTool, routeResumeTool, routeCleanupTool, routeStatusTool,
+    ...createFusionTools(deps, runExclusive)];
 }

@@ -4,7 +4,7 @@ Model router lets a single orchestrator agent in Paseo delegate research, planni
 
 ## How it works
 
-When an interactive non-delegated session opens, the plugin mounts four routing tools (`route_delegate`, `route_resume`, `route_status`, and `route_cleanup`). When routing instructions are enabled and the provider supports `appendSystemPrompt`, the plugin appends orchestration instructions generated from the current host settings.
+When an interactive non-delegated session opens, the plugin mounts five lead tools (`route_delegate`, `route_resume`, `route_status`, `route_cleanup`, and `route_steer`). When routing instructions are enabled and the provider supports `appendSystemPrompt`, the plugin appends orchestration instructions generated from the current host settings.
 
 Delegation follows a fresh-session-first workflow across four roles:
 
@@ -47,7 +47,7 @@ No separate accounts or API keys are required beyond the providers already confi
 
 ### Capabilities
 
-- **Agent tools**: `route_delegate`, `route_resume`, `route_status`, `route_cleanup`.
+- **Agent tools**: `route_delegate`, `route_resume`, `route_status`, `route_cleanup`, `route_steer`. Fusion delegates can use `route_report`. Non-review delegates can also use `route_ask_lead`.
 - **Server hooks**: `agent.open.before`, `agent.turn.before`, `agent.turn.after`, `agent.close.after`, `agent.archive.after`.
 - **Client UI**: Host settings screen (`Settings > Plugins > Model router`), composer selector (`路由指引`), `/paseo-model-routing` slash command, and a workspace Explorer sidebar panel (`Fusion 协作`) toggled from a composer pill or Command Center item.
 

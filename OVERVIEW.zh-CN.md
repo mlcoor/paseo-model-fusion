@@ -12,7 +12,7 @@ Fusion 默认开启。输入菜单和设置页共用「路由指引」三档选�
 
 ## 工作原理
 
-普通交互会话（非委派子会话）打开时，插件自动挂载四个路由工具（`route_delegate`、`route_resume`、`route_status`、`route_cleanup`）。在启用路由指引且当前 Provider 支持 `appendSystemPrompt` 时，插件按当前主机配置自动追加编排指引。
+普通交互会话（非委派子会话）打开时，插件自动挂载五个主控工具（`route_delegate`、`route_resume`、`route_status`、`route_cleanup`、`route_steer`）。在启用路由指引且当前 Provider 支持 `appendSystemPrompt` 时，插件按当前主机配置自动追加编排指引。
 
 委派采用“默认新派独立会话”的四角色模型：
 
@@ -55,7 +55,7 @@ Daemon 看门狗在启动时自动对账活跃运行，并按配置周期巡检�
 
 ### 提供的能力
 
-- **Agent 工具**：`route_delegate`、`route_resume`、`route_status`、`route_cleanup`。
+- **Agent 工具**：`route_delegate`、`route_resume`、`route_status`、`route_cleanup`、`route_steer`。Fusion 搭档可提交 `route_report`，非审查搭档还可用 `route_ask_lead` 请求裁决。
 - **服务端 Hook**：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`。
 - **客户端界面**：主机级设置页面（**设置 > 插件 > 模型路由**）、输入框「路由指引」选择器与 `/paseo-model-routing` 斜杠命令。
 

@@ -19,7 +19,7 @@
 - `server/policy.ts`：分角色并发、工作区互斥、worktree 审查轮次上限、模型升级与工单状态转换策略纯函数。
 - `server/prompts.ts`：委派提示词与告警文案；复用 `shared/instructions.ts` 的 `DELEGATED_TAIL` 与回报长度文本。
 - `server/cleanup.ts`：纯 git 核查与 `worktree list --porcelain` 解析。
-- `server/tools.ts`：`route_delegate`、`route_resume`、`route_status`、`route_cleanup` 四个工具。
+- `server/tools.ts`：`route_delegate`、`route_resume`、`route_status`、`route_cleanup` 四个工具。`server/fusion-tools.ts` 定义协作工具，`server/fusion-events.ts` 校验绑定、预算和投递状态。
 - `server/hooks.ts`：`agent.open.before`、`agent.turn.before`、`agent.turn.after`、`agent.close.after`、`agent.archive.after`；完成回调与看门狗告警直接发送到 `run.parentAgentId`；`agent.open.before` 按 `autoInstructions` 与会话 `paseo-model-router.instructions` 覆写决定是否注入路由编排指引。
 - `server/watchdog.ts`：看门狗定时器、静默/超时/失败检测与告警发送。
 

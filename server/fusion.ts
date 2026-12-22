@@ -1,7 +1,6 @@
 import { resolveCollaborationModeFromMetadata } from "../shared/instructions.ts";
 import type { RouterCollaborationMode } from "../shared/settings.ts";
 import {
-  FUSION_LIMITS,
   deriveFusionScopeId,
   hasUncertainFusionRecords,
   type FusionReservationRecord,
@@ -202,14 +201,6 @@ export function createFusionService(deps: {
           [reservation.reservationId]: { ...reservation, state: "bound" },
         },
       };
-      const reuseCount =
-        existing !== undefined &&
-        input.role === "impl" &&
-        Object.values(existing.sessions ?? {}).some(
-          (binding) => binding.role === "impl" && binding.scopeId === scopeId,
-        )
-          ? (existing.implReuses ?? 0) + 1
-          : existing?.implReuses ?? 0;
       const binding: FusionSessionBinding = {
         agentId: input.agentId,
         role: input.role,
@@ -218,7 +209,7 @@ export function createFusionService(deps: {
         modelProvider: input.profile.provider,
         model: input.profile.model,
         boundAt: input.now,
-        reuseCount: input.role === "impl" ? reuseCount : 0,
+        reuseCount: 0,
       };
       const next: FusionTicketRecord = {
         ...reserved,
@@ -227,7 +218,6 @@ export function createFusionService(deps: {
         parentAgentId: reserved.parentAgentId ?? input.parentAgentId,
         scopeId,
         sessionGeneration: nextGeneration,
-        implReuses: reuseCount,
         sessions: {
           ...(reserved.sessions ?? {}),
           [input.agentId]: binding,
@@ -287,6 +277,7 @@ export function createFusionService(deps: {
       if (record === undefined) return;
       const binding = record.sessions?.[input.agentId];
       if (binding === undefined) return;
+      if (input.outcome !== "completed") delete binding.notice;
       if (input.outcome === "completed") {
         state.tickets[input.ticketId] = {
           ...record,
@@ -319,19 +310,6 @@ export function createFusionService(deps: {
   const getTicket = (ticketId: string): Promise<FusionTicketRecord | undefined> =>
     deps.store.getTicket(ticketId);
 
-  const reserveWakeup = async (ticketId: string, now: string): Promise<boolean> =>
-    deps.store.update((state) => {
-      const record = state.tickets[ticketId];
-      if (record === undefined || record.mode !== "fusion") return false;
-      if (record.wakeups >= FUSION_LIMITS.maxWakeupsPerTicket) return false;
-      state.tickets[ticketId] = {
-        ...record,
-        updatedAt: now,
-        wakeups: record.wakeups + 1,
-      };
-      return true;
-    });
-
   const findSessionBinding = async (
     ticketId: string,
     agentId: string,
@@ -340,7 +318,10 @@ export function createFusionService(deps: {
     return record?.sessions?.[agentId];
   };
 
+  const reports = new Map<string, string>();
   return {
+    reports,
+    update: deps.store.update,
     reserveSession,
     abandonReservation,
     bindSession,
@@ -351,7 +332,6 @@ export function createFusionService(deps: {
     freezeTicket,
     deleteTicket,
     getTicket,
-    reserveWakeup,
     findSessionBinding,
   };
 }
