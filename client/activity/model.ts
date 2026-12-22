@@ -755,7 +755,7 @@ export function formatRunStateText(row: ActivityRow, nowMs: number): string {
   const latest = latestActivity(row.recent);
   if (latest === undefined) return "运行中，暂无可见步骤";
   const label = activityDisplayLabel(latest);
-  const target = latest.summary.length > 0 ? ` · ${compactText(latest.summary, 140)}` : "";
+  const target = latest.summary.length > 0 ? ` · ${latest.summary}` : "";
   if (latest.outcome === "started") {
     return `正在${label}${target}`;
   }

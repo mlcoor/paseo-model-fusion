@@ -30,7 +30,7 @@ export const ACTIVITY_RETRY_BASE_MS = 1000;
 export const ACTIVITY_RETRY_MAX_MS = 30000;
 export const ACTIVITY_MAX_PER_SESSION = 30;
 export const ACTIVITY_TAIL_LIMIT = 30;
-export const ACTIVITY_RECENT_LIMIT = 10;
+export const ACTIVITY_RECENT_LIMIT = ACTIVITY_MAX_PER_SESSION;
 
 export interface TimelineRefetchEntry {
   item: TimelineItem;

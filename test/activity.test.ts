@@ -589,6 +589,20 @@ describe("activity model helpers", () => {
       ],
     });
     assert.equal(formatRunStateText(recent, nowMs), "最近：编辑 · pkg/sip/sipCall.go · 8 秒前");
+    const longCommand = `rg -n "Priority" ${"server/sipserver/file.go ".repeat(10).trim()}`;
+    const longLive = makeRow({
+      recent: [
+        {
+          key: "call:long",
+          category: "execute",
+          at: "2026-12-21T11:59:55.000Z",
+          outcome: "succeeded",
+          toolName: "bash",
+          summary: longCommand,
+        },
+      ],
+    });
+    assert.equal(formatRunStateText(longLive, nowMs), `最近：执行 · ${longCommand} · 5 秒前`);
     const waiting = makeRow({ runState: "waiting_permission", pendingPermissions: 2 });
     assert.equal(formatRunStateBadge(waiting), "待授权 2");
     assert.equal(formatRunStateText(waiting, nowMs), "等待授权 · 2 项");
@@ -675,7 +689,7 @@ describe("activity tracker window and live updates", () => {
   it("bounds tracked activities to the session window", () => {
     assert.ok(ACTIVITY_WINDOW_MS >= 500);
     assert.ok(ACTIVITY_RECENT_LIMIT > 0);
-    assert.equal(ACTIVITY_RECENT_LIMIT < ACTIVITY_MAX_PER_SESSION, true);
+    assert.equal(ACTIVITY_RECENT_LIMIT, ACTIVITY_MAX_PER_SESSION);
     let activities: TrackedActivity[] = [];
     for (let index = 0; index < ACTIVITY_MAX_PER_SESSION + 10; index += 1) {
       activities = mergeTrackedActivity(activities, {

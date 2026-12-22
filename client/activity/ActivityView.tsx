@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
-import { AgentChat, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { AgentChat, copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
   activityDisplayLabel,
   formatAgentTitle,
@@ -88,15 +88,32 @@ function cardBorderColor(
 }
 
 const LONG_TEXT_THRESHOLD = 110;
+const INITIAL_VISIBLE_STEPS = 10;
+
+function useCopyAction(): (text: string, label?: string) => void {
+  const toast = useToast();
+  return useCallback(
+    (text: string, label?: string) => {
+      if (text.length === 0) return;
+      void copyText(text).then(
+        () => toast.show(label ? `已复制${label}` : "已复制", { variant: "success" }),
+        () => toast.error("复制失败"),
+      );
+    },
+    [toast],
+  );
+}
 
 function ActivityStepList(props: {
   activities: readonly Activity[];
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
   smallFont: number;
+  onCopy(text: string, label?: string): void;
 }) {
-  const { activities, nowMs, colors, smallFont } = props;
+  const { activities, nowMs, colors, smallFont, onCopy } = props;
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAllSteps, setShowAllSteps] = useState(false);
   const toggleKey = useCallback((key: string) => {
     setExpandedKeys((current) => {
       const next = new Set(current);
@@ -113,9 +130,14 @@ function ActivityStepList(props: {
       </Text>
     );
   }
+  const hasMoreSteps = activities.length > INITIAL_VISIBLE_STEPS;
+  const visibleActivities =
+    hasMoreSteps && !showAllSteps ? activities.slice(0, INITIAL_VISIBLE_STEPS) : activities;
+  const remainingCount = activities.length - visibleActivities.length;
+
   return (
     <View style={[styles.stepList, { borderTopColor: colors.border }]}>
-      {activities.map((activity) => {
+      {visibleActivities.map((activity) => {
         const outcomeColor =
           activity.outcome === "failed"
             ? colors.statusDanger
@@ -131,10 +153,14 @@ function ActivityStepList(props: {
           bodyText.length > LONG_TEXT_THRESHOLD ||
           (errorText !== undefined && errorText.length > LONG_TEXT_THRESHOLD);
         const stepExpanded = expandedKeys.has(activity.key);
-        const content = (
-          <>
+        const copyPayload = errorText !== undefined ? `${bodyText}\n原因：${errorText}` : bodyText;
+
+        // 文本节点放在普通 View 中并启用 selectable，避免外层 Pressable 拦截鼠标拖拽选中。
+        return (
+          <View key={activity.key} style={styles.stepRow}>
             <View style={styles.stepHeader}>
               <Text
+                selectable
                 style={[styles.stepTag, { color: outcomeColor, fontSize: smallFont }]}
                 numberOfLines={1}
               >
@@ -145,6 +171,7 @@ function ActivityStepList(props: {
               </Text>
             </View>
             <Text
+              selectable
               style={[styles.stepSummary, { color: colors.foreground, fontSize: smallFont }]}
               numberOfLines={isLong && !stepExpanded ? 3 : undefined}
             >
@@ -152,38 +179,59 @@ function ActivityStepList(props: {
             </Text>
             {errorText !== undefined ? (
               <Text
+                selectable
                 style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}
                 numberOfLines={isLong && !stepExpanded ? 3 : undefined}
               >
                 原因：{errorText}
               </Text>
             ) : null}
-            {isLong ? (
-              <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
-                {stepExpanded ? "收起" : "点击展开全文"}
-              </Text>
-            ) : null}
-          </>
-        );
-        if (!isLong) {
-          return (
-            <View key={activity.key} style={styles.stepRow}>
-              {content}
+            <View style={styles.inlineControls}>
+              {isLong ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={stepExpanded ? "收起步骤全文" : "展开步骤全文"}
+                  onPress={() => toggleKey(activity.key)}
+                  style={styles.inlineLink}
+                >
+                  <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
+                    {stepExpanded ? "收起" : "展开全文"}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="复制该步骤内容"
+                onPress={() => onCopy(copyPayload, "步骤内容")}
+                style={styles.inlineLink}
+              >
+                <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+                  复制
+                </Text>
+              </Pressable>
             </View>
-          );
-        }
-        return (
-          <Pressable
-            key={activity.key}
-            accessibilityRole="button"
-            accessibilityLabel={stepExpanded ? "收起步骤全文" : "展开步骤全文"}
-            onPress={() => toggleKey(activity.key)}
-            style={styles.stepRow}
-          >
-            {content}
-          </Pressable>
+          </View>
         );
       })}
+      {hasMoreSteps ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={showAllSteps ? "仅显示最近 10 条步骤" : `展开其余 ${remainingCount} 条步骤`}
+          onPress={() => setShowAllSteps((value) => !value)}
+          style={[styles.subToggle, { borderColor: colors.border, backgroundColor: colors.surface0 }]}
+        >
+          <Icon
+            name={showAllSteps ? "ChevronUp" : "ChevronDown"}
+            size={13}
+            color={colors.foregroundMuted}
+          />
+          <Text style={[styles.subToggleText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+            {showAllSteps
+              ? `收起为最近 ${INITIAL_VISIBLE_STEPS} 条`
+              : `显示其余 ${remainingCount} 条（共 ${activities.length} 条）`}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -198,14 +246,33 @@ function SidekickCard(props: {
   onToggleExpand(agentId: string): void;
   onPreview(row: ActivityRow): void;
   onOpen(agentId: string, hostId: string): void;
+  onCopy(text: string, label?: string): void;
 }) {
-  const { row, nowMs, colors, baseFont, smallFont, expanded } = props;
+  const { row, nowMs, colors, baseFont, smallFont, expanded, onCopy } = props;
+  const [liveExpanded, setLiveExpanded] = useState(false);
+  const [failedPreviewExpanded, setFailedPreviewExpanded] = useState(false);
   const [messageExpanded, setMessageExpanded] = useState(false);
   const badgeColor = stateAccentColor(row.runState, colors);
   const borderColor = cardBorderColor(row.runState, colors);
   const latest = latestActivity(row.recent);
   const latestFailed = latestFailedActivity(row.recent);
   const failureReason = row.lastError ?? latestFailed?.error ?? latest?.error;
+  const liveText = formatRunStateText(row, nowMs);
+  const liveErrorText =
+    row.runState === "failed" && failureReason !== undefined
+      ? failureReason
+      : latest?.outcome === "failed"
+        ? latest.error ?? "工具返回失败（无详细错误输出）"
+        : undefined;
+  const liveIsLong =
+    liveText.length > LONG_TEXT_THRESHOLD ||
+    (liveErrorText !== undefined && liveErrorText.length > LONG_TEXT_THRESHOLD);
+  const failedPreviewText =
+    latestFailed !== undefined
+      ? `失败步骤（${activityDisplayLabel(latestFailed)}）：${latestFailed.error ?? latestFailed.summary}`
+      : undefined;
+  const failedPreviewIsLong =
+    failedPreviewText !== undefined && failedPreviewText.length > LONG_TEXT_THRESHOLD;
   const countsText = formatCountsText(row.counts);
   const durationText = formatDuration(
     row.startedAt,
@@ -224,6 +291,7 @@ function SidekickCard(props: {
     <View style={[styles.card, { backgroundColor: colors.surface1, borderColor }]}>
       <View style={styles.cardTitleRow}>
         <Text
+          selectable
           style={[styles.cardTitle, { color: colors.foreground, fontSize: baseFont }]}
           numberOfLines={expanded ? undefined : 2}
         >
@@ -235,6 +303,7 @@ function SidekickCard(props: {
       </View>
 
       <Text
+        selectable
         style={[styles.metaText, { color: colors.foregroundMuted, fontSize: smallFont }]}
         numberOfLines={expanded ? undefined : 2}
       >
@@ -244,58 +313,123 @@ function SidekickCard(props: {
       {row.runState === "running" || row.runState === "waiting_permission" || row.runState === "failed" ? (
         <View style={[styles.liveBox, { backgroundColor: colors.surface0, borderColor: colors.border }]}>
           <Text
+            selectable
             style={[styles.liveText, { color: colors.foreground, fontSize: smallFont }]}
-            numberOfLines={expanded ? undefined : 2}
+            numberOfLines={liveIsLong && !liveExpanded ? 3 : undefined}
           >
-            {formatRunStateText(row, nowMs)}
+            {liveText}
           </Text>
-          {row.runState === "failed" && failureReason !== undefined ? (
-            <Text style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}>
-              原因：{failureReason}
-            </Text>
-          ) : latest?.outcome === "failed" ? (
-            <Text style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}>
-              原因：{latest.error ?? "工具返回失败（无详细错误输出）"}
+          {liveErrorText !== undefined ? (
+            <Text
+              selectable
+              style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}
+              numberOfLines={liveIsLong && !liveExpanded ? 3 : undefined}
+            >
+              原因：{liveErrorText}
             </Text>
           ) : null}
+          <View style={styles.inlineControls}>
+            {liveIsLong ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={liveExpanded ? "收起当前步骤全文" : "展开当前步骤全文"}
+                onPress={() => setLiveExpanded((value) => !value)}
+                style={styles.inlineLink}
+              >
+                <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
+                  {liveExpanded ? "收起" : "展开全文"}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="复制当前状态内容"
+              onPress={() =>
+                onCopy(
+                  liveErrorText !== undefined ? `${liveText}\n原因：${liveErrorText}` : liveText,
+                  "状态内容",
+                )
+              }
+              style={styles.inlineLink}
+            >
+              <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+                复制
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
-      {row.runState === "ended" && !expanded && latestFailed !== undefined ? (
+      {row.runState === "ended" && !expanded && failedPreviewText !== undefined ? (
         <View style={[styles.liveBox, { backgroundColor: colors.surface0, borderColor: colors.statusDanger }]}>
           <Text
+            selectable
             style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}
-            numberOfLines={2}
+            numberOfLines={failedPreviewIsLong && !failedPreviewExpanded ? 2 : undefined}
           >
-            失败步骤（{activityDisplayLabel(latestFailed)}）：
-            {latestFailed.error ?? latestFailed.summary}
+            {failedPreviewText}
           </Text>
+          <View style={styles.inlineControls}>
+            {failedPreviewIsLong ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={failedPreviewExpanded ? "收起失败步骤详情" : "展开失败步骤详情"}
+                onPress={() => setFailedPreviewExpanded((value) => !value)}
+                style={styles.inlineLink}
+              >
+                <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
+                  {failedPreviewExpanded ? "收起" : "展开全文"}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="复制失败步骤原因"
+              onPress={() => onCopy(failedPreviewText, "失败原因")}
+              style={styles.inlineLink}
+            >
+              <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+                复制
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
       {row.latestMessage !== undefined ? (
-        row.latestMessage.length > LONG_TEXT_THRESHOLD ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={messageExpanded ? "收起回复全文" : "展开回复全文"}
-            onPress={() => setMessageExpanded((value) => !value)}
-            style={styles.messageBlock}
+        <View style={styles.messageBlock}>
+          <Text
+            selectable
+            style={[styles.messageExcerpt, { color: colors.foregroundMuted, fontSize: smallFont }]}
+            numberOfLines={row.latestMessage.length > LONG_TEXT_THRESHOLD && !messageExpanded ? 3 : undefined}
           >
-            <Text
-              style={[styles.messageExcerpt, { color: colors.foregroundMuted, fontSize: smallFont }]}
-              numberOfLines={messageExpanded ? undefined : 3}
-            >
-              {row.latestMessage}
-            </Text>
-            <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
-              {messageExpanded ? "收起" : "点击展开全文"}
-            </Text>
-          </Pressable>
-        ) : (
-          <Text style={[styles.messageExcerpt, { color: colors.foregroundMuted, fontSize: smallFont }]}>
             {row.latestMessage}
           </Text>
-        )
+          <View style={styles.inlineControls}>
+            {row.latestMessage.length > LONG_TEXT_THRESHOLD ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={messageExpanded ? "收起回复全文" : "展开回复全文"}
+                onPress={() => setMessageExpanded((value) => !value)}
+                style={styles.inlineLink}
+              >
+                <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
+                  {messageExpanded ? "收起" : "展开全文"}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="复制回复内容"
+              onPress={() => onCopy(row.latestMessage ?? "", "回复内容")}
+              style={styles.inlineLink}
+            >
+              <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+                复制
+              </Text>
+            </Pressable>
+          </View>
+        </View>
       ) : null}
 
       <View style={styles.cardFooter}>
@@ -381,6 +515,7 @@ function SidekickCard(props: {
           nowMs={nowMs}
           colors={colors}
           smallFont={smallFont}
+          onCopy={onCopy}
         />
       ) : null}
     </View>
@@ -402,6 +537,7 @@ function TicketGroupSection(props: {
   onPreview(row: ActivityRow): void;
   onOpenAgent(agentId: string, hostId: string): void;
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
+  onCopy(text: string, label?: string): void;
 }) {
   const { group, hostId, colors, baseFont, smallFont } = props;
   const [showInactiveInActiveGroup, setShowInactiveInActiveGroup] = useState(false);
@@ -423,7 +559,11 @@ function TicketGroupSection(props: {
         size={14}
         color={props.collapsible ? colors.foregroundMuted : colors.accent}
       />
-      <Text style={[styles.ticketId, { color: colors.foreground, fontSize: baseFont }]} numberOfLines={1}>
+      <Text
+        selectable={!props.collapsible}
+        style={[styles.ticketId, { color: colors.foreground, fontSize: baseFont }]}
+        numberOfLines={1}
+      >
         {group.ticketRef}
       </Text>
       {failedCount > 0 ? (
@@ -485,6 +625,7 @@ function TicketGroupSection(props: {
                 <View style={styles.workspaceMeta}>
                   {workspace.branch !== null ? (
                     <Text
+                      selectable
                       style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
                       numberOfLines={1}
                     >
@@ -551,6 +692,7 @@ function TicketGroupSection(props: {
               onToggleExpand={props.onToggleStepExpand}
               onPreview={props.onPreview}
               onOpen={props.onOpenAgent}
+              onCopy={props.onCopy}
             />
           ))}
           {hasMixedActiveAndInactive ? (
@@ -589,6 +731,7 @@ function OtherLeadExpandedBody(props: {
   onPreview(row: ActivityRow): void;
   onOpenAgent(agentId: string, hostId: string): void;
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
+  onCopy(text: string, label?: string): void;
 }) {
   const { groups } = useActivitySnapshot({
     leadAgentId: props.lead.leadAgentId,
@@ -630,6 +773,7 @@ function OtherLeadExpandedBody(props: {
           onPreview={props.onPreview}
           onOpenAgent={props.onOpenAgent}
           onOpenWorkspace={props.onOpenWorkspace}
+          onCopy={props.onCopy}
         />
       ))}
     </View>
@@ -686,8 +830,9 @@ function ActivityPreview(props: {
   smallFont: number;
   onBack(): void;
   onOpen(agentId: string, hostId: string): void;
+  onCopy(text: string, label?: string): void;
 }) {
-  const { row, nowMs, colors, baseFont, smallFont, onBack, onOpen } = props;
+  const { row, nowMs, colors, baseFont, smallFont, onBack, onOpen, onCopy } = props;
   const canEmbedChat = typeof AgentChat === "function";
 
   return (
@@ -755,7 +900,7 @@ function ActivityPreview(props: {
               <Text style={[styles.stepTag, { color: colors.foregroundMuted, fontSize: smallFont }]}>
                 最近回复
               </Text>
-              <Text style={[styles.stepSummary, { color: colors.foreground, fontSize: smallFont }]}>
+              <Text selectable style={[styles.stepSummary, { color: colors.foreground, fontSize: smallFont }]}>
                 {row.latestMessage}
               </Text>
             </View>
@@ -765,6 +910,7 @@ function ActivityPreview(props: {
             nowMs={nowMs}
             colors={colors}
             smallFont={smallFont}
+            onCopy={onCopy}
           />
         </ScrollView>
       )}
@@ -778,6 +924,7 @@ export function ActivityView(props: ActivityViewProps) {
   const smallFont = Math.max(11, (props.theme.fontSize?.sm ?? 13) - 1);
   const titleFont = props.theme.fontSize?.base ?? 14;
   const padding = props.layout.compact ? 10 : 12;
+  const copy = useCopyAction();
 
   const { snapshot, summary, groups } = useActivitySnapshot({
     leadAgentId: props.leadAgentId,
@@ -877,6 +1024,7 @@ export function ActivityView(props: ActivityViewProps) {
         smallFont={smallFont}
         onBack={() => setPreviewRow(null)}
         onOpen={props.openAgent}
+        onCopy={copy}
       />
     );
   }
@@ -927,6 +1075,7 @@ export function ActivityView(props: ActivityViewProps) {
             onPreview={setPreviewRow}
             onOpenAgent={props.openAgent}
             onOpenWorkspace={props.openWorkspace}
+            onCopy={copy}
           />
         ))
       ) : (
@@ -970,6 +1119,7 @@ export function ActivityView(props: ActivityViewProps) {
                   onPreview={setPreviewRow}
                   onOpenAgent={props.openAgent}
                   onOpenWorkspace={props.openWorkspace}
+                  onCopy={copy}
                 />
               ))}
             </View>
@@ -1067,6 +1217,7 @@ export function ActivityView(props: ActivityViewProps) {
                         onPreview={setPreviewRow}
                         onOpenAgent={props.openAgent}
                         onOpenWorkspace={props.openWorkspace}
+                        onCopy={copy}
                       />
                     ) : null}
                   </View>
@@ -1198,6 +1349,12 @@ const styles = StyleSheet.create({
   liveText: { lineHeight: 16, fontWeight: "500" },
   messageBlock: { gap: 2 },
   messageExcerpt: { lineHeight: 16 },
+  inlineControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingTop: 1,
+  },
   expandHint: { fontWeight: "500", lineHeight: 15 },
   cardFooter: {
     flexDirection: "row",
