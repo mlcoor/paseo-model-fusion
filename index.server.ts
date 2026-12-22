@@ -11,7 +11,7 @@ import { createRouterTools } from "./server/tools";
 import { createPaseoAccessor, createRouterWatchdog } from "./server/watchdog";
 
 // 插件只读写自己的 plugin-data 状态目录，不自动修改 ~/.paseo/config.json。
-const PLUGIN_DATA_DIR = join(homedir(), ".paseo", "plugin-data", "paseo-model-router");
+const PLUGIN_DATA_DIR = join(homedir(), ".paseo", "plugin-data", "paseo-model-fusion");
 const STATE_FILE_PATH = join(PLUGIN_DATA_DIR, "state.json");
 const FUSION_STATE_FILE_PATH = join(PLUGIN_DATA_DIR, FUSION_STATE_FILE_NAME);
 

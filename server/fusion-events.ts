@@ -24,7 +24,7 @@ function validateBinding(record: FusionTicketRecord, event: CollaborationEvent) 
   const { ticket, session, sender, kind } = event;
   assertTicketNotTerminal(ticket);
   const binding = record.sessions?.[session.agentId];
-  if (!binding || record.mode !== "fusion" || record.ticketId !== ticket.ticketId ||
+  if (!binding || record.ticketId !== ticket.ticketId ||
       !ticket.parentAgentId || ticket.parentAgentId !== record.parentAgentId ||
       sender !== (kind === "steer" ? ticket.parentAgentId : session.agentId) ||
       ticket.sessions[session.agentId]?.agentId !== binding.agentId || binding.role !== session.role ||

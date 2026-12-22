@@ -1,6 +1,6 @@
 import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import { ROLE_CATALOG, ROUTER_LABELS } from "../../shared/instructions.ts";
-import { ROUTER_ROLES, type RouterCollaborationMode, type RouterRole } from "../../shared/settings.ts";
+import { ROUTER_ROLES, type RouterRole } from "../../shared/settings.ts";
 
 export const FUSION_ACTIVITY_PANEL_ID = "fusion-activity";
 
@@ -66,7 +66,6 @@ export interface ActivityRow {
   sessionGeneration: string;
   title: string | null;
   role: RouterRole;
-  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
   thinkingOptionId: string | null;
   workspaceId: string | null;
@@ -104,7 +103,6 @@ export interface DelegatedSidekickSelection {
   agent: DelegatedAgentLike;
   ticketId: string;
   role: RouterRole;
-  collaborationMode: RouterCollaborationMode;
   generation: string;
 }
 
@@ -198,11 +196,6 @@ function isRouterRole(value: string | undefined): value is RouterRole {
   return value !== undefined && ROUTER_ROLES.some((role) => role === value);
 }
 
-function resolveDelegatedMode(agent: DelegatedAgentLike): RouterCollaborationMode {
-  const mode = stringField(agent.labels, agent.metadata, ROUTER_LABELS.collaborationMode);
-  return mode === "fusion" ? "fusion" : "classic";
-}
-
 export function isDelegatedSidekick(agent: DelegatedAgentLike): boolean {
   if (stringField(agent.labels, agent.metadata, ROUTER_LABELS.delegated) !== "true") return false;
   if (!stringField(agent.labels, agent.metadata, ROUTER_LABELS.ticket)) return false;
@@ -226,7 +219,6 @@ export function selectDelegatedSidekicks(
         agent,
         ticketId: stringField(agent.labels, agent.metadata, ROUTER_LABELS.ticket) ?? "",
         role,
-        collaborationMode: resolveDelegatedMode(agent),
         generation: agent.createdAt,
       };
     })

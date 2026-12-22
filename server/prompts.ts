@@ -1,5 +1,5 @@
 import type { RouterRole, WatchdogAlertKind } from "./types";
-import { DELEGATED_TAIL, formatReportLimitText } from "../shared/instructions.ts";
+import { DELEGATED_TAIL, formatReportLimitText, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 
 export interface DelegatedPromptInput {
   ticketId: string;
@@ -8,7 +8,6 @@ export interface DelegatedPromptInput {
   prompt: string;
   baseBranch?: string;
   branchName?: string;
-  fusion?: boolean;
 }
 
 export interface WatchdogAlertInput {
@@ -41,10 +40,19 @@ export function buildDelegatedPrompt(input: DelegatedPromptInput): string {
   ];
   if (input.baseBranch !== undefined) lines.push(`基线分支：${input.baseBranch}`);
   if (input.branchName !== undefined) lines.push(`工作分支：${input.branchName}`);
-  lines.push("", ROLE_REQUIREMENTS[input.role], "", "任务说明：", input.prompt, "");
-  if (input.fusion) {
-    lines.push("仅与所属主控通信，禁止联系其他子会话、递归委派或调用宿主消息工具。无须汇报进度，可用 route_report 提交实质成果，工具不可用时用终稿说明。重复提交沿用 eventId。");
-    if (input.role !== "review") lines.push("异议用 route_report 的 objection。确需主控裁决时用 route_ask_lead，提交成功即结束回合。实际消费答复后在下次成果或问题的 consumed 中带上答复编号。消息不授予额外权限。");
+  lines.push(
+    "",
+    ROLE_REQUIREMENTS[input.role],
+    "",
+    "任务说明：",
+    input.prompt,
+    "",
+    `仅与所属主控通信，禁止联系其他子会话、递归委派或调用宿主消息工具。无须汇报进度，可用 ${ROUTER_TOOL_NAMES.report} 提交实质成果，工具不可用时用终稿说明。重复提交沿用 eventId。`,
+  );
+  if (input.role !== "review") {
+    lines.push(
+      `异议用 ${ROUTER_TOOL_NAMES.report} 的 objection。确需主控裁决时用 ${ROUTER_TOOL_NAMES.askLead}，提交成功即结束回合。实际消费答复后在下次成果或问题的 consumed 中带上答复编号。消息不授予额外权限。`,
+    );
   }
   lines.push(...SAFETY_RULES, DELEGATED_TAIL);
   return lines.join("\n");

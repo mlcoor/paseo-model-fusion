@@ -380,7 +380,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     }
     const saved = await settings.save(result.data, revision);
     if (!saved) return;
-    toast.show("路由配置已保存", { variant: "success" });
+    toast.show("协作配置已保存", { variant: "success" });
   }, [draft, numberText, revision, settings, toast]);
 
   const reset = useCallback(async () => {
@@ -388,7 +388,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     setEditingFallbackIndex(null);
     const saved = await settings.reset();
     if (!saved) return;
-    toast.show("路由配置已恢复默认", { variant: "success" });
+    toast.show("协作配置已恢复默认", { variant: "success" });
   }, [settings, toast]);
 
   if (settings.status === "loading") return <Loading />;
@@ -396,7 +396,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
   if (settings.status === "error" || settings.status === "invalid") {
     return (
       <ScrollView style={[styles.page, { backgroundColor: colors.surface0 }]} contentContainerStyle={styles.content}>
-        <Text style={[styles.title, { color: colors.foreground }]}>模型路由配置</Text>
+        <Text style={[styles.title, { color: colors.foreground }]}>模型协作配置</Text>
         <Text style={[styles.body, { color: colors.statusDanger }]}>
           {settings.status === "invalid" ? `已保存的配置无法解析：${settings.error}` : `配置加载失败：${settings.error}`}
         </Text>
@@ -455,7 +455,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     <ScrollView style={[styles.page, { backgroundColor: colors.surface0 }]} contentContainerStyle={styles.content}>
       <View style={styles.headRow}>
         <View style={styles.headText}>
-          <Text style={[styles.title, { color: colors.foreground }]}>模型路由配置</Text>
+          <Text style={[styles.title, { color: colors.foreground }]}>模型协作配置</Text>
           <Text style={[styles.subtitle, { color: colors.foregroundMuted }]}>
             按角色配置委派模型、并发与看门狗参数（保存在当前主机）。
           </Text>
@@ -505,8 +505,8 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
       <SettingsSection title="常规">
         <SettingsCard>
           <SettingsSelect
-            label="默认路由指引"
-            hint="关闭仍保留手动路由工具。Fusion 协作会显示新工单的活动，可在输入菜单按会话选择。"
+            label="默认协作指引"
+            hint="开启时自动注入模型协作指引并启用委派；关闭仅保留用户显式要求的手动协作工具，可在输入菜单按会话切换。"
             value={resolveGuidance(draft, {})}
             options={GUIDANCE_OPTIONS}
             onValueChange={setGuidance}

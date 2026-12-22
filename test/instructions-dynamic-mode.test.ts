@@ -8,23 +8,21 @@ import {
   buildOrchestratorInstructions,
   ROUTER_TOOL_NAMES,
 } from "../shared/instructions.ts";
-import { DEFAULT_ROUTER_SETTINGS, routerSettingsSchema } from "../shared/settings.ts";
+import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 
 describe("guidance mode query and conditional instructions", () => {
   it("returns a lightweight mode-only response without instructions by default", () => {
-    const settings = routerSettingsSchema.parse({ collaborationMode: "classic" });
-    const result = buildGuidanceModeQuery("classic", settings, false);
-    assert.equal(result.mode, "classic");
-    assert.match(result.modeQuery, /Classic 路由/);
+    const result = buildGuidanceModeQuery("on", DEFAULT_ROUTER_SETTINGS, false);
+    assert.equal(result.mode, "on");
+    assert.match(result.modeQuery, /开启（on）/);
     assert.match(result.modeQuery, /includeInstructions: true/);
     assert.equal(result.modeInstructions, undefined);
   });
 
   it("returns full instructions only when requested for an enabled mode", () => {
-    const settings = routerSettingsSchema.parse({ collaborationMode: "fusion" });
-    const result = buildGuidanceModeQuery("fusion", settings, true);
-    assert.equal(result.mode, "fusion");
-    assert.equal(result.modeInstructions, buildOrchestratorInstructions(settings));
+    const result = buildGuidanceModeQuery("on", DEFAULT_ROUTER_SETTINGS, true);
+    assert.equal(result.mode, "on");
+    assert.equal(result.modeInstructions, buildOrchestratorInstructions(DEFAULT_ROUTER_SETTINGS));
   });
 
   it("keeps off lightweight even when includeInstructions is true", () => {
@@ -45,17 +43,15 @@ describe("guidance mode query and conditional instructions", () => {
 });
 
 describe("dynamic guidance", () => {
-  it("gates automatic routing on the latest mode across all global defaults", () => {
+  it("gates automatic routing on the latest mode across global defaults", () => {
     for (const autoInstructions of [true, false]) {
-      for (const collaborationMode of ["classic", "fusion"] as const) {
-        const defaults = { autoInstructions, collaborationMode };
-        for (const mode of ["off", "classic", "fusion", "off"] as const) {
-          const current = resolveGuidance(defaults, guidancePatch(defaults, mode));
-          assert.equal(current, mode);
-          assert.equal(allowsRouting(current, undefined), mode !== "off");
-          assert.equal(allowsRouting(current, false), mode !== "off");
-          assert.equal(allowsRouting(current, true), true);
-        }
+      const defaults = { autoInstructions };
+      for (const mode of ["off", "on", "off"] as const) {
+        const current = resolveGuidance(defaults, guidancePatch(defaults, mode));
+        assert.equal(current, mode);
+        assert.equal(allowsRouting(current, undefined), mode !== "off");
+        assert.equal(allowsRouting(current, false), mode !== "off");
+        assert.equal(allowsRouting(current, true), true);
       }
     }
   });
@@ -65,9 +61,9 @@ describe("dynamic guidance", () => {
     assert.equal(pendingGuidanceReminder("new-workspace", []), undefined);
     const reminder = pendingGuidanceReminder("agent", []);
     assert.ok(reminder);
-    assert.match(reminder.item.text, /route_status\(\{ modeOnly: true \}\)/);
+    assert.match(reminder.item.text, /fusion_status\(\{ modeOnly: true \}\)/);
     assert.equal(pendingGuidanceReminder("agent", [reminder]), undefined);
-    const result = PluginAttachmentSearchPayloadSchema.parse(searchGuidance({ query: "路由" }));
+    const result = PluginAttachmentSearchPayloadSchema.parse(searchGuidance({ query: "协作" }));
     assert.deepEqual(result.items, [reminder.item]);
     assert.deepEqual(searchGuidance({ query: "none" }).items, []);
   });

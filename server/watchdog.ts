@@ -141,19 +141,19 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
         await paseo.agents.ref(run.parentAgentId).send(message, { activeTurnBehavior: "queue" });
         sent = true;
       } catch (error) {
-        console.error("paseo-model-router watchdog parent send failed", error);
+        console.error("paseo-model-fusion watchdog parent send failed", error);
       }
     }
     if (!sent) {
       try {
         await deps.notifications.send({
-          title: "paseo-model-router 看门狗告警",
+          title: "paseo-model-fusion 看门狗告警",
           body: message,
           open: { type: "agent", agentId: run.agentId },
         });
         sent = true;
       } catch (error) {
-        console.error("paseo-model-router watchdog notification failed", error);
+        console.error("paseo-model-fusion watchdog notification failed", error);
       }
     }
     if (!sent) return false;
@@ -205,7 +205,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     }
     if (!completed) {
       console.warn(
-        "paseo-model-router watchdog reconcile skipped deletion due to incomplete pagination",
+        "paseo-model-fusion watchdog reconcile skipped deletion due to incomplete pagination",
       );
       return;
     }
@@ -215,7 +215,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       const anchor = resolveRunAnchorMs(run);
       if (anchor === undefined) {
         console.warn(
-          `paseo-model-router watchdog kept run ${run.agentId} with unparsable timestamps`,
+          `paseo-model-fusion watchdog kept run ${run.agentId} with unparsable timestamps`,
         );
         return false;
       }
@@ -309,7 +309,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
         try {
           await reconcileActiveRuns(paseo, 30_000);
         } catch (error) {
-          console.error("paseo-model-router watchdog reconcile during tick failed", error);
+          console.error("paseo-model-fusion watchdog reconcile during tick failed", error);
         }
         runs = await deps.stateStore.listActiveRuns();
       }
@@ -318,7 +318,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
         try {
           await inspectRun(run, settings, nowMs);
         } catch (error) {
-          console.error(`paseo-model-router watchdog run ${run.agentId} failed`, error);
+          console.error(`paseo-model-fusion watchdog run ${run.agentId} failed`, error);
         }
       }
     } finally {
@@ -334,7 +334,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       const elapsedMinutes = (Date.now() - Date.parse(anchor)) / 60_000;
       return await dispatchAlert(run, kind, settingsState.values, { elapsedMinutes });
     } catch (error) {
-      console.error("paseo-model-router watchdog emitAlert failed", error);
+      console.error("paseo-model-fusion watchdog emitAlert failed", error);
       return false;
     }
   };
@@ -348,7 +348,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     timer = setInterval(
       () => {
         void tick().catch((error) => {
-          console.error("paseo-model-router watchdog tick failed", error);
+          console.error("paseo-model-fusion watchdog tick failed", error);
         });
       },
       state.values.watchdog.pollIntervalMinutes * 60_000,
@@ -361,16 +361,16 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       started = true;
       deps.paseo.onFirstSet((paseo) => {
         void reconcileOnce(paseo).catch((error) => {
-          console.error("paseo-model-router watchdog reconcile failed", error);
+          console.error("paseo-model-fusion watchdog reconcile failed", error);
         });
       });
       unsubscribeSettings = deps.settings.subscribe(() => {
         void schedule().catch((error) => {
-          console.error("paseo-model-router watchdog schedule failed", error);
+          console.error("paseo-model-fusion watchdog schedule failed", error);
         });
       });
       void schedule().catch((error) => {
-        console.error("paseo-model-router watchdog schedule failed", error);
+        console.error("paseo-model-fusion watchdog schedule failed", error);
       });
     },
     stop() {

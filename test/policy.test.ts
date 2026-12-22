@@ -332,7 +332,7 @@ describe("assertTicketNotTerminal and assertWithinConcurrencyLimit", () => {
 });
 
 describe("assertCanResume", () => {
-  it("forbids resuming review sessions and directs callers to route_delegate", () => {
+  it("forbids resuming review sessions and directs callers to fusion_delegate", () => {
     assert.throws(
       () =>
         assertCanResume(
@@ -342,7 +342,7 @@ describe("assertCanResume", () => {
           limits,
           "parent",
         ),
-      /审查会话禁止续聊.*route_delegate/,
+      /审查会话禁止续聊.*fusion_delegate/,
     );
   });
 
@@ -355,7 +355,7 @@ describe("assertCanResume", () => {
     });
     assert.throws(
       () => assertCanResume(makeTicket({ ticketId: "899" }), truncated, [], limits, "parent"),
-      /输出截断.*max_output_tokens.*route_delegate\(\{ ticketId: "899", role: "impl"/,
+      /输出截断.*max_output_tokens.*fusion_delegate\(\{ ticketId: "899", role: "impl"/,
     );
     const recovered = makeSession("agent-impl-ok", "impl", { workspaceId: "ws-1" });
     assert.doesNotThrow(() => assertCanResume(makeTicket(), recovered, [], limits, "parent"));

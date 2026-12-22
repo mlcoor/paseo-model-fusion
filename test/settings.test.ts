@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   DEFAULT_ROUTER_SETTINGS,
-  resolveCollaborationMode,
   routerSettingsSchema,
-  toggleCollaborationModeOverride,
 } from "../server/settings.ts";
-import { resolveCollaborationModeFromMetadata, ROUTER_LABELS } from "../shared/instructions.ts";
 
 describe("routerSettingsSchema", () => {
   it("defaults autoInstructions to true and allows disabling it", () => {
@@ -163,64 +157,5 @@ describe("routerSettingsSchema", () => {
       routerSettingsSchema.safeParse({ limits: { maxConcurrentByRole: { review: 1.5 } } }).success,
       false,
     );
-  });
-});
-
-describe("collaboration mode settings", () => {
-  it("defaults collaborationMode to fusion when the field is missing", () => {
-    assert.equal(routerSettingsSchema.parse({}).collaborationMode, "fusion");
-    assert.equal(DEFAULT_ROUTER_SETTINGS.collaborationMode, "fusion");
-  });
-
-  it("persists an explicit classic choice and rejects unknown modes", () => {
-    const values = routerSettingsSchema.parse({ collaborationMode: "classic" });
-    assert.equal(values.collaborationMode, "classic");
-    assert.equal(routerSettingsSchema.safeParse({ collaborationMode: "hybrid" }).success, false);
-  });
-
-  it("lets a valid session override win over the default mode", () => {
-    assert.equal(resolveCollaborationMode("fusion", "classic"), "classic");
-    assert.equal(resolveCollaborationMode("classic", "fusion"), "fusion");
-    assert.equal(resolveCollaborationMode("fusion", undefined), "fusion");
-    assert.equal(resolveCollaborationMode("classic", null), "classic");
-    assert.equal(resolveCollaborationMode("fusion", "other"), "fusion");
-  });
-
-  it("reads the session override from metadata and writes null when it matches default", () => {
-    assert.equal(
-      resolveCollaborationModeFromMetadata("fusion", {
-        [ROUTER_LABELS.collaborationMode]: "classic",
-      }),
-      "classic",
-    );
-    assert.equal(resolveCollaborationModeFromMetadata("classic", {}), "classic");
-    assert.equal(toggleCollaborationModeOverride("fusion", "classic"), "classic");
-    assert.equal(toggleCollaborationModeOverride("fusion", "fusion"), null);
-    assert.equal(toggleCollaborationModeOverride("classic", "fusion"), "fusion");
-    assert.equal(toggleCollaborationModeOverride("classic", "classic"), null);
-  });
-});
-
-describe("collaboration mode persistence with real files", () => {
-  it("round-trips an explicit classic choice and keeps missing fields on fusion", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-router-settings-"));
-    try {
-      const filePath = join(dir, "settings.json");
-      await writeFile(
-        filePath,
-        JSON.stringify({ collaborationMode: "classic", autoInstructions: false }),
-        "utf8",
-      );
-      const explicit = routerSettingsSchema.parse(JSON.parse(await readFile(filePath, "utf8")));
-      assert.equal(explicit.collaborationMode, "classic");
-      assert.equal(explicit.autoInstructions, false);
-
-      await writeFile(filePath, JSON.stringify({ limits: { maxReviewRounds: 3 } }), "utf8");
-      const upgraded = routerSettingsSchema.parse(JSON.parse(await readFile(filePath, "utf8")));
-      assert.equal(upgraded.collaborationMode, "fusion");
-      assert.equal(upgraded.limits.maxReviewRounds, 3);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
   });
 });

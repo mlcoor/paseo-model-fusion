@@ -284,7 +284,6 @@ function SidekickCard(props: {
     row.modelLabel,
     ...(row.thinkingOptionId ? [row.thinkingOptionId] : []),
     durationText,
-    ...(row.collaborationMode === "classic" ? ["Classic"] : []),
   ];
 
   return (
@@ -1083,7 +1082,7 @@ export function ActivityView(props: ActivityViewProps) {
           <Text style={[styles.subtitle, { color: colors.foregroundMuted, fontSize: smallFont }]}>
             {historicalGroups.length > 0
               ? "当前会话暂无运行中的协作任务，历史工单已收起在下方子菜单。"
-              : "当前会话暂无通过模型路由委派的子会话。"}
+              : "当前会话暂无通过模型协作委派的子会话。"}
           </Text>
         </View>
       )}

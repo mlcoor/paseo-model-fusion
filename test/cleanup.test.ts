@@ -170,9 +170,9 @@ describe("shared workspace cleanup policy", () => {
   const session = { agentId: "child", workspaceId: "shared", role: "plan" } as const;
   const labels = {
     "paseo.parent-agent-id": "owner",
-    "paseo-model-router.delegated": "true",
-    "paseo-model-router.ticket": "T1",
-    "paseo-model-router.role": "plan",
+    "paseo-model-fusion.delegated": "true",
+    "paseo-model-fusion.ticket": "T1",
+    "paseo-model-fusion.role": "plan",
   };
   const agent = { id: "child", workspaceId: "shared", status: "closed", labels };
 

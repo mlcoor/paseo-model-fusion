@@ -69,13 +69,11 @@ function makeAgent(overrides: Partial<DelegatedAgentLike> = {}): DelegatedAgentL
       [ROUTER_LABELS.delegated]: "true",
       [ROUTER_LABELS.ticket]: "ticket-alpha-123456789",
       [ROUTER_LABELS.role]: "impl",
-      [ROUTER_LABELS.collaborationMode]: "fusion",
     },
     metadata: {
       [ROUTER_LABELS.delegated]: "true",
       [ROUTER_LABELS.ticket]: "ticket-alpha-123456789",
       [ROUTER_LABELS.role]: "impl",
-      [ROUTER_LABELS.collaborationMode]: "fusion",
     },
     lastActivityAt: NOW,
     ...overrides,
@@ -90,7 +88,6 @@ function makeRow(overrides: Partial<ActivityRow> = {}): ActivityRow {
     sessionGeneration: "2026-12-21T11:00:00.000Z",
     title: "实现侧边栏工单分组",
     role: "impl",
-    collaborationMode: "fusion",
     modelLabel: "model-a",
     thinkingOptionId: "High",
     workspaceId: "ws-1",
@@ -188,20 +185,14 @@ function trackedCall(input: {
 }
 
 describe("activity model helpers", () => {
-  it("selects all direct delegated sidekicks (fusion and classic) while enforcing parentAgentId", () => {
-    const fusionChild = makeAgent();
-    const classicChild = makeAgent({
-      id: "agent-classic",
+  it("selects all direct delegated sidekicks while enforcing parentAgentId", () => {
+    const firstChild = makeAgent();
+    const secondChild = makeAgent({
+      id: "agent-second",
       createdAt: "2026-12-21T11:01:00.000Z",
-      labels: { ...makeAgent().labels, [ROUTER_LABELS.collaborationMode]: "classic" },
-      metadata: {},
-    });
-    const legacyChild = makeAgent({
-      id: "agent-legacy",
-      createdAt: "2026-12-21T11:02:00.000Z",
       labels: {
         [ROUTER_LABELS.delegated]: "true",
-        [ROUTER_LABELS.ticket]: "ticket-legacy",
+        [ROUTER_LABELS.ticket]: "ticket-beta",
         [ROUTER_LABELS.role]: "research",
       },
       metadata: {},
@@ -232,15 +223,13 @@ describe("activity model helpers", () => {
       metadata: {},
     });
 
-    assert.equal(isDelegatedSidekick(fusionChild), true);
-    assert.equal(isDelegatedSidekick(classicChild), true);
-    assert.equal(isDelegatedSidekick(legacyChild), true);
+    assert.equal(isDelegatedSidekick(firstChild), true);
+    assert.equal(isDelegatedSidekick(secondChild), true);
     assert.equal(isDelegatedSidekick(forgedParent), false);
 
     const selected = selectDelegatedSidekicks("lead-1", [
-      fusionChild,
-      classicChild,
-      legacyChild,
+      firstChild,
+      secondChild,
       grandChild,
       unrelated,
       archived,
@@ -248,12 +237,8 @@ describe("activity model helpers", () => {
       lead,
     ]);
     assert.deepEqual(
-      selected.map((entry) => [entry.agent.id, entry.collaborationMode]),
-      [
-        ["agent-1", "fusion"],
-        ["agent-classic", "classic"],
-        ["agent-legacy", "classic"],
-      ],
+      selected.map((entry) => entry.agent.id),
+      ["agent-1", "agent-second"],
     );
     assert.equal(selected[0]?.ticketId, "ticket-alpha-123456789");
     assert.equal(selected[0]?.role, "impl");
@@ -395,13 +380,13 @@ describe("activity model helpers", () => {
     const mcpCall: ToolCallTimelineItem = {
       type: "tool_call",
       callId: "mcp-1",
-      name: "mcp__paseo__route_status",
-      mcp: { server: "paseo", tool: "route_status" },
+      name: "mcp__paseo__fusion_status",
+      mcp: { server: "paseo", tool: "fusion_status" },
       status: "completed",
       error: null,
       detail: { type: "unknown", input: {}, output: {} },
     };
-    assert.equal(describeToolCallLabel(mcpCall, "other"), "paseo:route_status");
+    assert.equal(describeToolCallLabel(mcpCall, "other"), "paseo:fusion_status");
     assert.equal(
       activityDisplayLabel({ category: "other", toolName: "custom_tool" }),
       "custom_tool",
@@ -853,7 +838,6 @@ describe("activity tracker window and live updates", () => {
           ticketId: "sip-hold-media-check",
           title: "复核媒体竞态",
           role: "research",
-          collaborationMode: "fusion",
           modelLabel: "deepseep-flash",
           thinkingOptionId: "High",
           workspaceId: "ws-1",

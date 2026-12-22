@@ -1,5 +1,3 @@
-import { resolveCollaborationModeFromMetadata } from "../shared/instructions.ts";
-import type { RouterCollaborationMode } from "../shared/settings.ts";
 import {
   deriveFusionScopeId,
   hasUncertainFusionRecords,
@@ -18,10 +16,7 @@ export interface FusionBindSessionInput {
   profile: RoleProfile;
   parentAgentId: string;
   now: string;
-  defaultMode: RouterCollaborationMode;
-  sourceMetadata: Readonly<Record<string, unknown>>;
   creationId: string;
-  hasRouteTicket?: boolean;
 }
 
 export interface FusionReserveSessionInput {
@@ -31,9 +26,6 @@ export interface FusionReserveSessionInput {
   workspaceId: string;
   parentAgentId: string;
   now: string;
-  defaultMode: RouterCollaborationMode;
-  sourceMetadata: Readonly<Record<string, unknown>>;
-  hasRouteTicket: boolean;
   ticketCreationId?: string;
 }
 
@@ -60,15 +52,7 @@ function nextSessionGeneration(existing: FusionTicketRecord): number {
   return Math.max(existing.sessionGeneration, 0, ...generations, ...reservations) + 1;
 }
 
-export function createFusionService(deps: {
-  store: FusionStateStore;
-  resolveMode?: (
-    defaultMode: RouterCollaborationMode,
-    metadata: Readonly<Record<string, unknown>>,
-  ) => RouterCollaborationMode;
-}) {
-  const resolveMode = deps.resolveMode ?? resolveCollaborationModeFromMetadata;
-
+export function createFusionService(deps: { store: FusionStateStore }) {
   const reserveSession = (input: FusionReserveSessionInput): Promise<FusionReserveSessionResult> =>
     deps.store.update((state) => {
       const scopeId = deriveFusionScopeId(input.workspaceId);
@@ -85,15 +69,9 @@ export function createFusionService(deps: {
       if (existing !== undefined && hasUncertainFusionRecords(existing)) {
         throw new Error(`工单 ${input.ticketId} 的协作记录不确定，禁止新派会话`);
       }
-      const mode =
-        existing?.mode ??
-        (input.hasRouteTicket === true
-          ? "classic"
-          : resolveMode(input.defaultMode, input.sourceMetadata));
       const base: FusionTicketRecord =
         existing ?? {
           ticketId: input.ticketId,
-          mode,
           ticketCreationId: input.ticketCreationId ?? input.reservationId,
           createdAt: input.now,
           updatedAt: input.now,
@@ -115,7 +93,6 @@ export function createFusionService(deps: {
       };
       const next: FusionTicketRecord = {
         ...base,
-        mode,
         workspaceId: base.workspaceId ?? input.workspaceId,
         parentAgentId: base.parentAgentId ?? input.parentAgentId,
         scopeId,
@@ -164,15 +141,9 @@ export function createFusionService(deps: {
       if (existing?.frozen !== undefined) {
         return { record: existing, binding: undefined, created: false };
       }
-      const mode =
-        existing?.mode ??
-        (input.hasRouteTicket === true
-          ? "classic"
-          : resolveMode(input.defaultMode, input.sourceMetadata));
       const base: FusionTicketRecord =
         existing ?? {
           ticketId: input.ticketId,
-          mode,
           ticketCreationId: input.creationId,
           createdAt: input.now,
           updatedAt: input.now,
@@ -213,7 +184,6 @@ export function createFusionService(deps: {
       };
       const next: FusionTicketRecord = {
         ...reserved,
-        mode,
         workspaceId: input.workspaceId,
         parentAgentId: reserved.parentAgentId ?? input.parentAgentId,
         scopeId,
@@ -226,7 +196,7 @@ export function createFusionService(deps: {
       state.tickets[input.ticketId] = next;
       return {
         record: next,
-        binding: next.mode === "fusion" ? binding : undefined,
+        binding,
         created: existing === undefined,
       };
     });
@@ -237,27 +207,12 @@ export function createFusionService(deps: {
     now: string;
   }): Promise<void> => freeze(input.ticketId, input.reason, input.now);
 
-  const resolveTicketMode = (input: {
-    ticketId: string;
-    hasRouteTicket: boolean;
-    defaultMode: RouterCollaborationMode;
-    sourceMetadata: Readonly<Record<string, unknown>>;
-  }): Promise<RouterCollaborationMode> =>
-    deps.store.update((state) => {
-      const existing = state.tickets[input.ticketId];
-      if (existing !== undefined) return existing.mode;
-      // 升级前已存在的工单没有协作记录，按规格保持 Classic。
-      if (input.hasRouteTicket) return "classic";
-      return resolveMode(input.defaultMode, input.sourceMetadata);
-    });
-
   const assertCollaborationAllowed = async (input: {
     ticketId: string;
     agentId: string;
   }): Promise<{ record: FusionTicketRecord; binding: FusionSessionBinding }> => {
     const record = await deps.store.getTicket(input.ticketId);
-    if (record === undefined) throw new Error(`工单 ${input.ticketId} 缺少协作记录，按 Classic 处理`);
-    if (record.mode !== "fusion") throw new Error(`工单 ${input.ticketId} 为 Classic 模式`);
+    if (record === undefined) throw new Error(`工单 ${input.ticketId} 缺少协作记录`);
     if (hasUncertainFusionRecords(record)) {
       throw new Error(`工单 ${input.ticketId} 的协作记录不确定，禁止协作操作`);
     }
@@ -325,7 +280,6 @@ export function createFusionService(deps: {
     reserveSession,
     abandonReservation,
     bindSession,
-    resolveTicketMode,
     assertCollaborationAllowed,
     recordTurn,
     freeze,

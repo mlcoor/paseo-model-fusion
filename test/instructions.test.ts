@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  COLLABORATION_MODE_LABELS,
+  GUIDANCE_MODE_LABELS,
   REPORT_LIMITS,
   ROLE_CATALOG,
   ROUTER_LABELS,
@@ -49,8 +49,15 @@ const disabledSettings: RouterSettings = routerSettingsSchema.parse({
   watchdog: { enabled: false },
 });
 
-function assertAllToolNames(text: string): void {
-  for (const name of Object.values(ROUTER_TOOL_NAMES)) {
+function assertLeadToolNames(text: string): void {
+  const leadTools = [
+    ROUTER_TOOL_NAMES.delegate,
+    ROUTER_TOOL_NAMES.resume,
+    ROUTER_TOOL_NAMES.status,
+    ROUTER_TOOL_NAMES.cleanup,
+    ROUTER_TOOL_NAMES.steer,
+  ];
+  for (const name of leadTools) {
     assert.ok(text.includes(name), `missing tool name: ${name}`);
   }
 }
@@ -71,24 +78,26 @@ describe("formatReportLimitText", () => {
 });
 
 describe("shared instruction constants", () => {
-  it("exposes the four router tools, labels, and slash command name", () => {
+  it("exposes the seven fusion tools, labels, and slash command name", () => {
     assert.deepEqual(ROUTER_TOOL_NAMES, {
-      delegate: "route_delegate",
-      resume: "route_resume",
-      status: "route_status",
-      cleanup: "route_cleanup",
+      delegate: "fusion_delegate",
+      resume: "fusion_resume",
+      status: "fusion_status",
+      cleanup: "fusion_cleanup",
+      report: "fusion_report",
+      askLead: "fusion_ask_lead",
+      steer: "fusion_steer",
     });
     assert.deepEqual(ROUTER_LABELS, {
-      delegated: "paseo-model-router.delegated",
-      ticket: "paseo-model-router.ticket",
-      role: "paseo-model-router.role",
-      instructions: "paseo-model-router.instructions",
-      collaborationMode: "paseo-model-router.collaborationMode",
+      delegated: "paseo-model-fusion.delegated",
+      ticket: "paseo-model-fusion.ticket",
+      role: "paseo-model-fusion.role",
+      instructions: "paseo-model-fusion.instructions",
     });
-    assert.equal(ROUTER_SLASH_COMMAND_NAME, "paseo-model-routing");
-    assert.deepEqual(COLLABORATION_MODE_LABELS, {
-      fusion: "Fusion 协作",
-      classic: "Classic 路由",
+    assert.equal(ROUTER_SLASH_COMMAND_NAME, "paseo-model-fusion");
+    assert.deepEqual(GUIDANCE_MODE_LABELS, {
+      off: "关闭",
+      on: "开启",
     });
   });
 });
@@ -112,11 +121,11 @@ describe("resolveInstructionsEnabled and toggleInstructionsOverride", () => {
 });
 
 describe("buildOrchestratorInstructions", () => {
-  it("includes every tool name and role with a rendered role table", () => {
+  it("includes lead tool names and roles with a rendered role table", () => {
     const text = buildOrchestratorInstructions(customSettings);
-    assertAllToolNames(text);
+    assertLeadToolNames(text);
     assertAllRoles(text);
-    assert.doesNotMatch(text, /route_review/);
+    assert.doesNotMatch(text, /route_delegate|route_review|classic/i);
     for (const role of ROUTER_ROLES) {
       assert.ok(text.includes(ROLE_CATALOG[role].label), `missing role label: ${role}`);
       assert.ok(text.includes(ROLE_CATALOG[role].whenToUse), `missing whenToUse: ${role}`);
@@ -151,8 +160,8 @@ describe("buildOrchestratorInstructions", () => {
 
   it("guides fresh-first delegation, agentId resume, unified fallback, and omits main-checkout review cap exception", () => {
     const text = buildOrchestratorInstructions(customSettings);
-    assert.match(text, /route_delegate\(\.\.\., useFallback: true\)/);
-    assert.match(text, /route_resume\(\{ agentId, prompt \}\)/);
+    assert.match(text, /fusion_delegate\(\.\.\., useFallback: true\)/);
+    assert.match(text, /fusion_resume\(\{ agentId, prompt \}\)/);
     assert.match(text, /`review` 禁止续聊/);
     assert.doesNotMatch(text, /主 checkout|main checkout|不受上限/i);
     assert.match(text, /refs\/heads\/<branch>/);
@@ -167,13 +176,13 @@ describe("buildSlashCommandPrompt", () => {
     const text = buildSlashCommandPrompt(customSettings, "  修复登录流程  ");
     assert.ok(text.startsWith(buildOrchestratorInstructions(customSettings)));
     assert.ok(text.endsWith("\n\n修复登录流程"));
-    assert.doesNotMatch(text, /请简短确认已加载模型路由指引/);
+    assert.doesNotMatch(text, /请简短确认已加载模型协作指引/);
   });
 
   it("falls back to an acknowledgement request for empty args", () => {
     const text = buildSlashCommandPrompt(customSettings, "   ");
     assert.ok(text.startsWith(buildOrchestratorInstructions(customSettings)));
-    assert.ok(text.endsWith("\n\n请简短确认已加载模型路由指引，并等待下一步任务。"));
+    assert.ok(text.endsWith("\n\n请简短确认已加载模型协作指引，并等待下一步任务。"));
   });
 });
 

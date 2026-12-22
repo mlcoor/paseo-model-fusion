@@ -39,7 +39,7 @@ function RouterComposerControls() {
   const current = resolveGuidance(defaults, metadata);
   return (
     <Select
-      title="路由指引"
+      title="Fusion 协作"
       icon="Route"
       options={GUIDANCE_OPTIONS}
       value={current}
@@ -51,7 +51,7 @@ function RouterComposerControls() {
         try {
           composer.addAttachment(reminder);
         } catch {
-          toast.show("已切换路由指引。同步提醒添加失败，可在下一条消息中说明已切档。", { variant: "warning" });
+          toast.show("已切换协作指引。同步提醒添加失败，可在下一条消息中说明已切档。", { variant: "warning" });
         }
       }}
     />
@@ -61,14 +61,14 @@ function RouterComposerControls() {
 export default function contribute(client: PluginClientContext) {
   const removeGuidanceSource = client.addAttachmentSource(guidanceSource);
   const removeSettingsScreen = client.addSettingsScreen({
-    id: "router-settings",
-    title: "模型路由",
+    id: "fusion-settings",
+    title: "模型协作",
     icon: "Route",
     Component: SettingsScreen,
   });
   const removeSlashCommand = client.addSlashCommand({
     name: ROUTER_SLASH_COMMAND_NAME,
-    description: "注入模型路由编排指引并执行任务",
+    description: "注入模型协作编排指引并执行任务",
     argumentHint: "[任务说明]",
     context: "agent",
     async onSubmit({ args, paseo, rpc, agent }) {
@@ -77,19 +77,19 @@ export default function contribute(client: PluginClientContext) {
         const raw = await rpc(settingsRpc(routerSettings.id).read, {});
         settings = parseRouterSettingsOrDefault(raw);
       } catch (error) {
-        console.warn("paseo-model-router slash command settings read failed", error);
+        console.warn("paseo-model-fusion slash command settings read failed", error);
       }
       try {
         await paseo.agents
           .ref(agent.id)
           .send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" });
       } catch (error) {
-        console.error("paseo-model-router slash command send failed", error);
+        console.error("paseo-model-fusion slash command send failed", error);
       }
     },
   });
   const removeComposerItem = client.addComposerItem({
-    id: "router-composer-controls",
+    id: "fusion-composer-controls",
     Component: RouterComposerControls,
   });
   const removeComposerPillItem = client.addComposerPillItem({

@@ -69,7 +69,7 @@ async function readSettingsOrDefault(
     return state.status === "ready" ? state.values : DEFAULT_ROUTER_SETTINGS;
   } catch (error) {
     // 配置读取异常时继续打开会话，按默认配置挂载指引。
-    console.warn("paseo-model-router settings read failed on agent.open.before", error);
+    console.warn("paseo-model-fusion settings read failed on agent.open.before", error);
     return DEFAULT_ROUTER_SETTINGS;
   }
 }
@@ -178,7 +178,7 @@ async function readLatestTurnSummary(
     if (joined.length <= MAX_FORWARD_CHARS) return joined;
     return `${joined.slice(0, MAX_FORWARD_CHARS)}\n[已截断，请用 get_agent_activity 查看完整输出]`;
   } catch (error) {
-    console.error("paseo-model-router read latest turn summary failed", error);
+    console.error("paseo-model-fusion read latest turn summary failed", error);
     return "";
   }
 }
@@ -192,7 +192,7 @@ async function forwardTurnNotice(
   try {
     await paseo.agents.ref(run.parentAgentId).send(text, { activeTurnBehavior: "queue" });
   } catch (error) {
-    console.error("paseo-model-router forward completion failed", error);
+    console.error("paseo-model-fusion forward completion failed", error);
   }
 }
 
@@ -264,7 +264,7 @@ async function recordFusionTurnSafely(input: {
     return;
   } catch (error) {
     console.error(
-      `paseo-model-router fusion recordTurn failed ticket=${input.ticketId} agent=${input.agentId} outcome=${input.outcome}`,
+      `paseo-model-fusion recordTurn failed ticket=${input.ticketId} agent=${input.agentId} outcome=${input.outcome}`,
       summarizeFusionFailure(error),
     );
   }
@@ -277,7 +277,7 @@ async function recordFusionTurnSafely(input: {
     });
   } catch (freezeError) {
     console.error(
-      `paseo-model-router fusion freeze after recordTurn failure ticket=${input.ticketId}`,
+      `paseo-model-fusion freeze after recordTurn failure ticket=${input.ticketId}`,
       summarizeFusionFailure(freezeError),
     );
   }
@@ -294,9 +294,8 @@ export function registerRouterHooks(
       deps.paseoAccessor.set(context.paseo);
       if (request.purpose !== "interactive") return undefined;
       if (request.labels[ROUTER_LABELS.delegated] !== undefined) {
-        if (request.labels[ROUTER_LABELS.collaborationMode] !== "fusion") return undefined;
         const review = request.labels[ROUTER_LABELS.role] === "review";
-        const allowed = deps.tools.filter(tool => allowedFusionTool(tool.name, true, review));
+        const allowed = deps.tools.filter((tool) => allowedFusionTool(tool.name, true, review));
         return { ...request, tools: [...request.tools, ...allowed] };
       }
 
@@ -327,9 +326,16 @@ export function registerRouterHooks(
       await deps.stateStore.update((state) => {
         const ticket = state.tickets[ticketId];
         const consecutiveFailures = ticket?.sessions[agent.id]?.consecutiveFailures ?? 0;
-        if (agent.metadata[ROUTER_LABELS.collaborationMode] === "fusion" &&
-            (!ticket?.sessions[agent.id] || ticket.cleanedAt || ticket.parentAgentId !== agent.parentAgentId ||
-             ticket.sessions[agent.id].role !== role || ticket.sessions[agent.id].workspaceId !== agent.workspaceId)) return;
+        if (
+          deps.fusionService !== undefined &&
+          (!ticket?.sessions[agent.id] ||
+            ticket.cleanedAt ||
+            ticket.parentAgentId !== agent.parentAgentId ||
+            ticket.sessions[agent.id].role !== role ||
+            ticket.sessions[agent.id].workspaceId !== agent.workspaceId)
+        ) {
+          return;
+        }
         const existing = state.activeRuns[agent.id];
         const resolvedParent = existing?.parentAgentId ?? agent.parentAgentId;
         const run: ActiveRun =
@@ -389,9 +395,16 @@ export function registerRouterHooks(
         consecutiveFailures: 0,
       };
       const session = ticket?.sessions[agent.id];
-      if (agent.metadata[ROUTER_LABELS.collaborationMode] === "fusion" &&
-          (!session || ticket?.cleanedAt || ticket?.parentAgentId !== agent.parentAgentId ||
-           session.role !== role || session.workspaceId !== agent.workspaceId)) return;
+      if (
+        deps.fusionService !== undefined &&
+        (!session ||
+          ticket?.cleanedAt ||
+          ticket?.parentAgentId !== agent.parentAgentId ||
+          session.role !== role ||
+          session.workspaceId !== agent.workspaceId)
+      ) {
+        return;
+      }
       const report = deps.fusionService?.reports.get(agent.id);
       deps.fusionService?.reports.delete(agent.id);
 
@@ -432,10 +445,17 @@ export function registerRouterHooks(
             updatedAt: now,
           };
         });
-        const forward = deps.fusionService && agent.metadata[ROUTER_LABELS.collaborationMode] === "fusion"
-          ? await deps.fusionService.update(state => takeCompletion(
-              state.tickets[ticketId], agent.id, turnId ?? existing?.turnStartedAt, Boolean(report),
-            )).catch(() => true)
+        const forward = deps.fusionService
+          ? await deps.fusionService
+              .update((state) =>
+                takeCompletion(
+                  state.tickets[ticketId],
+                  agent.id,
+                  turnId ?? existing?.turnStartedAt,
+                  Boolean(report),
+                ),
+              )
+              .catch(() => true)
           : true;
         if (forward && settings?.watchdog.forwardCompletion === true) {
           const summary = report ?? await readLatestTurnSummary(context.paseo, agent.id, turnId, false);

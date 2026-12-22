@@ -1,3 +1,4 @@
+import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterSettings } from "./settings";
 import type {
   ActiveRun,
@@ -201,11 +202,11 @@ export function assertCanResume(
 ): void {
   assertTicketNotTerminal(ticket);
   if (session.role === "review") {
-    throw new Error("审查会话禁止续聊，请调用 route_delegate 新派独立 review 会话");
+    throw new Error(`审查会话禁止续聊，请调用 ${ROUTER_TOOL_NAMES.delegate} 新派独立 review 会话`);
   }
   if (session.lastFailureKind === "output_truncated") {
     throw new Error(
-      `会话 ${session.agentId} 上轮因输出截断（max_output_tokens）失败，禁止继续续聊；请调用 route_delegate({ ticketId: "${ticket.ticketId}", role: "${session.role}", prompt: "..." }) 新派干净子会话接手`,
+      `会话 ${session.agentId} 上轮因输出截断（max_output_tokens）失败，禁止继续续聊；请调用 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${ticket.ticketId}", role: "${session.role}", prompt: "..." }) 新派干净子会话接手`,
     );
   }
   if (session.role === "impl") {

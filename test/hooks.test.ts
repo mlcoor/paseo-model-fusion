@@ -83,7 +83,7 @@ describe("formatOutcomeError and classifyTurnFailure", () => {
 });
 
 describe("buildFailureRecoveryHint", () => {
-  it("directs orchestrator to start a fresh route_delegate session on output truncation without fallback", () => {
+  it("directs orchestrator to start a fresh fusion_delegate session on output truncation without fallback", () => {
     const settings = routerSettingsSchema.parse({
       roles: { impl: primaryImpl },
       roleFallbacks: { impl: [] },
@@ -97,8 +97,8 @@ describe("buildFailureRecoveryHint", () => {
       errorText: "Incomplete response returned, reason: max_output_tokens",
     });
     assert.match(hint, /单步输出截断/);
-    assert.match(hint, /禁止继续 route_resume/);
-    assert.match(hint, /route_delegate\(\{ ticketId: "899", role: "impl", prompt: "\.\.\." \}\)/);
+    assert.match(hint, /禁止继续 fusion_resume/);
+    assert.match(hint, /fusion_delegate\(\{ ticketId: "899", role: "impl", prompt: "\.\.\." \}\)/);
     assert.doesNotMatch(hint, /useFallback: true/);
   });
 
@@ -158,7 +158,7 @@ describe("buildFailureRecoveryHint", () => {
 });
 
 describe("registerRouterHooks fusion failure handling", () => {
-  it("keeps Classic completion and failure routing intact when collaboration storage is corrupt", async () => {
+  it("keeps completion and failure routing intact when collaboration storage is corrupt", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-hooks-"));
     try {
       const stateStore = createFileStateStore(join(dir, "state.json"));
@@ -174,6 +174,7 @@ describe("registerRouterHooks fusion failure handling", () => {
             agentId: "a1",
             role: "research",
             profile: primaryImpl,
+            workspaceId: "ws-1",
             createdAt: "2026-12-21T00:00:00.000Z",
             consecutiveFailures: 0,
           },
@@ -187,6 +188,7 @@ describe("registerRouterHooks fusion failure handling", () => {
         ticketId: "T-1",
         role: "research",
         agentId: "a1",
+        workspaceId: "ws-1",
         parentAgentId: "lead-1",
         startedAt: "2026-12-21T00:00:00.000Z",
         lastActivityAt: "2026-12-21T00:00:00.000Z",
@@ -200,8 +202,6 @@ describe("registerRouterHooks fusion failure handling", () => {
         profile: primaryImpl,
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:00.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
         creationId: "a1",
       });
       const originalFusion = await readFile(fusionPath, "utf8");

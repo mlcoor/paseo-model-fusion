@@ -2,11 +2,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promis
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import {
-  ROUTER_COLLABORATION_MODES,
-  ROUTER_ROLES,
-  type RouterCollaborationMode,
-} from "../shared/settings.ts";
+import { ROUTER_ROLES } from "../shared/settings.ts";
 
 export const FUSION_STATE_VERSION = 1 as const;
 export const FUSION_STATE_FILE_NAME = "fusion-state.json";
@@ -97,7 +93,6 @@ export interface FusionTicketFrozenState {
 
 export interface FusionTicketRecord {
   ticketId: string;
-  mode: RouterCollaborationMode;
   ticketCreationId: string;
   createdAt: string;
   updatedAt: string;
@@ -175,7 +170,6 @@ const frozenSchema = z.strictObject({
 
 export const fusionTicketRecordSchema = z.strictObject({
   ticketId: z.string().min(1),
-  mode: z.enum(ROUTER_COLLABORATION_MODES),
   ticketCreationId: z.string().min(1),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),

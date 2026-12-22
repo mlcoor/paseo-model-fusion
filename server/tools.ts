@@ -42,7 +42,6 @@ import {
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import { allowsRouting, resolveGuidance } from "../shared/metadata.ts";
 import { buildGuidanceModeQuery, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
-import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
 import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types.ts";
@@ -93,7 +92,7 @@ async function freezeFusionTicketSafely(
     await fusionService.freezeTicket(input);
     return true;
   } catch (freezeError) {
-    console.error("paseo-model-router fusion freeze failed after bind failure", freezeError);
+    console.error("paseo-model-fusion freeze failed after bind failure", freezeError);
     return false;
   }
 }
@@ -109,7 +108,7 @@ async function rollbackCreatedResources(
     try {
       await paseo.agents.ref(created.agentId).archive();
     } catch (error) {
-      console.error("paseo-model-router agent rollback failed", error);
+      console.error("paseo-model-fusion agent rollback failed", error);
       text = `${text}（回滚新建 agent ${created.agentId} 失败，请手动清理）`;
       failed = true;
     }
@@ -119,7 +118,7 @@ async function rollbackCreatedResources(
       const result = await paseo.workspaces.ref(created.workspaceId).archive();
       if (result.error) throw new Error(result.error);
     } catch (error) {
-      console.error("paseo-model-router workspace rollback failed", error);
+      console.error("paseo-model-fusion workspace rollback failed", error);
       text = `${text}（回滚新工作区 ${created.workspaceId} 失败，请手动清理）`;
       failed = true;
     }
@@ -142,16 +141,11 @@ function toAgentConfig(profile: RoleProfile) {
   };
 }
 
-function routerTags(
-  ticketId: string,
-  role: RouterRole,
-  mode: RouterCollaborationMode,
-): Record<string, string> {
+function routerTags(ticketId: string, role: RouterRole): Record<string, string> {
   return {
     [ROUTER_LABELS.delegated]: "true",
     [ROUTER_LABELS.ticket]: ticketId,
     [ROUTER_LABELS.role]: role,
-    [ROUTER_LABELS.collaborationMode]: mode,
   };
 }
 
@@ -174,18 +168,18 @@ interface CreateRouterAgentInput {
   prompt: string;
   profile: RoleProfile;
   workspaceId: string;
-  collaborationMode: RouterCollaborationMode;
+  deferInitialPrompt: boolean;
 }
 
 async function createRouterAgent(input: CreateRouterAgentInput): Promise<string> {
-  const tags = routerTags(input.ticketId, input.role, input.collaborationMode);
+  const tags = routerTags(input.ticketId, input.role);
   // Use workspace-scoped create so the SDK includes placement.workspaceId;
   // paseo.agents.create omits workspaceId and lets daemon bind to parent's workspace.
   const handle = await input.paseo.workspaces.ref(input.workspaceId).agents.create({
     config: toAgentConfig(input.profile),
     parent: input.context.agent.id,
     title: input.title,
-    ...(input.collaborationMode === "fusion" ? {} : { prompt: input.prompt }),
+    ...(input.deferInitialPrompt ? {} : { prompt: input.prompt }),
     labels: tags,
     metadata: tags,
   });
@@ -228,7 +222,7 @@ async function deleteFusionRecordAfterCleanup(input: {
     await input.fusionService.deleteTicket(input.ticketId);
     return { kind: "deleted" };
   } catch (error) {
-    console.error("paseo-model-router fusion cleanup delete failed", error);
+    console.error("paseo-model-fusion cleanup delete failed", error);
     return { kind: "failed", message: errorMessage(error) };
   }
 }
@@ -339,7 +333,7 @@ async function completeFusionOnlyCleanup(input: {
         partialSuccess: true,
         retry: "fusion_only",
         collaborationDeleted: false,
-        error: `工单资源已回收，但协作记录删除失败：${fusion.message}；可原样重试 route_cleanup，仅重试删除协作记录。`,
+        error: `工单资源已回收，但协作记录删除失败：${fusion.message}；可原样重试 ${ROUTER_TOOL_NAMES.cleanup}，仅重试删除协作记录。`,
       }),
     };
   }
@@ -386,14 +380,14 @@ async function readProviderAvailability(paseo: RouterPaseo): Promise<ProviderAva
       paseo,
       snapshotCache,
       snapshotInFlight,
-      "paseo-model-router providers.snapshot failed",
+      "paseo-model-fusion providers.snapshot failed",
       () => paseo.providers.snapshot(),
     ),
     loadCachedSlot(
       paseo,
       usageCache,
       usageInFlight,
-      "paseo-model-router providers.listUsage failed",
+      "paseo-model-fusion providers.listUsage failed",
       () => paseo.providers.listUsage(),
     ),
   ]);
@@ -414,7 +408,7 @@ interface CreateAgentWithFallbackInput {
   candidates: readonly RoleProfile[];
   minRemainingQuotaPct: number;
   priorTried: readonly RoleProfile[];
-  collaborationMode: RouterCollaborationMode;
+  deferInitialPrompt: boolean;
   fallbackReasonHint?: string;
 }
 
@@ -467,7 +461,7 @@ async function createAgentWithFallback(
       prompt: input.prompt,
       profile,
       workspaceId: input.workspaceId,
-      collaborationMode: input.collaborationMode,
+      deferInitialPrompt: input.deferInitialPrompt,
     });
     const triedProfiles = uniqueProfiles(input.priorTried);
     const fallbackUsed = triedProfiles.length > 0;
@@ -504,7 +498,7 @@ async function createAgentWithFallback(
         prompt: input.prompt,
         profile,
         workspaceId: input.workspaceId,
-        collaborationMode: input.collaborationMode,
+        deferInitialPrompt: input.deferInitialPrompt,
       });
       const triedProfiles = uniqueProfiles([
         ...input.priorTried,
@@ -634,27 +628,18 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     role: RouterRole;
     workspaceId: string;
     parentAgentId: string;
-    settings: RouterSettings;
-    metadata: Readonly<Record<string, unknown>>;
-    hasRouteTicket: boolean;
-  }): Promise<{ mode: RouterCollaborationMode; reservationId?: string }> => {
-    const mode = resolveGuidance(input.settings, input.metadata) === "fusion" ? "fusion" : "classic";
-    if (deps.fusionService === undefined) {
-      return { mode: input.hasRouteTicket ? "classic" : mode };
-    }
+  }): Promise<{ reservationId?: string }> => {
+    if (deps.fusionService === undefined) return {};
     const reservationId = randomUUID();
-    const reserved = await deps.fusionService.reserveSession({
+    await deps.fusionService.reserveSession({
       ticketId: input.ticketId,
       role: input.role,
       reservationId,
       workspaceId: input.workspaceId,
       parentAgentId: input.parentAgentId,
       now: new Date().toISOString(),
-      defaultMode: mode,
-      sourceMetadata: {},
-      hasRouteTicket: input.hasRouteTicket,
     });
-    return { mode: reserved.record.mode, reservationId };
+    return { reservationId };
   };
 
   const routeDelegateTool = defineAgentTool({
@@ -717,7 +702,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           if (!allowsRouting(guidance, input.manual)) {
             return {
               isError: true,
-              text: `当前调用者的路由指引为关闭（off），已停用自动派发，未创建任何子会话或工作区。请由主控直接处理当前任务；仅当用户明确要求委派时，才可显式手动调用 ${ROUTER_TOOL_NAMES.delegate}({ ..., manual: true })，或先用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对当前模式。`,
+              text: `当前调用者的协作指引为关闭（off），已停用自动派发，未创建任何子会话或工作区。请由主控直接处理当前任务；仅当用户明确要求委派时，才可显式手动调用 ${ROUTER_TOOL_NAMES.delegate}({ ..., manual: true })，或先用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对当前状态。`,
             };
           }
           await deps.ensureReconciled(context.paseo);
@@ -814,11 +799,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             role: input.role,
             workspaceId: plannedWorkspaceId,
             parentAgentId: context.agent.id,
-            settings,
-            metadata: context.agent.metadata,
-            hasRouteTicket: existingTicket !== undefined,
           });
-          const collaborationMode = prepared.mode;
           const reservationId = prepared.reservationId;
           if (reservationId !== undefined) {
             reservation = {
@@ -828,7 +809,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           }
 
           const prompt = buildDelegatedPrompt({
-            fusion: collaborationMode === "fusion",
             ticketId: input.ticketId,
             role: input.role,
             title,
@@ -837,6 +817,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             ...(branchName !== undefined ? { branchName } : {}),
           });
           const agentTitle = input.role === "review" ? `${title} [review]` : title;
+          const deferInitialPrompt = deps.fusionService !== undefined;
           const created = await createAgentWithFallback({
             paseo: context.paseo,
             context,
@@ -848,7 +829,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             candidates: candidatePlan.candidates,
             minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
             priorTried: candidatePlan.priorTried,
-            collaborationMode,
+            deferInitialPrompt,
             ...(candidatePlan.fallbackReasonHint !== undefined
               ? { fallbackReasonHint: candidatePlan.fallbackReasonHint }
               : {}),
@@ -923,19 +904,16 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 profile: created.profile,
                 parentAgentId: context.agent.id,
                 now,
-                defaultMode: collaborationMode,
-                sourceMetadata: {},
                 creationId: reservationId,
-                hasRouteTicket: existingTicket !== undefined,
               });
-              if (collaborationMode === "fusion" && !bound.binding) {
+              if (!bound.binding) {
                 if (!bound.record.frozen) throw new Error("未取得协作绑定");
                 bindingWarning = `已派发但协作冻结：${bound.record.frozen.reason}`;
               }
             } catch (error) {
               const reason = `协作绑定失败：${errorMessage(error)}`;
               bindingWarning = `已派发但协作冻结：${reason}`;
-              console.error("paseo-model-router fusion bind failed after route commit", error);
+              console.error("paseo-model-fusion bind failed after route commit", error);
               const frozen = await freezeFusionTicketSafely(fusionService, {
                 ticketId: input.ticketId,
                 reason,
@@ -946,7 +924,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               }
             }
           }
-          if (collaborationMode === "fusion") {
+          if (deferInitialPrompt) {
             try {
               await context.paseo.agents.ref(agentId).send(prompt, { activeTurnBehavior: "queue", messageId: randomUUID() });
             } catch {
@@ -962,7 +940,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               agentId,
               workspaceId: plannedWorkspaceId,
               profile: created.profile,
-              collaborationMode,
               fallbackUsed: created.fallbackUsed,
               ...(created.fallbackReason !== undefined
                 ? { fallbackReason: created.fallbackReason }
@@ -990,7 +967,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             });
           } catch (abandonError) {
             console.error(
-              "paseo-model-router fusion reservation abandon failed",
+              "paseo-model-fusion reservation abandon failed",
               abandonError,
             );
             text = `${text}（协作预留 ${reservation.reservationId} 未能撤销，已保留待核对）`;
@@ -1007,7 +984,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     name: ROUTER_TOOL_NAMES.resume,
     title: "Resume session",
     description:
-      "Asynchronously send a tightly coupled follow-up prompt to an existing non-review delegated session by agentId; prefer route_delegate for fresh sessions, reviews, post-review fixes, fallback, or upgrades. When the latest guidance mode for this caller is off, automatic resume is rejected before sending unless the user explicitly requests it and the call passes manual: true.",
+      `Asynchronously send a tightly coupled follow-up prompt to an existing non-review delegated session by agentId; prefer ${ROUTER_TOOL_NAMES.delegate} for fresh sessions, reviews, post-review fixes, fallback, or upgrades. When the latest guidance mode for this caller is off, automatic resume is rejected before sending unless the user explicitly requests it and the call passes manual: true.`,
     input: z.object({
       agentId: z.string().min(1).describe("Agent ID of the existing delegated session to resume."),
       prompt: z.string().min(1).describe("Follow-up prompt for the existing session."),
@@ -1025,7 +1002,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           if (!allowsRouting(guidance, input.manual)) {
             return {
               isError: true,
-              text: `当前调用者的路由指引为关闭（off），已停用自动续聊，未向任何子会话发送消息。请由主控直接处理当前任务；仅当用户明确要求续聊时，才可显式手动调用 ${ROUTER_TOOL_NAMES.resume}({ ..., manual: true })。`,
+              text: `当前调用者的协作指引为关闭（off），已停用自动续聊，未向任何子会话发送消息。请由主控直接处理当前任务；仅当用户明确要求续聊时，才可显式手动调用 ${ROUTER_TOOL_NAMES.resume}({ ..., manual: true })。`,
             };
           }
           await deps.ensureReconciled(context.paseo);
@@ -1039,10 +1016,15 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const target = (await context.paseo.agents.ref(session.agentId).refresh())?.agent;
           if (!target || target.archivedAt || target.workspaceId !== session.workspaceId ||
               target.labels?.["paseo.parent-agent-id"] !== context.agent.id) throw new Error("无法核验续聊目标归属");
-          const isFusion = target.labels?.[ROUTER_LABELS.collaborationMode] === "fusion";
-          if (isFusion) {
-            return collaborate(deps, context, { kind: "steer", ticketId: ticket.ticketId, agentId: session.agentId,
-              eventId: randomUUID(), text: input.prompt, mode: "queue", manualResume: input.manual === true });
+          if (deps.fusionService !== undefined) {
+            return collaborate(deps, context, {
+              kind: "steer",
+              ticketId: ticket.ticketId,
+              agentId: session.agentId,
+              eventId: randomUUID(),
+              text: input.prompt,
+              mode: "queue",
+            });
           }
           const runs = Object.values(state.activeRuns);
           assertCanResume(ticket, session, runs, settings.limits, context.agent.id);
@@ -1053,7 +1035,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               .send(input.prompt, { activeTurnBehavior: "queue" });
           } catch (error) {
             throw new Error(
-              `续聊发送失败：${errorMessage(error)}；请改用 route_delegate({ ticketId: "${ticket.ticketId}", role: "${session.role}", prompt: "..." }) 新派子会话接手。`,
+              `续聊发送失败：${errorMessage(error)}；请改用 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${ticket.ticketId}", role: "${session.role}", prompt: "..." }) 新派子会话接手。`,
             );
           }
 
@@ -1242,7 +1224,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               isError: true,
               text: JSON.stringify({
                 ...completion,
-                error: `工作区与主路由已清理（工单 ${cleanedTicket.ticketId}），但协作记录删除失败：${fusion.message}；可原样重试 route_cleanup，仅重试删除协作记录。`,
+                error: `工作区与主状态已清理（工单 ${cleanedTicket.ticketId}），但协作记录删除失败：${fusion.message}；可原样重试 ${ROUTER_TOOL_NAMES.cleanup}，仅重试删除协作记录。`,
               }),
             };
           }
@@ -1297,7 +1279,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
           if (ticket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可查询");
           const record = await deps.fusionService?.getTicket(ticket.ticketId).catch(() => undefined);
-          const collaboration = record?.mode === "fusion" ? {
+          const collaboration = record !== undefined ? {
             pending: Object.values(record.pending ?? {}).filter(item => item.state !== "resolved"),
             wakeups: record.wakeups, implReuses: record.implReuses, frozen: record.frozen,
             deliveries: Object.values(record.deliveries ?? {}).map(item => item.state === "sending" ? { ...item, state: "unknown" } : item),

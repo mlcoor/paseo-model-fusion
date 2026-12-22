@@ -22,7 +22,7 @@ async function setup(t: TestContext, role: RouterRole) {
   const ticket: TicketRecord = { ticketId: "T", title: "task", parentAgentId: "lead", status: "open", sessions: { child: session },
     createdAt: now, updatedAt: now, reviewRounds: 0, workspaceId: "ws" };
   await service.bindSession({ ticketId: "T", role, agentId: "child", workspaceId: "ws", profile: session.profile,
-    parentAgentId: "lead", now, defaultMode: "fusion", sourceMetadata: {}, creationId: "creation" });
+    parentAgentId: "lead", now, creationId: "creation" });
   const event: CollaborationEvent = { ticket, session, kind: "ask", eventId: "ask1", now, sender: "child", mode: "queue", text: "private question" };
   const send = (change: Partial<CollaborationEvent>) => store.update(state => reserveEvent(state.tickets.T, { ...event, ...change }));
   const finish = (key: string) => store.update(state => finishDelivery(state.tickets.T, key, "child", true, now));
@@ -100,10 +100,10 @@ test("objections stop at budget and guidance cannot interrupt", async t => {
 });
 
 test("only the lead can steer and independent reviewers cannot ask", () => {
-  const names = ["route_delegate", "route_report", "route_ask_lead", "route_steer", "route_resume"];
-  assert.deepEqual(names.filter(n => allowedFusionTool(n, true, true)), ["route_report"]);
-  assert.deepEqual(names.filter(n => allowedFusionTool(n, true, false)), ["route_report", "route_ask_lead"]);
-  assert.deepEqual(names.filter(n => allowedFusionTool(n, false, false)), ["route_delegate", "route_steer", "route_resume"]);
+  const names = ["fusion_delegate", "fusion_report", "fusion_ask_lead", "fusion_steer", "fusion_resume"];
+  assert.deepEqual(names.filter(n => allowedFusionTool(n, true, true)), ["fusion_report"]);
+  assert.deepEqual(names.filter(n => allowedFusionTool(n, true, false)), ["fusion_report", "fusion_ask_lead"]);
+  assert.deepEqual(names.filter(n => allowedFusionTool(n, false, false)), ["fusion_delegate", "fusion_steer", "fusion_resume"]);
 });
 
 test("waiting for a decision suppresses success and replayed end events stay silent", async t => {

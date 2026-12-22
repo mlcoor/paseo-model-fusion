@@ -17,7 +17,6 @@ function makeRecord(ticketId: string, overrides: Partial<FusionTicketRecord> = {
   const now = "2026-12-21T00:00:00.000Z";
   return {
     ticketId,
-    mode: "fusion",
     ticketCreationId: `creation-${ticketId}`,
     createdAt: now,
     updatedAt: now,
@@ -41,7 +40,7 @@ describe("createFileFusionStateStore", () => {
         tickets: Record<string, FusionTicketRecord>;
       };
       assert.equal(raw.version, FUSION_STATE_VERSION);
-      assert.equal(raw.tickets["T-1"]?.mode, "fusion");
+      assert.equal(raw.tickets["T-1"]?.ticketId, "T-1");
       assert.deepEqual(await readdir(join(dir, "nested")), [FUSION_STATE_FILE_NAME]);
 
       const reloaded = createFileFusionStateStore(filePath);

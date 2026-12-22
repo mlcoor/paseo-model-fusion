@@ -16,7 +16,7 @@ import {
   type ObservationGranularity,
   type ObservationState,
 } from "./model.ts";
-import type { RouterCollaborationMode, RouterRole } from "../../shared/settings.ts";
+import type { RouterRole } from "../../shared/settings.ts";
 
 type TimelineItem = Extract<PaseoAgentStream["event"], { type: "timeline" }>["item"];
 type RewindEvent = Extract<PaseoAgentTimelineEvent, { event: { type: "rewind" } }>;
@@ -70,7 +70,6 @@ export interface ActivityTrackerAgent {
   ticketId: string;
   title: string | null;
   role: RouterRole;
-  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
   thinkingOptionId: string | null;
   workspaceId: string | null;
@@ -92,7 +91,6 @@ export interface SessionActivityView {
   ticketId: string;
   title: string | null;
   role: RouterRole;
-  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
   thinkingOptionId: string | null;
   workspaceId: string | null;
@@ -151,7 +149,6 @@ interface SessionState {
   ticketId: string;
   title: string | null;
   role: RouterRole;
-  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
   thinkingOptionId: string | null;
   workspaceId: string | null;
@@ -480,7 +477,6 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         ticketId: session.ticketId,
         title: session.title,
         role: session.role,
-        collaborationMode: session.collaborationMode,
         modelLabel: session.modelLabel,
         thinkingOptionId: session.thinkingOptionId,
         workspaceId: session.workspaceId,
@@ -808,7 +804,6 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     ticketId: agent.ticketId,
     title: agent.title,
     role: agent.role,
-    collaborationMode: agent.collaborationMode,
     modelLabel: agent.modelLabel,
     thinkingOptionId: agent.thinkingOptionId,
     workspaceId: agent.workspaceId,
@@ -858,7 +853,6 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         existing.ticketId = agent.ticketId;
         existing.title = agent.title;
         existing.role = agent.role;
-        existing.collaborationMode = agent.collaborationMode;
         existing.modelLabel = agent.modelLabel;
         existing.thinkingOptionId = agent.thinkingOptionId;
         existing.workspaceId = agent.workspaceId;

@@ -17,7 +17,7 @@ import {
   type TicketGroup,
   type WorkspaceSummary,
 } from "./model.ts";
-import type { RouterCollaborationMode, RouterRole } from "../../shared/settings.ts";
+import type { RouterRole } from "../../shared/settings.ts";
 import {
   type ActivityTimelineSource,
   type SessionActivityView,
@@ -47,7 +47,6 @@ interface ResolvedSidekick {
   ticketId: string;
   title: string | null;
   role: RouterRole;
-  collaborationMode: RouterCollaborationMode;
   model: string | null;
   thinkingOptionId: string | null;
   workspaceId: string | null;
@@ -69,7 +68,6 @@ function toResolvedSidekick(
     ticketId: entry.ticketId,
     title: agent.title ?? null,
     role: entry.role,
-    collaborationMode: entry.collaborationMode,
     model: agent.model,
     thinkingOptionId: agent.thinkingOptionId ?? null,
     workspaceId: agent.workspaceId ?? null,
@@ -94,7 +92,6 @@ function buildSnapshot(
       sessionGeneration: `${session.hostId}:${session.startedAt}`,
       title: session.title,
       role: session.role,
-      collaborationMode: session.collaborationMode,
       modelLabel: session.modelLabel,
       thinkingOptionId: session.thinkingOptionId,
       workspaceId: session.workspaceId,
@@ -123,7 +120,6 @@ function toTrackerAgent(sidekick: ResolvedSidekick) {
     ticketId: sidekick.ticketId,
     title: sidekick.title,
     role: sidekick.role,
-    collaborationMode: sidekick.collaborationMode,
     modelLabel: formatModelLabel(sidekick.model),
     thinkingOptionId: sidekick.thinkingOptionId,
     workspaceId: sidekick.workspaceId,

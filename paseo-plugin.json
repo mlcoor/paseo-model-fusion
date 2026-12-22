@@ -1,15 +1,15 @@
 {
-  "id": "paseo-model-router",
-  "name": "Model router",
-  "description": "Route delegated agent work across model roles and supervise active runs with a watchdog.",
+  "id": "paseo-model-fusion",
+  "name": "Model Fusion",
+  "description": "Orchestrate multi-model role delegation, bidirectional Fusion collaboration, and watchdog supervision.",
   "media": [],
   "requirements": {
     "paseo": ">=0.21.6"
   },
   "translations": {
     "zh-CN": {
-      "name": "模型路由",
-      "description": "按模型角色分派委派的代理任务，并通过看门狗监控活跃运行。"
+      "name": "模型协作",
+      "description": "按模型角色分派委派任务，支持双向 Fusion 协作、右侧边栏实时观测与看门狗监控。"
     }
   }
 }

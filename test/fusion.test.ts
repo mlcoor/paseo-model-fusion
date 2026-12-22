@@ -9,7 +9,6 @@ import {
   FUSION_STATE_FILE_NAME,
 } from "../server/fusion-state.ts";
 import { createFileStateStore } from "../server/state-store.ts";
-import { ROUTER_LABELS } from "../shared/instructions.ts";
 import type { RoleProfile } from "../shared/settings.ts";
 
 const implProfile: RoleProfile = {
@@ -19,7 +18,7 @@ const implProfile: RoleProfile = {
 };
 
 describe("Fusion ticket binding", () => {
-  it("keeps legacy route tickets on classic and freezes the first binding in fusion-state only", async () => {
+  it("stores ticket collaboration bindings in fusion-state without mutating state.json", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-"));
     try {
       const statePath = join(dir, "state.json");
@@ -37,20 +36,6 @@ describe("Fusion ticket binding", () => {
         updatedAt: "2026-12-21T00:00:00.000Z",
       });
 
-      const mode = await fusion.resolveTicketMode({
-        ticketId: "T-1",
-        hasRouteTicket: true,
-        defaultMode: "fusion",
-        sourceMetadata: {},
-      });
-      assert.equal(mode, "classic");
-      const newTicketMode = await fusion.resolveTicketMode({
-        ticketId: "T-new",
-        hasRouteTicket: false,
-        defaultMode: "fusion",
-        sourceMetadata: {},
-      });
-      assert.equal(newTicketMode, "fusion");
       const bound = await fusion.bindSession({
         ticketId: "T-1",
         role: "impl",
@@ -59,12 +44,9 @@ describe("Fusion ticket binding", () => {
         profile: implProfile,
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: { [ROUTER_LABELS.collaborationMode]: "classic" },
         creationId: "agent-1",
       });
-      assert.equal(bound.record.mode, "classic");
-      assert.equal(bound.binding, undefined);
+      assert.equal(bound.binding?.agentId, "agent-1");
 
       const rawState = JSON.parse(await readFile(statePath, "utf8")) as {
         version: number;
@@ -72,49 +54,14 @@ describe("Fusion ticket binding", () => {
       };
       assert.equal(rawState.version, 1);
       assert.equal("mode" in rawState.tickets["T-1"], false);
-      assert.equal("collaborationMode" in rawState.tickets["T-1"], false);
 
       const rawFusion = JSON.parse(await readFile(fusionPath, "utf8")) as {
         version: number;
-        tickets: Record<string, { mode: string }>;
+        tickets: Record<string, Record<string, unknown>>;
       };
       assert.equal(rawFusion.version, 1);
-      assert.equal(rawFusion.tickets["T-1"]?.mode, "classic");
+      assert.equal("mode" in (rawFusion.tickets["T-1"] ?? {}), false);
       assert.deepEqual((await readdir(dir)).sort(), ["fusion-state.json", "state.json"]);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("defaults a legacy ticket without a binding record to classic", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-"));
-    try {
-      const store = createFileFusionStateStore(join(dir, FUSION_STATE_FILE_NAME));
-      const fusion = createFusionService({ store });
-      const mode = await fusion.resolveTicketMode({
-        ticketId: "legacy-1",
-        hasRouteTicket: true,
-        defaultMode: "fusion",
-        sourceMetadata: { [ROUTER_LABELS.collaborationMode]: "fusion" },
-      });
-      assert.equal(mode, "classic");
-      await fusion.bindSession({
-        ticketId: "legacy-1",
-        role: "impl",
-        agentId: "a1",
-        workspaceId: "ws-1",
-        profile: implProfile,
-        parentAgentId: "lead-1",
-        now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
-        creationId: "a1",
-        hasRouteTicket: true,
-      });
-      await assert.rejects(
-        () => fusion.assertCollaborationAllowed({ ticketId: "legacy-1", agentId: "a1" }),
-        /为 Classic 模式/,
-      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -138,8 +85,6 @@ describe("Fusion ticket binding", () => {
         profile: { provider: "pi", model: "m" },
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
         creationId: "a1",
       });
       await assert.rejects(
@@ -169,8 +114,6 @@ describe("Fusion ticket binding", () => {
         profile: implProfile,
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
         creationId: "a1",
       });
       await fusion.freeze("T-1", "manual review", "2026-12-21T00:00:02.000Z");
@@ -197,8 +140,6 @@ describe("Fusion ticket binding", () => {
         profile: implProfile,
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
         creationId: "a1",
       });
       await fusion.deleteTicket("T-1");
@@ -212,8 +153,6 @@ describe("Fusion ticket binding", () => {
         profile: implProfile,
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
         creationId: "a2",
       });
       await writeFile(fusionPath, "{broken", "utf8");
@@ -237,11 +176,7 @@ describe("Fusion ticket binding", () => {
         workspaceId: "ws-1",
         parentAgentId: "lead-1",
         now: "2026-12-21T00:00:01.000Z",
-        defaultMode: "fusion",
-        sourceMetadata: {},
-        hasRouteTicket: false,
       });
-      assert.equal(reserved.record.mode, "fusion");
       assert.equal(reserved.reservation.state, "reserved");
 
       const original = await readFile(fusionPath, "utf8");
@@ -256,8 +191,6 @@ describe("Fusion ticket binding", () => {
             profile: implProfile,
             parentAgentId: "lead-1",
             now: "2026-12-21T00:00:02.000Z",
-            defaultMode: "fusion",
-            sourceMetadata: {},
             creationId: "r-1",
           }),
         /JSON 解析失败/,
@@ -271,9 +204,14 @@ describe("Fusion ticket binding", () => {
         now: "2026-12-21T00:00:03.000Z",
       });
       const lateBind = await fusion.bindSession({
-        ticketId: "T-1", role: "research", agentId: "a1", workspaceId: "ws-1",
-        profile: implProfile, parentAgentId: "lead-1", now: "2026-12-21T00:00:04.000Z",
-        defaultMode: "fusion", sourceMetadata: {}, creationId: "r-1",
+        ticketId: "T-1",
+        role: "research",
+        agentId: "a1",
+        workspaceId: "ws-1",
+        profile: implProfile,
+        parentAgentId: "lead-1",
+        now: "2026-12-21T00:00:04.000Z",
+        creationId: "r-1",
       });
       assert.equal(lateBind.binding, undefined);
       assert.ok(lateBind.record.frozen);
@@ -289,9 +227,6 @@ describe("Fusion ticket binding", () => {
             workspaceId: "ws-1",
             parentAgentId: "lead-1",
             now: "2026-12-21T00:00:04.000Z",
-            defaultMode: "fusion",
-            sourceMetadata: {},
-            hasRouteTicket: true,
           }),
         /不确定，禁止新派会话/,
       );
