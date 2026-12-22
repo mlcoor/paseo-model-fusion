@@ -1,27 +1,44 @@
-import { useCallback, useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import type {
-  PluginAgentPanelProps,
-  PluginChatFooterItemProps,
-  PluginComposerPillItemProps,
-  PluginHostNavigationActions,
-  PluginScreenProps,
-} from "@getpaseo/plugin/client";
+import { useCallback } from "react";
 import {
-  FUSION_ACTIVITY_SCREEN_ID,
-  formatSummaryText,
-  summarizeRows,
-} from "./model.ts";
-import { ActivityStrip, ActivityView } from "./ActivityView";
+  useAgent,
+  useWorkspaceLayout,
+  type PluginComposerPillItemProps,
+  type PluginHostNavigationActions,
+  type PluginWorkspaceLayoutState,
+  type PluginWorkspacePanelProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { z } from "zod";
+import { ROUTER_LABELS } from "../../shared/instructions.ts";
+import { FUSION_ACTIVITY_PANEL_ID, formatPillLabel } from "./model.ts";
+import { ActivityView } from "./ActivityView";
 import { useActivitySnapshot } from "./useActivitySnapshot";
 
-function useTicker(intervalMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs]);
-  return now;
+export const fusionActivityPanelParams = z.object({
+  agentId: z.string().optional(),
+});
+
+export type FusionActivityPanelParams = z.infer<typeof fusionActivityPanelParams>;
+
+function selectFocusedAgentId(state: PluginWorkspaceLayoutState): string | null {
+  const focusedTab =
+    state.focusedTabId !== null
+      ? state.tabs.find((tab) => tab.id === state.focusedTabId)
+      : undefined;
+  const focusedAgentId = focusedTab?.params.agentId;
+  if (typeof focusedAgentId === "string" && focusedAgentId.length > 0) {
+    return focusedAgentId;
+  }
+  const focusedPane =
+    state.focusedPaneId !== null
+      ? state.panes.find((pane) => pane.id === state.focusedPaneId)
+      : state.panes.find((pane) => pane.kind === "main");
+  const activeTab =
+    focusedPane?.activeTabId !== null && focusedPane?.activeTabId !== undefined
+      ? state.tabs.find((tab) => tab.id === focusedPane.activeTabId)
+      : undefined;
+  const activeAgentId = activeTab?.params.agentId;
+  return typeof activeAgentId === "string" && activeAgentId.length > 0 ? activeAgentId : null;
 }
 
 function useOpenAgent(
@@ -35,101 +52,91 @@ function useOpenAgent(
   );
 }
 
-function useOpenFusionScreen(
-  openScreen: (input: { screenId: string; params?: Record<string, string> }) => void,
-  hostId: string,
-  leadAgentId: string,
-): () => void {
-  return useCallback(() => {
-    openScreen({
-      screenId: FUSION_ACTIVITY_SCREEN_ID,
-      params: { hostId, leadAgentId },
-    });
-  }, [hostId, leadAgentId, openScreen]);
-}
-
-export function FusionChatFooter(props: PluginChatFooterItemProps) {
-  const { snapshot } = useActivitySnapshot({
-    leadAgentId: props.agentId,
-    hostId: props.host.id,
-  });
-  const nowMs = useTicker(1000);
-  const openAll = useOpenFusionScreen(props.openScreen, props.host.id, props.agentId);
-  if (snapshot.rows.length === 0) return null;
-  return (
-    <ActivityStrip
-      rows={snapshot.rows}
-      nowMs={nowMs}
-      colors={props.theme.colors}
-      onOpen={openAll}
-      onViewAll={openAll}
-    />
+function useOpenWorkspace(
+  navigation: PluginHostNavigationActions | undefined,
+): ((workspaceId: string, hostId: string) => void) | undefined {
+  const open = useCallback(
+    (workspaceId: string, hostId: string) => {
+      navigation?.openWorkspace({ workspaceId, serverId: hostId });
+    },
+    [navigation],
   );
+  return navigation !== undefined ? open : undefined;
 }
 
 export function FusionComposerPill(props: PluginComposerPillItemProps) {
-  const { snapshot } = useActivitySnapshot({
+  const { snapshot, summary, groups } = useActivitySnapshot({
     leadAgentId: props.agentId,
     hostId: props.host.id,
   });
-  const openAll = useOpenFusionScreen(props.openScreen, props.host.id, props.agentId);
+  const layout = useWorkspaceLayout(props.workspaceId);
+
+  const handlePress = useCallback(() => {
+    const state = layout.get();
+    const explorerPane = state.panes.find((pane) => pane.kind === "explorer");
+    const activeTab =
+      explorerPane?.activeTabId !== null && explorerPane?.activeTabId !== undefined
+        ? state.tabs.find((tab) => tab.id === explorerPane.activeTabId)
+        : undefined;
+    const showingPanel =
+      state.explorer.visible &&
+      activeTab !== undefined &&
+      activeTab.panelId.endsWith(`/${FUSION_ACTIVITY_PANEL_ID}`);
+    if (showingPanel) {
+      layout.explorer.hide();
+      return;
+    }
+    layout.open(
+      { panelId: FUSION_ACTIVITY_PANEL_ID, params: { agentId: props.agentId } },
+      { placement: { type: "explorer" }, intent: "reveal" },
+    );
+    layout.explorer.show();
+  }, [layout, props.agentId]);
+
   if (snapshot.rows.length === 0) return null;
+  const label = formatPillLabel(summary, groups.length);
   return (
-    <View style={pillStyles.wrap}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="打开 Fusion 协作活动"
-        onPress={openAll}
-        style={({ pressed }) => [
-          pillStyles.pill,
-          {
-            backgroundColor: pressed ? props.theme.colors.surface2 : props.theme.colors.surface1,
-            borderColor: props.theme.colors.border,
-          },
-        ]}
-      >
-        <Text style={[pillStyles.text, { color: props.theme.colors.foreground }]}>
-          {formatSummaryText(summarizeRows(snapshot.rows))}
-        </Text>
-      </Pressable>
-    </View>
+    <ComposerPill
+      icon="Users"
+      label={label}
+      title={`在右侧边栏查看本会话协作进展（${groups.length} 个工单，${snapshot.rows.length} 个子会话）`}
+      onPress={handlePress}
+    />
   );
 }
 
-export function FusionActivityScreen(props: PluginScreenProps) {
-  const leadAgentId = props.params.hostId === props.host.id ? props.params.leadAgentId ?? null : null;
+export function FusionActivityPanel(props: PluginWorkspacePanelProps<FusionActivityPanelParams>) {
   const openAgent = useOpenAgent(props.navigation);
+  const openWorkspace = useOpenWorkspace(props.navigation);
+  const focusedAgentId = useWorkspaceLayout(props.workspaceId, selectFocusedAgentId);
+  const candidateAgentId = focusedAgentId ?? props.params.agentId ?? null;
+
+  // 若用户打开了委派子会话，保持展示其所属主会话的协作看板，避免侧边栏变空。
+  const candidateInfo = useAgent(candidateAgentId ?? "", (agent) => ({
+    title: agent.title,
+    delegated:
+      agent.labels[ROUTER_LABELS.delegated] === "true" ||
+      agent.metadata[ROUTER_LABELS.delegated] === "true",
+    parentAgentId: agent.parentAgentId,
+  }));
+  const resolvedLeadAgentId =
+    candidateAgentId !== null &&
+    candidateInfo?.delegated === true &&
+    candidateInfo.parentAgentId !== null
+      ? candidateInfo.parentAgentId
+      : candidateAgentId;
+  const leadTitle = useAgent(resolvedLeadAgentId ?? "", (agent) => agent.title);
+
   return (
     <ActivityView
       theme={props.theme}
       host={props.host}
       layout={props.layout}
-      leadAgentId={leadAgentId}
+      workspaceId={props.workspaceId}
+      leadAgentId={resolvedLeadAgentId}
+      leadAgentTitle={leadTitle}
       openAgent={openAgent}
+      openWorkspace={openWorkspace}
     />
   );
 }
-
-export function FusionActivityPanel(props: PluginAgentPanelProps) {
-  const openAgent = useOpenAgent(props.navigation);
-  return (
-    <ActivityView
-      theme={props.theme}
-      host={props.host}
-      layout={props.layout}
-      leadAgentId={props.params.agentId}
-      openAgent={openAgent}
-    />
-  );
-}
-
-const pillStyles = StyleSheet.create({
-  wrap: { paddingHorizontal: 4 },
-  pill: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  text: { fontSize: 12, fontWeight: "600" },
-});

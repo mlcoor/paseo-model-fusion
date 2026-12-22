@@ -1,16 +1,22 @@
 import type { PaseoAgentStream, PaseoAgentTimelineEvent } from "@getpaseo/client";
 import {
   classifyToolCall,
+  countActivities,
+  describeToolCall,
+  describeToolCallError,
+  describeToolCallLabel,
+  extractToolError,
   mapToolStatus,
-  sanitizeActivity,
+  summarizeMessageText,
   type Activity,
   type ActivityCategory,
+  type ActivityCounts,
   type ActivityOutcome,
   type ActivityRunState,
   type ObservationGranularity,
   type ObservationState,
 } from "./model.ts";
-import type { RouterRole } from "../../shared/settings.ts";
+import type { RouterCollaborationMode, RouterRole } from "../../shared/settings.ts";
 
 type TimelineItem = Extract<PaseoAgentStream["event"], { type: "timeline" }>["item"];
 type RewindEvent = Extract<PaseoAgentTimelineEvent, { event: { type: "rewind" } }>;
@@ -24,7 +30,7 @@ export const ACTIVITY_RETRY_BASE_MS = 1000;
 export const ACTIVITY_RETRY_MAX_MS = 30000;
 export const ACTIVITY_MAX_PER_SESSION = 30;
 export const ACTIVITY_TAIL_LIMIT = 30;
-export const ACTIVITY_RECENT_LIMIT = 8;
+export const ACTIVITY_RECENT_LIMIT = 10;
 
 export interface TimelineRefetchEntry {
   item: TimelineItem;
@@ -62,8 +68,12 @@ export interface ActivityTrackerAgent {
   hostId: string;
   agentId: string;
   ticketId: string;
+  title: string | null;
   role: RouterRole;
+  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
+  thinkingOptionId: string | null;
+  workspaceId: string | null;
   startedAt: string;
   agentStatus: string;
   pendingPermissions: number;
@@ -80,15 +90,22 @@ export interface SessionActivityView {
   hostId: string;
   agentId: string;
   ticketId: string;
+  title: string | null;
   role: RouterRole;
+  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
+  thinkingOptionId: string | null;
+  workspaceId: string | null;
   startedAt: string;
   lastActivityAt: string;
   runState: ActivityRunState;
   observation: ObservationState;
   granularity: ObservationGranularity;
   pendingPermissions: number;
+  counts: ActivityCounts;
   recent: readonly Activity[];
+  latestMessage?: string;
+  lastError?: string;
   historyIncomplete: boolean;
 }
 
@@ -103,6 +120,10 @@ export interface TrackedActivityInput {
   category: ActivityCategory;
   at: string;
   outcome: ActivityOutcome;
+  toolName: string;
+  label?: string;
+  summary: string;
+  error?: string;
   turnId?: string;
   seqStart: number;
   seqEnd: number;
@@ -110,6 +131,8 @@ export interface TrackedActivityInput {
 
 export interface ActivityWindowState {
   activities: TrackedActivity[];
+  latestMessage?: string;
+  lastError?: string;
   epoch?: string;
   historyIncomplete: boolean;
   retirements: readonly { seq: number; retireFromSeq: number }[];
@@ -126,8 +149,12 @@ interface SessionState {
   hostId: string;
   agentId: string;
   ticketId: string;
+  title: string | null;
   role: RouterRole;
+  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
+  thinkingOptionId: string | null;
+  workspaceId: string | null;
   startedAt: string;
   lastActivityAt: string;
   agentStatus: string;
@@ -143,6 +170,8 @@ interface SessionState {
   retryAttempt: number;
   retryTimer?: ReturnType<typeof setTimeout>;
   activities: TrackedActivity[];
+  latestMessage?: string;
+  lastError?: string;
   currentTurn: TurnState | undefined;
   retirements: readonly { seq: number; retireFromSeq: number }[];
   connected: boolean;
@@ -168,18 +197,51 @@ function timelineItemKey(
   return `item:${turnId ?? "no-turn"}:${seqStart}:${seqEnd}`;
 }
 
-function categoryForItem(item: TimelineItem): ActivityCategory | undefined {
+function projectToolCall(item: TimelineItem): {
+  category: ActivityCategory;
+  outcome: ActivityOutcome;
+  toolName: string;
+  label: string;
+  summary: string;
+  error?: string;
+} | undefined {
   if (item.type !== "tool_call") return undefined;
   const detailType =
     typeof item.detail === "object" && item.detail !== null
       ? (item.detail as { type?: string }).type
       : undefined;
-  return classifyToolCall(item.name, detailType);
+  const isDelegatedPromptPlainText =
+    detailType === "plain_text" &&
+    typeof (item.detail as { text?: unknown }).text === "string" &&
+    ((item.detail as { text: string }).text.trim().startsWith("工单：") ||
+      (item.detail as { text: string }).text.trim().startsWith("委派任务"));
+  const category = classifyToolCall(
+    item.name,
+    detailType,
+    item.agentMessage !== undefined || isDelegatedPromptPlainText,
+  );
+  const error = item.status === "failed" ? describeToolCallError(item) : undefined;
+  return {
+    category,
+    outcome: mapToolStatus(item.status),
+    toolName: item.name,
+    label: describeToolCallLabel(item, category),
+    summary: describeToolCall(item),
+    ...(error !== undefined ? { error } : {}),
+  };
 }
 
-function outcomeForItem(item: TimelineItem): ActivityOutcome | undefined {
-  if (item.type !== "tool_call") return undefined;
-  return mapToolStatus(item.status);
+function extractTimelineError(item: TimelineItem): string | undefined {
+  if (item.type === "error") return extractToolError(item.message);
+  if (item.type === "notification" && item.level === "error") {
+    return extractToolError(item.message);
+  }
+  return undefined;
+}
+
+function extractAssistantExcerpt(item: TimelineItem): string | undefined {
+  if (item.type !== "assistant_message") return undefined;
+  return summarizeMessageText(item.text);
 }
 
 function boundedActivities(activities: readonly TrackedActivity[]): TrackedActivity[] {
@@ -201,10 +263,17 @@ export function mergeTrackedActivity(
       existing.outcome === "succeeded" || existing.outcome === "failed"
         ? existing.outcome
         : input.outcome;
+    const summary = input.summary.length > 0 ? input.summary : existing.summary;
+    const label = input.label ?? existing.label;
+    const error = input.error ?? existing.error;
     const next: TrackedActivity = {
       ...existing,
       at: input.at,
       outcome,
+      toolName: input.toolName || existing.toolName,
+      ...(label !== undefined ? { label } : {}),
+      summary,
+      ...(error !== undefined ? { error } : {}),
       seqStart: Math.min(existing.seqStart, input.seqStart),
       seqEnd: Math.max(existing.seqEnd, input.seqEnd),
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
@@ -212,6 +281,10 @@ export function mergeTrackedActivity(
     if (
       next.at === existing.at &&
       next.outcome === existing.outcome &&
+      next.toolName === existing.toolName &&
+      next.label === existing.label &&
+      next.summary === existing.summary &&
+      next.error === existing.error &&
       next.seqStart === existing.seqStart &&
       next.seqEnd === existing.seqEnd &&
       next.turnId === existing.turnId
@@ -229,6 +302,10 @@ export function mergeTrackedActivity(
       category: input.category,
       at: input.at,
       outcome: input.outcome,
+      toolName: input.toolName,
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      summary: input.summary,
+      ...(input.error !== undefined ? { error: input.error } : {}),
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
       seqStart: input.seqStart,
       seqEnd: input.seqEnd,
@@ -247,7 +324,7 @@ export function applyRewindToActivities(
 }
 
 function isRetired(seq: number, ranges: ActivityWindowState["retirements"]): boolean {
-  return ranges.some(range => seq >= range.retireFromSeq && seq < range.seq);
+  return ranges.some((range) => seq >= range.retireFromSeq && seq < range.seq);
 }
 
 export function applyTimelineRefetch(
@@ -257,11 +334,13 @@ export function applyTimelineRefetch(
   const epochChanged = state.epoch !== undefined && state.epoch !== result.epoch;
   const replaceWindow = result.reset || result.gap || result.staleCursor || epochChanged;
   let activities = replaceWindow ? [] : [...state.activities];
+  let latestMessage = replaceWindow ? undefined : state.latestMessage;
+  let lastError = replaceWindow ? undefined : state.lastError;
   const retirements = [...(epochChanged ? [] : state.retirements)];
   const historyIncomplete = state.historyIncomplete || replaceWindow || result.gap;
   let changed = replaceWindow;
   for (const retirement of result.retirements ?? []) {
-    if (!retirements.some(range => range.seq === retirement.seq)) retirements.push(retirement);
+    if (!retirements.some((range) => range.seq === retirement.seq)) retirements.push(retirement);
     const next = activities.filter(
       (activity) =>
         !(activity.seqStart >= retirement.retireFromSeq && activity.seqStart < retirement.seq),
@@ -270,13 +349,30 @@ export function applyTimelineRefetch(
     activities = next;
   }
   for (const entry of result.entries) {
-    const category = categoryForItem(entry.item);
-    if (category === undefined || isRetired(entry.seqStart, retirements)) continue;
+    if (isRetired(entry.seqStart, retirements)) continue;
+    const timelineError = extractTimelineError(entry.item);
+    if (timelineError !== undefined) {
+      if (lastError !== timelineError) changed = true;
+      lastError = timelineError;
+      continue;
+    }
+    const excerpt = extractAssistantExcerpt(entry.item);
+    if (excerpt !== undefined) {
+      if (latestMessage !== excerpt) changed = true;
+      latestMessage = excerpt;
+      continue;
+    }
+    const projected = projectToolCall(entry.item);
+    if (projected === undefined) continue;
     const next = mergeTrackedActivity(activities, {
       key: timelineItemKey(entry.item, entry.turnId, entry.seqStart, entry.seqEnd),
-      category,
+      category: projected.category,
       at: entry.timestamp,
-      outcome: outcomeForItem(entry.item) ?? "unknown",
+      outcome: projected.outcome,
+      toolName: projected.toolName,
+      label: projected.label,
+      summary: projected.summary,
+      ...(projected.error !== undefined ? { error: projected.error } : {}),
       ...(entry.turnId !== undefined ? { turnId: entry.turnId } : {}),
       seqStart: entry.seqStart,
       seqEnd: entry.seqEnd,
@@ -287,7 +383,14 @@ export function applyTimelineRefetch(
     activities = next;
   }
   return {
-    state: { activities, epoch: result.epoch, historyIncomplete, retirements: retirements.slice(-ACTIVITY_MAX_PER_SESSION) },
+    state: {
+      activities,
+      ...(latestMessage !== undefined ? { latestMessage } : {}),
+      ...(lastError !== undefined ? { lastError } : {}),
+      epoch: result.epoch,
+      historyIncomplete,
+      retirements: retirements.slice(-ACTIVITY_MAX_PER_SESSION),
+    },
     changed,
   };
 }
@@ -358,16 +461,29 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
 
   const projectSessions = (): SessionActivityView[] => {
     return [...sessions.values()].map((session) => {
-      const recent = [...session.activities]
+      const recent: Activity[] = [...session.activities]
         .sort((left, right) => right.at.localeCompare(left.at) || right.seqStart - left.seqStart)
         .slice(0, ACTIVITY_RECENT_LIMIT)
-        .map((activity) => sanitizeActivity(activity));
+        .map((activity) => ({
+          key: activity.key,
+          category: activity.category,
+          at: activity.at,
+          outcome: activity.outcome,
+          toolName: activity.toolName,
+          ...(activity.label !== undefined ? { label: activity.label } : {}),
+          summary: activity.summary,
+          ...(activity.error !== undefined ? { error: activity.error } : {}),
+        }));
       return {
         hostId: session.hostId,
         agentId: session.agentId,
         ticketId: session.ticketId,
+        title: session.title,
         role: session.role,
+        collaborationMode: session.collaborationMode,
         modelLabel: session.modelLabel,
+        thinkingOptionId: session.thinkingOptionId,
+        workspaceId: session.workspaceId,
         startedAt: session.startedAt,
         lastActivityAt: session.lastActivityAt,
         runState: resolveSessionRunState(session),
@@ -377,7 +493,10 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
             ? "snapshot"
             : "timeline",
         pendingPermissions: session.pendingPermissions,
+        counts: countActivities(session.activities),
         recent,
+        ...(session.latestMessage !== undefined ? { latestMessage: session.latestMessage } : {}),
+        ...(session.lastError !== undefined ? { lastError: session.lastError } : {}),
         historyIncomplete: session.historyIncomplete,
       };
     });
@@ -391,14 +510,32 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     seqStart: number,
     seqEnd: number,
   ): boolean => {
-    const category = categoryForItem(item);
-    if (category === undefined) return false;
     if (isRetired(seqStart, session.retirements)) return false;
+    const timelineError = extractTimelineError(item);
+    if (timelineError !== undefined) {
+      session.lastError = timelineError;
+      session.lastActivityAt =
+        session.lastActivityAt > timestamp ? session.lastActivityAt : timestamp;
+      return true;
+    }
+    const excerpt = extractAssistantExcerpt(item);
+    if (excerpt !== undefined) {
+      session.latestMessage = excerpt;
+      session.lastActivityAt =
+        session.lastActivityAt > timestamp ? session.lastActivityAt : timestamp;
+      return true;
+    }
+    const projected = projectToolCall(item);
+    if (projected === undefined) return false;
     session.activities = mergeTrackedActivity(session.activities, {
       key: timelineItemKey(item, turnId, seqStart, seqEnd),
-      category,
+      category: projected.category,
       at: timestamp,
-      outcome: outcomeForItem(item) ?? "unknown",
+      outcome: projected.outcome,
+      toolName: projected.toolName,
+      label: projected.label,
+      summary: projected.summary,
+      ...(projected.error !== undefined ? { error: projected.error } : {}),
       ...(turnId !== undefined ? { turnId } : {}),
       seqStart,
       seqEnd,
@@ -429,6 +566,8 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     const next = applyTimelineRefetch(
       {
         activities: session.activities,
+        latestMessage: session.latestMessage,
+        lastError: session.lastError,
         epoch: session.epoch,
         historyIncomplete: session.historyIncomplete,
         retirements: session.retirements,
@@ -436,6 +575,8 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
       result,
     );
     session.activities = next.state.activities;
+    session.latestMessage = next.state.latestMessage;
+    session.lastError = next.state.lastError;
     session.epoch = next.state.epoch;
     session.historyIncomplete = next.state.historyIncomplete;
     session.retirements = next.state.retirements;
@@ -523,6 +664,8 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     if ("event" in event && event.event.type === "replacement") {
       session.epoch = event.event.epoch;
       session.activities = [];
+      session.latestMessage = undefined;
+      session.lastError = undefined;
       session.historyIncomplete = true;
       session.retirements = [];
       requestTailRead(session);
@@ -530,9 +673,10 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     }
     if (isRewindEvent(event)) {
       const rewind = event.event;
-      session.retirements = [...session.retirements, {
-        seq: rewind.seq, retireFromSeq: rewind.retireFromSeq,
-      }].slice(-ACTIVITY_MAX_PER_SESSION);
+      session.retirements = [
+        ...session.retirements,
+        { seq: rewind.seq, retireFromSeq: rewind.retireFromSeq },
+      ].slice(-ACTIVITY_MAX_PER_SESSION);
       session.activities = applyRewindToActivities(
         session.activities,
         rewind.retireFromSeq,
@@ -555,6 +699,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
       case "turn_started":
         setTurnState(session, turnId, "running", false, timestamp);
         session.pendingPermissions = 0;
+        session.lastError = undefined;
         markDirty();
         return;
       case "turn_completed":
@@ -562,11 +707,17 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         session.pendingPermissions = 0;
         notifyImmediately();
         return;
-      case "turn_failed":
+      case "turn_failed": {
         setTurnState(session, turnId, "failed", true, timestamp);
         session.pendingPermissions = 0;
+        const turnError = extractToolError({
+          message: stream.event.diagnostic || stream.event.error,
+          code: stream.event.code,
+        });
+        if (turnError !== undefined) session.lastError = turnError;
         notifyImmediately();
         return;
+      }
       case "turn_canceled":
         setTurnState(session, turnId, "ended", true, timestamp);
         session.pendingPermissions = 0;
@@ -581,8 +732,9 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         notifyImmediately();
         return;
       case "timeline":
-        applyTimelineItem(session, stream.event.item, turnId, timestamp, seq, seq);
-        markDirty();
+        if (applyTimelineItem(session, stream.event.item, turnId, timestamp, seq, seq)) {
+          markDirty();
+        }
         return;
       default:
         return;
@@ -654,8 +806,12 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     hostId: agent.hostId,
     agentId: agent.agentId,
     ticketId: agent.ticketId,
+    title: agent.title,
     role: agent.role,
+    collaborationMode: agent.collaborationMode,
     modelLabel: agent.modelLabel,
+    thinkingOptionId: agent.thinkingOptionId,
+    workspaceId: agent.workspaceId,
     startedAt: agent.startedAt,
     lastActivityAt: agent.lastActivityAt,
     agentStatus: agent.agentStatus,
@@ -700,8 +856,12 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
           continue;
         }
         existing.ticketId = agent.ticketId;
+        existing.title = agent.title;
         existing.role = agent.role;
+        existing.collaborationMode = agent.collaborationMode;
         existing.modelLabel = agent.modelLabel;
+        existing.thinkingOptionId = agent.thinkingOptionId;
+        existing.workspaceId = agent.workspaceId;
         existing.startedAt = agent.startedAt;
         existing.agentStatus = agent.agentStatus;
         const wasConnected = existing.connected;

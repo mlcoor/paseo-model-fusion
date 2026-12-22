@@ -11,9 +11,9 @@ type GuidanceDefaults = Pick<RouterSettings, "autoInstructions" | "collaboration
 export type GuidanceMode = "off" | GuidanceDefaults["collaborationMode"];
 
 export const GUIDANCE_OPTIONS = [
-  { value: "off", label: "关闭", description: "不自动注入指引，保留手动路由工具" },
+  { value: "off", label: "关闭", description: "仅保留手动路由工具" },
   { value: "classic", label: COLLABORATION_MODE_LABELS.classic, description: "自动注入路由指引" },
-  { value: "fusion", label: COLLABORATION_MODE_LABELS.fusion, description: "自动注入路由指引，并显示新工单的协作活动" },
+  { value: "fusion", label: COLLABORATION_MODE_LABELS.fusion, description: "注入指引并启用协作" },
 ] as const;
 
 export function resolveGuidance(

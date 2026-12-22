@@ -8,14 +8,10 @@ import { settingsRpc } from "@getpaseo/plugin";
 import { RouterSettingsScreen } from "./client/views/RouterSettingsScreen";
 import {
   FusionActivityPanel,
-  FusionActivityScreen,
-  FusionChatFooter,
   FusionComposerPill,
+  fusionActivityPanelParams,
 } from "./client/activity/entries";
-import {
-  FUSION_ACTIVITY_PANEL_ID,
-  FUSION_ACTIVITY_SCREEN_ID,
-} from "./client/activity/model";
+import { FUSION_ACTIVITY_PANEL_ID } from "./client/activity/model";
 import {
   ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
@@ -82,33 +78,40 @@ export default function contribute(client: PluginClientContext) {
     id: "router-composer-controls",
     Component: RouterComposerControls,
   });
-  const removeChatFooterItem = client.addChatFooterItem({
-    id: "fusion-activity-footer",
-    Component: FusionChatFooter,
-  });
   const removeComposerPillItem = client.addComposerPillItem({
     id: "fusion-activity-pill",
-    title: "Fusion 协作活动",
+    title: "Fusion 协作",
     Component: FusionComposerPill,
   });
-  const removeActivityScreen = client.addScreen({
-    id: FUSION_ACTIVITY_SCREEN_ID,
-    title: "Fusion 协作活动",
-    Component: FusionActivityScreen,
-  });
-  const removeActivityPanel = client.addAgentPanel({
+  const removeActivityPanel = client.addWorkspacePanel({
     id: FUSION_ACTIVITY_PANEL_ID,
-    title: "Fusion 协作活动",
+    title: "Fusion 协作",
     icon: "Users",
+    locations: ["explorer"],
+    minWidth: 420,
+    params: fusionActivityPanelParams,
     Component: FusionActivityPanel,
+  });
+  const removeOpenPanelCommand = client.addCommandCenterItem({
+    id: "open-fusion-activity",
+    title: "打开 Fusion 协作侧边栏",
+    icon: "Users",
+    context: "agent",
+    keywords: ["fusion", "router", "ticket", "sidekick", "协作", "工单", "侧边栏"],
+    onSelect({ agent, workspaceLayout }) {
+      workspaceLayout.open(
+        { panelId: FUSION_ACTIVITY_PANEL_ID, params: { agentId: agent.id } },
+        { placement: { type: "explorer" }, intent: "reveal" },
+      );
+      workspaceLayout.explorer.show();
+    },
   });
   return () => {
     removeSettingsScreen();
     removeSlashCommand();
     removeComposerItem();
-    removeChatFooterItem();
     removeComposerPillItem();
-    removeActivityScreen();
     removeActivityPanel();
+    removeOpenPanelCommand();
   };
 }

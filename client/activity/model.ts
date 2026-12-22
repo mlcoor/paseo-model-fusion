@@ -1,13 +1,7 @@
-import {
-  ROUTER_LABELS,
-  ROLE_CATALOG,
-} from "../../shared/instructions.ts";
-import {
-  ROUTER_ROLES,
-  type RouterRole,
-} from "../../shared/settings.ts";
+import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
+import { ROLE_CATALOG, ROUTER_LABELS } from "../../shared/instructions.ts";
+import { ROUTER_ROLES, type RouterCollaborationMode, type RouterRole } from "../../shared/settings.ts";
 
-export const FUSION_ACTIVITY_SCREEN_ID = "fusion-activity";
 export const FUSION_ACTIVITY_PANEL_ID = "fusion-activity";
 
 export const ACTIVITY_CATEGORIES = [
@@ -16,6 +10,7 @@ export const ACTIVITY_CATEGORIES = [
   "edit",
   "execute",
   "verify",
+  "message",
   "other",
 ] as const;
 
@@ -36,16 +31,46 @@ export interface Activity {
   category: ActivityCategory;
   at: string;
   outcome: ActivityOutcome;
+  toolName: string;
+  label?: string;
+  summary: string;
+  error?: string;
+}
+
+export interface ActivityCounts {
+  read: number;
+  search: number;
+  edit: number;
+  execute: number;
+  verify: number;
+  message: number;
+  other: number;
+  failed: number;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  kind: string;
+  branch: string | null;
+  diffStat: {
+    additions: number;
+    deletions: number;
+  } | null;
 }
 
 export interface ActivityRow {
   hostId: string;
   ticketRef: string;
-  ticketShort: string;
   sessionRef: string;
   sessionGeneration: string;
+  title: string | null;
   role: RouterRole;
+  collaborationMode: RouterCollaborationMode;
   modelLabel: string;
+  thinkingOptionId: string | null;
+  workspaceId: string | null;
+  workspace: WorkspaceSummary | null;
   startedAt: string;
   lastActivityAt: string;
   runState: ActivityRunState;
@@ -53,7 +78,18 @@ export interface ActivityRow {
   granularity: ObservationGranularity;
   pendingPermissions: number;
   pendingDecisions: number;
+  counts: ActivityCounts;
   recent: readonly Activity[];
+  latestMessage?: string;
+  lastError?: string;
+}
+
+export interface TicketGroup {
+  ticketRef: string;
+  rows: readonly ActivityRow[];
+  workspace: WorkspaceSummary | null;
+  runState: ActivityRunState;
+  lastActivityAt: string;
 }
 
 export interface ActivitySnapshot {
@@ -64,19 +100,23 @@ export interface ActivitySnapshot {
   connection: "live" | "interrupted";
 }
 
-export interface FusionSidekickSelection {
-  agent: FusionAgentLike;
+export interface DelegatedSidekickSelection {
+  agent: DelegatedAgentLike;
   ticketId: string;
   role: RouterRole;
+  collaborationMode: RouterCollaborationMode;
   generation: string;
 }
 
-export interface FusionAgentLike {
+export interface DelegatedAgentLike {
   readonly id: string;
   readonly parentAgentId: string | null;
+  readonly workspaceId?: string | null;
+  readonly title?: string | null;
   readonly createdAt: string;
   readonly status: string;
   readonly model: string | null;
+  readonly thinkingOptionId?: string | null;
   readonly labels: Readonly<Record<string, string>>;
   readonly metadata: Readonly<Record<string, unknown>>;
   readonly lastActivityAt: string;
@@ -85,7 +125,7 @@ export interface FusionAgentLike {
   readonly archivedAt?: string | null;
 }
 
-// 仅信任宿主快照的 parentAgentId；标签可被伪造，不能用于确认直属关系。
+// 仅信任宿主快照的 parentAgentId，避免依据可修改标签误判父子归属。
 export function resolveParentAgentId(
   agent: { parentAgentId?: string | null },
 ): string | null {
@@ -101,7 +141,8 @@ const CATEGORY_LABELS: Readonly<Record<ActivityCategory, string>> = {
   edit: "编辑",
   execute: "执行",
   verify: "验证",
-  other: "其他",
+  message: "消息",
+  other: "工具",
 };
 
 const RUN_STATE_ORDER: Readonly<Record<ActivityRunState, number>> = {
@@ -111,6 +152,10 @@ const RUN_STATE_ORDER: Readonly<Record<ActivityRunState, number>> = {
   ended: 3,
 };
 
+const MAX_TOOL_SUMMARY_CHARS = 4000;
+const MAX_ERROR_CHARS = 2000;
+const MAX_MESSAGE_EXCERPT_CHARS = 4000;
+
 export function categoryLabel(category: ActivityCategory): string {
   return CATEGORY_LABELS[category];
 }
@@ -119,19 +164,22 @@ export function roleLabel(role: RouterRole): string {
   return ROLE_CATALOG[role].label;
 }
 
-export function shortTicketRef(ticketId: string): string {
+export function formatTicketRef(ticketId: string): string {
   const trimmed = ticketId.trim();
-  if (trimmed.length === 0) return "历史不完整";
-  const lastSegment = trimmed.split("/").filter(Boolean).pop() ?? trimmed;
-  if (lastSegment.length <= 8) return lastSegment;
-  return `${lastSegment.slice(0, 8)}…`;
+  return trimmed.length > 0 ? trimmed : "未标注工单";
 }
 
-export function safeModelLabel(model: string | null | undefined): string {
+export function formatAgentTitle(row: Pick<ActivityRow, "title" | "role">): string {
+  const trimmed = row.title?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : `${roleLabel(row.role)}子会话`;
+}
+
+export function formatModelLabel(model: string | null | undefined): string {
   if (typeof model !== "string") return "未标注模型";
-  const lastSegment = model.trim().split("/").filter(Boolean).pop() ?? "";
-  const safe = lastSegment.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 40);
-  return safe.length > 0 ? safe : "未标注模型";
+  const trimmed = model.trim();
+  if (trimmed.length === 0) return "未标注模型";
+  const lastSegment = trimmed.split("/").filter(Boolean).pop() ?? trimmed;
+  return lastSegment.length > 0 ? lastSegment : "未标注模型";
 }
 
 function stringField(
@@ -150,25 +198,27 @@ function isRouterRole(value: string | undefined): value is RouterRole {
   return value !== undefined && ROUTER_ROLES.some((role) => role === value);
 }
 
-export function isFusionDelegatedAgent(agent: FusionAgentLike): boolean {
+function resolveDelegatedMode(agent: DelegatedAgentLike): RouterCollaborationMode {
+  const mode = stringField(agent.labels, agent.metadata, ROUTER_LABELS.collaborationMode);
+  return mode === "fusion" ? "fusion" : "classic";
+}
+
+export function isDelegatedSidekick(agent: DelegatedAgentLike): boolean {
   if (stringField(agent.labels, agent.metadata, ROUTER_LABELS.delegated) !== "true") return false;
   if (!stringField(agent.labels, agent.metadata, ROUTER_LABELS.ticket)) return false;
-  const mode = stringField(agent.labels, agent.metadata, ROUTER_LABELS.collaborationMode);
-  // 旧票缺少协作模式字段时按 Classic 处理，避免升级后误展示历史子会话。
-  if (mode !== "fusion") return false;
   if (resolveParentAgentId(agent) === null) return false;
   const role = stringField(agent.labels, agent.metadata, ROUTER_LABELS.role);
   return isRouterRole(role);
 }
 
-export function selectFusionSidekicks(
+export function selectDelegatedSidekicks(
   leadAgentId: string,
-  agents: readonly FusionAgentLike[],
-): FusionSidekickSelection[] {
+  agents: readonly DelegatedAgentLike[],
+): DelegatedSidekickSelection[] {
   return agents
     .filter((agent) => resolveParentAgentId(agent) === leadAgentId)
     .filter((agent) => agent.archivedAt === undefined || agent.archivedAt === null)
-    .filter(isFusionDelegatedAgent)
+    .filter(isDelegatedSidekick)
     .map((agent) => {
       const role = stringField(agent.labels, agent.metadata, ROUTER_LABELS.role);
       if (!isRouterRole(role)) return undefined;
@@ -176,17 +226,26 @@ export function selectFusionSidekicks(
         agent,
         ticketId: stringField(agent.labels, agent.metadata, ROUTER_LABELS.ticket) ?? "",
         role,
+        collaborationMode: resolveDelegatedMode(agent),
         generation: agent.createdAt,
       };
     })
-    .filter((entry): entry is FusionSidekickSelection => entry !== undefined)
+    .filter((entry): entry is DelegatedSidekickSelection => entry !== undefined)
     .sort((left, right) => left.agent.createdAt.localeCompare(right.agent.createdAt));
 }
 
-export function classifyToolCall(toolName: string, detailType: string | undefined): ActivityCategory {
+export function classifyToolCall(
+  toolName: string,
+  detailType: string | undefined,
+  hasAgentMessage = false,
+): ActivityCategory {
+  if (hasAgentMessage) return "message";
   const normalizedName = toolName.trim().toLowerCase();
   if (/(^|[_-])(test|tests|verify|lint|typecheck|check)([_-]|$)/.test(normalizedName)) {
     return "verify";
+  }
+  if (/(^|[_-])(message|prompt|notify)([_-]|$)/.test(normalizedName)) {
+    return "message";
   }
   switch (detailType) {
     case "read":
@@ -209,6 +268,47 @@ export function classifyToolCall(toolName: string, detailType: string | undefine
   }
 }
 
+export function describeToolCallLabel(
+  item: ToolCallTimelineItem,
+  category: ActivityCategory,
+): string {
+  if (item.agentMessage !== undefined) {
+    const sender = item.agentMessage.sender.title?.trim();
+    return sender && sender.length > 0 ? `消息（${sender}）` : "会话消息";
+  }
+  const detail = item.detail;
+  switch (detail.type) {
+    case "sub_agent": {
+      const subType = detail.subAgentType?.trim();
+      return subType && subType.length > 0 ? `子代理（${subType}）` : "子代理";
+    }
+    case "plan":
+      return "计划";
+    case "plain_text": {
+      const label = detail.label?.trim();
+      if (label && label.length > 0) return label;
+      const name = item.name.trim();
+      if (name.length > 0) return name;
+      return detail.text?.trim().startsWith("工单：") ? "派发消息" : "文本说明";
+    }
+    default:
+      break;
+  }
+  if (category !== "other") return CATEGORY_LABELS[category];
+  if (item.mcp !== undefined) return `${item.mcp.server}:${item.mcp.tool}`;
+  const name = item.name.trim();
+  return name.length > 0 ? name : CATEGORY_LABELS.other;
+}
+
+export function activityDisplayLabel(activity: Pick<Activity, "category" | "label" | "toolName">): string {
+  const explicit = activity.label?.trim();
+  if (explicit && explicit.length > 0) return explicit;
+  if (activity.category === "other" && activity.toolName.trim().length > 0) {
+    return activity.toolName.trim();
+  }
+  return CATEGORY_LABELS[activity.category];
+}
+
 export function mapToolStatus(status: string | undefined): ActivityOutcome {
   switch (status) {
     case "running":
@@ -222,6 +322,161 @@ export function mapToolStatus(status: string | undefined): ActivityOutcome {
     default:
       return "unknown";
   }
+}
+
+function compactText(raw: string, maxChars: number): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars)}…`;
+}
+
+export function describeToolCall(item: ToolCallTimelineItem): string {
+  if (item.agentMessage !== undefined && item.agentMessage.text.trim().length > 0) {
+    return compactText(item.agentMessage.text, MAX_TOOL_SUMMARY_CHARS);
+  }
+  const detail = item.detail;
+  switch (detail.type) {
+    case "read": {
+      const range =
+        detail.offset !== undefined && detail.limit !== undefined
+          ? `:${detail.offset}-${detail.offset + detail.limit}`
+          : detail.offset !== undefined
+            ? `:${detail.offset}`
+            : "";
+      return compactText(`${detail.filePath}${range}`, MAX_TOOL_SUMMARY_CHARS);
+    }
+    case "edit":
+    case "write":
+      return compactText(detail.filePath, MAX_TOOL_SUMMARY_CHARS);
+    case "search":
+      return compactText(detail.query, MAX_TOOL_SUMMARY_CHARS);
+    case "shell":
+      return compactText(detail.command, MAX_TOOL_SUMMARY_CHARS);
+    case "fetch":
+      return compactText(detail.url, MAX_TOOL_SUMMARY_CHARS);
+    case "worktree_setup":
+      return compactText(detail.branchName || detail.worktreePath, MAX_TOOL_SUMMARY_CHARS);
+    case "sub_agent":
+      return compactText(detail.description || detail.subAgentType || item.name, MAX_TOOL_SUMMARY_CHARS);
+    case "plain_text":
+      return compactText(detail.text || detail.label || item.name, MAX_TOOL_SUMMARY_CHARS);
+    case "plan":
+      return compactText(detail.text, MAX_TOOL_SUMMARY_CHARS);
+    case "unknown":
+    default:
+      return compactText(item.name, MAX_TOOL_SUMMARY_CHARS);
+  }
+}
+
+function tailExcerpt(raw: string, maxChars: number): string | undefined {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return undefined;
+  return compactText(lines.slice(-3).join(" | "), maxChars);
+}
+
+export function extractToolError(error: unknown): string | undefined {
+  if (typeof error === "string") {
+    const text = compactText(error, MAX_ERROR_CHARS);
+    return text.length > 0 ? text : undefined;
+  }
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>;
+    const rawMessage =
+      typeof record.message === "string"
+        ? record.message
+        : typeof record.error === "string"
+          ? record.error
+          : typeof record.reason === "string"
+            ? record.reason
+            : typeof record.stderr === "string"
+              ? record.stderr
+              : undefined;
+    const code =
+      typeof record.code === "string" || typeof record.code === "number"
+        ? String(record.code).trim()
+        : undefined;
+    if (rawMessage !== undefined && rawMessage.trim().length > 0) {
+      const base = compactText(rawMessage, MAX_ERROR_CHARS);
+      return code !== undefined && code.length > 0 && !base.includes(code)
+        ? compactText(`${base} (code: ${code})`, MAX_ERROR_CHARS)
+        : base;
+    }
+    if (code !== undefined && code.length > 0) return `code: ${code}`;
+  }
+  return undefined;
+}
+
+export function describeToolCallError(item: ToolCallTimelineItem): string | undefined {
+  const fromError = extractToolError(item.error);
+  const detail = item.detail;
+  let fromDetail: string | undefined;
+  switch (detail.type) {
+    case "shell": {
+      const output =
+        detail.output !== undefined ? tailExcerpt(detail.output, MAX_ERROR_CHARS) : undefined;
+      const exit = typeof detail.exitCode === "number" ? `退出码 ${detail.exitCode}` : undefined;
+      if (exit !== undefined && output !== undefined) {
+        fromDetail = compactText(`${exit}：${output}`, MAX_ERROR_CHARS);
+      } else {
+        fromDetail = output ?? exit;
+      }
+      break;
+    }
+    case "fetch": {
+      const parts = [
+        typeof detail.code === "number" ? `HTTP ${detail.code}` : undefined,
+        detail.codeText,
+        detail.result !== undefined ? tailExcerpt(detail.result, MAX_ERROR_CHARS) : undefined,
+      ].filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+      if (parts.length > 0) fromDetail = compactText(parts.join(" · "), MAX_ERROR_CHARS);
+      break;
+    }
+    case "worktree_setup": {
+      const failedCmd = detail.commands.find((cmd) => cmd.status === "failed");
+      if (failedCmd !== undefined) {
+        const log = tailExcerpt(failedCmd.log, MAX_ERROR_CHARS);
+        const exit =
+          typeof failedCmd.exitCode === "number" ? `退出码 ${failedCmd.exitCode}` : undefined;
+        fromDetail = compactText(
+          [exit, log ?? failedCmd.command].filter(Boolean).join("："),
+          MAX_ERROR_CHARS,
+        );
+      }
+      break;
+    }
+    case "unknown": {
+      fromDetail = extractToolError(detail.output);
+      break;
+    }
+    default:
+      break;
+  }
+  if (fromError !== undefined && fromDetail !== undefined) {
+    if (fromDetail.includes(fromError)) return fromDetail;
+    if (fromError.includes(fromDetail)) return fromError;
+    return compactText(`${fromError} · ${fromDetail}`, MAX_ERROR_CHARS);
+  }
+  return fromError ?? fromDetail;
+}
+
+export function latestFailedActivity(recent: readonly Activity[]): Activity | undefined {
+  let latest: Activity | undefined;
+  for (const activity of recent) {
+    if (activity.outcome !== "failed") continue;
+    if (latest === undefined || activity.at > latest.at) latest = activity;
+  }
+  return latest;
+}
+
+export function summarizeMessageText(raw: string): string | undefined {
+  const withoutThinking = raw
+    .replace(/<thinking>[\s\S]*?<\/thinking>\s*/g, "")
+    .replace(/^[\s\S]*?<\/thinking>\s*/, "");
+  const compact = compactText(withoutThinking, MAX_MESSAGE_EXCERPT_CHARS);
+  return compact.length > 0 ? compact : undefined;
 }
 
 export function resolveRunState(input: {
@@ -260,8 +515,169 @@ export function resolveObservation(input: {
   return "live";
 }
 
+export function emptyActivityCounts(): ActivityCounts {
+  return {
+    read: 0,
+    search: 0,
+    edit: 0,
+    execute: 0,
+    verify: 0,
+    message: 0,
+    other: 0,
+    failed: 0,
+  };
+}
+
+export function countActivities(activities: readonly Pick<Activity, "category" | "outcome">[]): ActivityCounts {
+  const counts = emptyActivityCounts();
+  for (const activity of activities) {
+    counts[activity.category] += 1;
+    if (activity.outcome === "failed") counts.failed += 1;
+  }
+  return counts;
+}
+
+export function formatCountsText(counts: ActivityCounts): string {
+  const parts: string[] = [];
+  for (const category of ACTIVITY_CATEGORIES) {
+    const value = counts[category];
+    if (value > 0) parts.push(`${CATEGORY_LABELS[category]} ${value}`);
+  }
+  if (counts.failed > 0) parts.push(`失败 ${counts.failed}`);
+  return parts.join(" · ");
+}
+
+export function isActiveRunState(runState: ActivityRunState): boolean {
+  return runState === "waiting_permission" || runState === "running";
+}
+
+export function partitionTicketGroups(groups: readonly TicketGroup[]): {
+  active: TicketGroup[];
+  historical: TicketGroup[];
+} {
+  const active: TicketGroup[] = [];
+  const historical: TicketGroup[] = [];
+  for (const group of groups) {
+    if (isActiveRunState(group.runState)) active.push(group);
+    else historical.push(group);
+  }
+  return { active, historical };
+}
+
+export interface OtherLeadSummary {
+  leadAgentId: string;
+  title: string;
+  ticketCount: number;
+  sessionCount: number;
+  running: number;
+  waitingPermission: number;
+  failed: number;
+  lastActivityAt: string;
+}
+
+export function summarizeOtherLeads(input: {
+  workspaceLeads: readonly { id: string; title: string | null; lastActivityAt: string }[];
+  sidekicks: readonly DelegatedAgentLike[];
+  excludeLeadAgentId: string | null;
+}): OtherLeadSummary[] {
+  const leadById = new Map<string, { id: string; title: string | null; lastActivityAt: string }>();
+  for (const lead of input.workspaceLeads) {
+    if (lead.id === input.excludeLeadAgentId) continue;
+    leadById.set(lead.id, lead);
+  }
+  const buckets = new Map<string, DelegatedAgentLike[]>();
+  for (const agent of input.sidekicks) {
+    if (agent.archivedAt !== undefined && agent.archivedAt !== null) continue;
+    if (!isDelegatedSidekick(agent)) continue;
+    const parentId = resolveParentAgentId(agent);
+    if (parentId === null || !leadById.has(parentId)) continue;
+    const list = buckets.get(parentId);
+    if (list !== undefined) list.push(agent);
+    else buckets.set(parentId, [agent]);
+  }
+  const summaries: OtherLeadSummary[] = [];
+  for (const [leadAgentId, children] of buckets) {
+    const lead = leadById.get(leadAgentId);
+    if (lead === undefined) continue;
+    const tickets = new Set<string>();
+    let running = 0;
+    let waitingPermission = 0;
+    let failed = 0;
+    let lastActivityAt = lead.lastActivityAt;
+    for (const child of children) {
+      const ticket = stringField(child.labels, child.metadata, ROUTER_LABELS.ticket);
+      if (ticket !== undefined) tickets.add(ticket);
+      if (child.lastActivityAt > lastActivityAt) lastActivityAt = child.lastActivityAt;
+      if (child.attentionReason === "permission") waitingPermission += 1;
+      else if (child.attentionReason === "error" || child.status === "error") failed += 1;
+      else if (child.status === "running" || child.status === "initializing") running += 1;
+    }
+    const title = lead.title?.trim() || "未命名主会话";
+    summaries.push({
+      leadAgentId,
+      title,
+      ticketCount: tickets.size,
+      sessionCount: children.length,
+      running,
+      waitingPermission,
+      failed,
+      lastActivityAt,
+    });
+  }
+  return summaries.sort((left, right) => {
+    const leftActive = left.waitingPermission + left.running;
+    const rightActive = right.waitingPermission + right.running;
+    if (leftActive !== rightActive) return rightActive - leftActive;
+    return right.lastActivityAt.localeCompare(left.lastActivityAt);
+  });
+}
+
 export function sortRows(rows: readonly ActivityRow[]): ActivityRow[] {
   return [...rows].sort((left, right) => {
+    const order = RUN_STATE_ORDER[left.runState] - RUN_STATE_ORDER[right.runState];
+    if (order !== 0) return order;
+    return right.lastActivityAt.localeCompare(left.lastActivityAt);
+  });
+}
+
+function pickGroupWorkspace(rows: readonly ActivityRow[]): WorkspaceSummary | null {
+  const worktree = rows.find((row) => row.workspace?.kind === "worktree")?.workspace;
+  if (worktree !== undefined && worktree !== null) return worktree;
+  return rows.find((row) => row.workspace !== null)?.workspace ?? null;
+}
+
+export function groupRowsByTicket(rows: readonly ActivityRow[]): TicketGroup[] {
+  const buckets = new Map<string, ActivityRow[]>();
+  for (const row of sortRows(rows)) {
+    const key = formatTicketRef(row.ticketRef);
+    const existing = buckets.get(key);
+    if (existing !== undefined) {
+      existing.push(row);
+    } else {
+      buckets.set(key, [row]);
+    }
+  }
+  const groups: TicketGroup[] = [];
+  for (const [ticketRef, groupRows] of buckets) {
+    let runState: ActivityRunState = "ended";
+    let lastActivityAt = groupRows[0]?.lastActivityAt ?? "";
+    for (const row of groupRows) {
+      if (RUN_STATE_ORDER[row.runState] < RUN_STATE_ORDER[runState]) {
+        runState = row.runState;
+      }
+      if (row.lastActivityAt > lastActivityAt) {
+        lastActivityAt = row.lastActivityAt;
+      }
+    }
+    groups.push({
+      ticketRef,
+      rows: groupRows,
+      workspace: pickGroupWorkspace(groupRows),
+      runState,
+      lastActivityAt,
+    });
+  }
+  return groups.sort((left, right) => {
     const order = RUN_STATE_ORDER[left.runState] - RUN_STATE_ORDER[right.runState];
     if (order !== 0) return order;
     return right.lastActivityAt.localeCompare(left.lastActivityAt);
@@ -271,19 +687,22 @@ export function sortRows(rows: readonly ActivityRow[]): ActivityRow[] {
 export interface ActivitySummary {
   running: number;
   waitingPermission: number;
+  failed: number;
   ended: number;
 }
 
 export function summarizeRows(rows: readonly ActivityRow[]): ActivitySummary {
   let running = 0;
   let waitingPermission = 0;
+  let failed = 0;
   let ended = 0;
   for (const row of rows) {
     if (row.runState === "running") running += 1;
     else if (row.runState === "waiting_permission") waitingPermission += 1;
+    else if (row.runState === "failed") failed += 1;
     else ended += 1;
   }
-  return { running, waitingPermission, ended };
+  return { running, waitingPermission, failed, ended };
 }
 
 export function formatRelativeTime(at: string, nowMs: number): string {
@@ -320,6 +739,13 @@ export function latestActivity(recent: readonly Activity[]): Activity | undefine
   return latest;
 }
 
+export function formatRunStateBadge(row: ActivityRow): string {
+  if (row.runState === "waiting_permission") return `待授权 ${row.pendingPermissions}`;
+  if (row.runState === "failed") return "失败";
+  if (row.runState === "running") return "运行中";
+  return "已结束";
+}
+
 export function formatRunStateText(row: ActivityRow, nowMs: number): string {
   if (row.runState === "waiting_permission") {
     return `等待授权 · ${row.pendingPermissions} 项`;
@@ -328,10 +754,12 @@ export function formatRunStateText(row: ActivityRow, nowMs: number): string {
   if (row.runState === "ended") return "已结束";
   const latest = latestActivity(row.recent);
   if (latest === undefined) return "运行中，暂无可见步骤";
+  const label = activityDisplayLabel(latest);
+  const target = latest.summary.length > 0 ? ` · ${compactText(latest.summary, 140)}` : "";
   if (latest.outcome === "started") {
-    return `执行中 · ${categoryLabel(latest.category)}`;
+    return `正在${label}${target}`;
   }
-  return `最近：${categoryLabel(latest.category)} · ${formatRelativeTime(latest.at, nowMs)}`;
+  return `最近：${label}${target} · ${formatRelativeTime(latest.at, nowMs)}`;
 }
 
 export function formatObservationText(row: ActivityRow): string {
@@ -345,22 +773,24 @@ export function formatObservationText(row: ActivityRow): string {
 
 export function formatRowActionText(row: ActivityRow): string {
   if (row.runState === "waiting_permission") return "前往处理";
-  return "打开会话";
+  return "打开";
 }
 
 export function formatSummaryText(summary: ActivitySummary): string {
   const parts: string[] = [];
-  if (summary.running > 0) parts.push(`${summary.running} 运行中`);
   if (summary.waitingPermission > 0) parts.push(`${summary.waitingPermission} 待授权`);
-  if (parts.length === 0 && summary.ended > 0) parts.push(`${summary.ended} 已结束`);
-  return parts.length > 0 ? parts.join(" · ") : "暂无活跃协作";
+  if (summary.running > 0) parts.push(`${summary.running} 运行中`);
+  if (summary.failed > 0) parts.push(`${summary.failed} 失败`);
+  if (summary.ended > 0) parts.push(`${summary.ended} 已结束`);
+  return parts.length > 0 ? parts.join(" · ") : "暂无协作工单";
 }
 
-export function sanitizeActivity(activity: Activity): Activity {
-  return {
-    key: activity.key,
-    category: activity.category,
-    at: activity.at,
-    outcome: activity.outcome,
-  };
+export function formatPillLabel(summary: ActivitySummary, ticketCount: number): string {
+  const active: string[] = [];
+  if (summary.waitingPermission > 0) active.push(`${summary.waitingPermission} 待授权`);
+  if (summary.running > 0) active.push(`${summary.running} 运行中`);
+  if (summary.failed > 0 && active.length === 0) active.push(`${summary.failed} 失败`);
+  if (active.length > 0) return active.join(" · ");
+  if (ticketCount > 0) return `${ticketCount} 工单`;
+  return "协作";
 }

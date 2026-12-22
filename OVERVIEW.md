@@ -49,7 +49,7 @@ No separate accounts or API keys are required beyond the providers already confi
 
 - **Agent tools**: `route_delegate`, `route_resume`, `route_status`, `route_cleanup`.
 - **Server hooks**: `agent.open.before`, `agent.turn.before`, `agent.turn.after`, `agent.close.after`, `agent.archive.after`.
-- **Client UI**: Host settings screen (`Settings > Plugins > Model router`), composer selector (`路由指引`), and `/paseo-model-routing` slash command.
+- **Client UI**: Host settings screen (`Settings > Plugins > Model router`), composer selector (`路由指引`), `/paseo-model-routing` slash command, and a workspace Explorer sidebar panel (`Fusion 协作`) toggled from a composer pill or Command Center item.
 
 ### Host settings
 
