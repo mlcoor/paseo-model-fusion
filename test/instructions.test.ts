@@ -157,9 +157,7 @@ describe("buildOrchestratorInstructions", () => {
     assert.doesNotMatch(text, /主 checkout|main checkout|不受上限/i);
     assert.match(text, /refs\/heads\/<branch>/);
     assert.match(text, /origin\/<branch>/);
-    assert.match(text, /\.planning\/<PLAN_ID>\//);
-    assert.match(text, /planning-with-files-zh/);
-    assert.match(text, /4–5 张票/);
+    assert.doesNotMatch(text, /planning-with-files|PLAN_ID|PWF_PLAN_ROOT|progress\.md|4–5 张票/);
     assert.ok(text.includes(formatReportLimitText()));
   });
 });
