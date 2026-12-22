@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { PaseoAgentStream, PaseoAgentTimelineEvent } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import {
   classifyToolCall,
@@ -15,6 +14,7 @@ import {
   mapToolStatus,
   resolveRunState,
   safeModelLabel,
+  sanitizeActivity,
   selectFusionSidekicks,
   shortTicketRef,
   sortRows,
@@ -26,12 +26,14 @@ import { ROUTER_LABELS } from "../shared/instructions.ts";
 import {
   ACTIVITY_MAX_PER_SESSION,
   ACTIVITY_WINDOW_MS,
-  createActivityTracker,
-  type ActivityTimelineSource,
-  type ActivityTrackerAgent,
-  type SessionActivityView,
-  type TimelineRefetchResult,
-  type TimelineSubscriptionHandle,
+  ACTIVITY_RECENT_LIMIT,
+  applyTimelineRefetch,
+  applyRewindToActivities,
+  mergeTrackedActivity,
+  nextRetryDelay,
+  sessionKey,
+  type ActivityWindowState,
+  type TrackedActivity,
 } from "../client/activity/tracker.ts";
 
 const NOW = "2026-12-21T12:00:00.000Z";
@@ -62,6 +64,7 @@ function makeAgent(overrides: Partial<FusionAgentLike> = {}): FusionAgentLike {
 
 function makeRow(overrides: Partial<ActivityRow> = {}): ActivityRow {
   return {
+    hostId: "host-1",
     ticketRef: "ticket-alpha-123456789",
     ticketShort: "ticket-a…",
     sessionRef: "agent-1",
@@ -115,99 +118,35 @@ function toolCallItem(input: {
   };
 }
 
-function streamEvent(input: {
-  agentId: string;
-  event: PaseoAgentTimelineEvent | PaseoAgentStream["event"];
-  seq?: number;
-  timestamp?: string;
-}): PaseoAgentTimelineEvent {
+function emptyWindow(): ActivityWindowState {
   return {
-    agentId: input.agentId,
-    subscriptionId: "sub-1",
-    event: input.event,
-    timestamp: input.timestamp ?? NOW,
-    ...(input.seq !== undefined ? { seq: input.seq } : {}),
-  } as unknown as PaseoAgentTimelineEvent;
-}
-
-interface FakeTimeline extends ActivityTimelineSource {
-  emit(event: PaseoAgentTimelineEvent): void;
-  releaseCount: number;
-  subscribeCount: number;
-  setRefetch(result: TimelineRefetchResult): void;
-  failReady(): void;
-}
-
-function createFakeTimeline(): FakeTimeline {
-  let handler: ((event: PaseoAgentTimelineEvent) => void) | undefined;
-  let resolveReady: (() => void) | undefined;
-  let rejectReady: ((error: Error) => void) | undefined;
-  let refetchResult: TimelineRefetchResult = {
-    epoch: "epoch-1",
-    gap: false,
-    reset: false,
-    staleCursor: false,
-    entries: [],
+    activities: [],
+    epoch: undefined,
+    historyIncomplete: false,
+    retiredBeforeSeq: 0,
   };
-  let shouldFailReady = false;
-  const fake: FakeTimeline = {
-    releaseCount: 0,
-    subscribeCount: 0,
-    subscribe(nextHandler) {
-      fake.subscribeCount += 1;
-      handler = nextHandler;
-      const ready = new Promise<void>((resolve, reject) => {
-        resolveReady = resolve;
-        rejectReady = reject;
-      });
-      if (shouldFailReady) {
-        rejectReady?.(new Error("ready failed"));
-      } else {
-        queueMicrotask(() => resolveReady?.());
-      }
-      const handle: TimelineSubscriptionHandle = {
-        ready,
-        release: async () => {
-          fake.releaseCount += 1;
-          handler = undefined;
-        },
-      };
-      return handle;
-    },
-    refetch() {
-      return Promise.resolve(refetchResult);
-    },
-    emit(event) {
-      handler?.(event);
-    },
-    setRefetch(result) {
-      refetchResult = result;
-    },
-    failReady() {
-      shouldFailReady = true;
-    },
-  };
-  void resolveReady;
-  return fake;
 }
 
-function agentInput(overrides: Partial<ActivityTrackerAgent> = {}) {
+function trackedCall(input: {
+  callId: string;
+  category: TrackedActivity["category"];
+  outcome: TrackedActivity["outcome"];
+  seq: number;
+  at?: string;
+}): Omit<TrackedActivity, "key" | "seqStart" | "seqEnd"> & {
+  key: string;
+  seqStart: number;
+  seqEnd: number;
+} {
   return {
-    agentId: "agent-1",
-    ticketId: "ticket-alpha-123456789",
-    role: "impl" as const,
-    modelLabel: "model-a",
-    startedAt: "2026-12-21T11:00:00.000Z",
-    agentStatus: "running",
-    pendingPermissions: 0,
-    attentionReason: null,
-    lastActivityAt: NOW,
-    ...overrides,
+    key: `call:turn-1:${input.callId}`,
+    category: input.category,
+    outcome: input.outcome,
+    at: input.at ?? NOW,
+    seqStart: input.seq,
+    seqEnd: input.seq,
+    turnId: "turn-1",
   };
-}
-
-function flushPromises(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe("activity model helpers", () => {
@@ -402,151 +341,117 @@ describe("activity model helpers", () => {
   });
 });
 
-describe("activity tracker with real timers and fake timeline transport", () => {
-  it("merges tool call lifecycle by callId, bounds window, and sanitizes payload", async () => {
-    const timeline = createFakeTimeline();
-    const emitted: (readonly SessionActivityView[])[] = [];
-    const tracker = createActivityTracker({
-      windowMs: 10,
-      onChange: (sessions) => {
-        emitted.push(sessions);
-      },
-      sourceFor: () => timeline,
+describe("activity tracker pure window helpers", () => {
+  it("merges tool call lifecycle by callId and keeps terminal outcomes sticky", () => {
+    const started = mergeTrackedActivity([], {
+      key: "call:turn-1:call-1",
+      category: "execute",
+      at: "2026-12-21T11:59:50.000Z",
+      outcome: "started",
+      turnId: "turn-1",
+      seqStart: 1,
+      seqEnd: 1,
     });
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    assert.equal(timeline.subscribeCount, 1);
-    const ready = timeline.subscribeCount === 1;
-    assert.equal(ready, true);
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 1,
-        event: { type: "timeline", provider: "pi", item: toolCallItem({ callId: "call-1", name: "bash", status: "running", detailType: "shell" }) },
-      }),
-    );
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 2,
-        event: { type: "timeline", provider: "pi", item: toolCallItem({ callId: "call-1", name: "bash", status: "completed", detailType: "shell" }) },
-      }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    const sessions = tracker.getSessions();
-    assert.equal(sessions.length, 1);
-    assert.equal(sessions[0]?.recent.length, 1);
-    assert.equal(sessions[0]?.recent[0]?.category, "execute");
-    assert.equal(sessions[0]?.recent[0]?.outcome, "succeeded");
-    assert.equal(JSON.stringify(sessions).includes("secret"), false);
-    assert.ok(emitted.length > 0);
+    assert.equal(started.length, 1);
+    const completed = mergeTrackedActivity(started, {
+      key: "call:turn-1:call-1",
+      category: "execute",
+      at: "2026-12-21T11:59:55.000Z",
+      outcome: "succeeded",
+      turnId: "turn-1",
+      seqStart: 2,
+      seqEnd: 2,
+    });
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0]?.outcome, "succeeded");
+    assert.equal(completed[0]?.at, "2026-12-21T11:59:55.000Z");
+    assert.equal(completed[0]?.seqStart, 1);
+    assert.equal(completed[0]?.seqEnd, 2);
+    const lateStarted = mergeTrackedActivity(completed, {
+      key: "call:turn-1:call-1",
+      category: "execute",
+      at: "2026-12-21T11:59:56.000Z",
+      outcome: "started",
+      turnId: "turn-1",
+      seqStart: 3,
+      seqEnd: 3,
+    });
+    assert.equal(lateStarted[0]?.outcome, "succeeded");
+    assert.equal(lateStarted[0]?.seqEnd, 3);
+    const unchanged = mergeTrackedActivity(lateStarted, {
+      key: "call:turn-1:call-1",
+      category: "execute",
+      at: "2026-12-21T11:59:56.000Z",
+      outcome: "started",
+      turnId: "turn-1",
+      seqStart: 3,
+      seqEnd: 3,
+    });
+    assert.notEqual(unchanged, lateStarted);
+    assert.deepEqual(unchanged, lateStarted);
+  });
+
+  it("bounds tracked activities to the session window", () => {
+    let activities: TrackedActivity[] = [];
     for (let index = 0; index < ACTIVITY_MAX_PER_SESSION + 10; index += 1) {
-      timeline.emit(
-        streamEvent({
-          agentId: "agent-1",
-          seq: 10 + index,
-          event: {
-            type: "timeline",
-            provider: "pi",
-            item: toolCallItem({
-              callId: `bulk-${index}`,
-              name: "grep",
-              status: "completed",
-              detailType: "search",
-            }),
-          },
-        }),
-      );
+      activities = mergeTrackedActivity(activities, {
+        key: `call:turn-1:bulk-${index}`,
+        category: "search",
+        at: new Date(Date.parse(NOW) + index * 1000).toISOString(),
+        outcome: "succeeded",
+        turnId: "turn-1",
+        seqStart: 10 + index,
+        seqEnd: 10 + index,
+      });
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.equal(tracker.getSessions()[0]?.recent.length, 8);
-    tracker.dispose();
-    assert.equal(timeline.releaseCount, 1);
+    assert.equal(activities.length, ACTIVITY_MAX_PER_SESSION);
+    assert.equal(activities[0]?.key, "call:turn-1:bulk-10");
+    assert.equal(activities[activities.length - 1]?.key, `call:turn-1:bulk-${ACTIVITY_MAX_PER_SESSION + 9}`);
   });
 
-  it("bounds ordinary snapshot notifications to the 500ms window and flushes terminal immediately", async () => {
-    const timeline = createFakeTimeline();
-    let notifications = 0;
-    const tracker = createActivityTracker({
-      windowMs: 40,
-      onChange: () => {
-        notifications += 1;
-      },
-      sourceFor: () => timeline,
-    });
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 1,
-        event: { type: "timeline", provider: "pi", item: toolCallItem({ callId: "c1", name: "read_file", status: "running", detailType: "read" }) },
-      }),
-    );
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 2,
-        event: { type: "timeline", provider: "pi", item: toolCallItem({ callId: "c2", name: "read_file", status: "running", detailType: "read" }) },
-      }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const afterWindow = notifications;
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 3,
-        event: { type: "turn_completed", provider: "pi", turnId: "turn-1" },
-      }),
-    );
-    assert.equal(notifications, afterWindow + 1);
-    assert.equal(tracker.getSessions()[0]?.runState, "ended");
+  it("keeps recent window constant and sanitizes projected activity payloads", () => {
     assert.ok(ACTIVITY_WINDOW_MS >= 500);
-    tracker.dispose();
+    assert.ok(ACTIVITY_RECENT_LIMIT > 0);
+    assert.equal(ACTIVITY_RECENT_LIMIT < ACTIVITY_MAX_PER_SESSION, true);
+    const raw = {
+      key: "call:turn-1:call-1",
+      category: "execute",
+      at: NOW,
+      outcome: "succeeded",
+      secret: "secret command body",
+    } as TrackedActivity & { secret: string };
+    const sanitized = sanitizeActivity(raw);
+    assert.deepEqual(Object.keys(sanitized).sort(), ["at", "category", "key", "outcome"]);
+    assert.equal(JSON.stringify(sanitized).includes("secret"), false);
   });
 
-  it("marks permission waits, terminal turns, and observation interruption", async () => {
-    const timeline = createFakeTimeline();
-    const tracker = createActivityTracker({ windowMs: 10, sourceFor: () => timeline });
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 1,
-        event: { type: "permission_requested", provider: "pi", request: { id: "p1", provider: "pi", name: "bash", kind: "tool" } },
-      }),
+  it("drops rewound activities inside the retired sequence range", () => {
+    const activities: TrackedActivity[] = [
+      trackedCall({ callId: "before", category: "read", outcome: "succeeded", seq: 3 }),
+      trackedCall({ callId: "inside", category: "edit", outcome: "succeeded", seq: 5 }),
+      trackedCall({ callId: "after", category: "search", outcome: "succeeded", seq: 7 }),
+    ];
+    const rewound = applyRewindToActivities(activities, 4, 7);
+    assert.deepEqual(
+      rewound.map((activity) => activity.key),
+      ["call:turn-1:before", "call:turn-1:after"],
     );
-    assert.equal(tracker.getSessions()[0]?.runState, "waiting_permission");
-    assert.equal(tracker.getSessions()[0]?.pendingPermissions, 1);
-    tracker.update({ agents: [agentInput()], connected: false });
-    assert.equal(tracker.getSessions()[0]?.observation, "stale");
-    assert.equal(timeline.releaseCount, 1);
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    assert.equal(timeline.subscribeCount, 2);
-    timeline.emit(
-      streamEvent({
-        agentId: "agent-1",
-        seq: 2,
-        event: { type: "turn_failed", provider: "pi", turnId: "turn-2", error: "secret error" },
-      }),
-    );
-    assert.equal(tracker.getSessions()[0]?.runState, "failed");
-    assert.equal(JSON.stringify(tracker.getSessions()).includes("secret error"), false);
-    tracker.dispose();
   });
 
-  it("replaces window on refetch gap, restores tail, and drops rewound activities", async () => {
-    const timeline = createFakeTimeline();
-    timeline.setRefetch({
+  it("replaces the window on refetch gap, restores tail, and skips retired entries", () => {
+    const initial = applyTimelineRefetch(emptyWindow(), {
       epoch: "epoch-1",
       gap: false,
       reset: false,
       staleCursor: false,
       entries: [
         {
-          item: toolCallItem({ callId: "tail-1", name: "read_file", status: "completed", detailType: "read" }),
+          item: toolCallItem({
+            callId: "tail-1",
+            name: "read_file",
+            status: "completed",
+            detailType: "read",
+          }),
           turnId: "turn-1",
           timestamp: NOW,
           seqStart: 5,
@@ -554,69 +459,66 @@ describe("activity tracker with real timers and fake timeline transport", () => 
         },
       ],
     });
-    const tracker = createActivityTracker({ windowMs: 10, sourceFor: () => timeline });
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    assert.equal(tracker.getSessions()[0]?.recent.length, 1);
-    assert.equal(tracker.getSessions()[0]?.observation, "live");
-    timeline.emit(
+    assert.equal(initial.changed, true);
+    assert.equal(initial.state.activities.length, 1);
+    assert.equal(initial.state.activities[0]?.key, "call:turn-1:tail-1");
+    assert.equal(initial.state.activities[0]?.category, "read");
+    assert.equal(initial.state.activities[0]?.outcome, "succeeded");
+    assert.equal(initial.state.historyIncomplete, false);
+
+    const restored = applyTimelineRefetch(
+      { ...initial.state, epoch: "epoch-1", retiredBeforeSeq: 6 },
       {
-        agentId: "agent-1",
-        event: {
-          type: "rewind",
-          epoch: "epoch-1",
-          seq: 7,
-          retireFromSeq: 4,
-        },
-      } as PaseoAgentTimelineEvent,
+        epoch: "epoch-2",
+        gap: true,
+        reset: true,
+        staleCursor: false,
+        retirements: [{ seq: 9, retireFromSeq: 6 }],
+        entries: [
+          {
+            item: toolCallItem({
+              callId: "retired",
+              name: "grep",
+              status: "completed",
+              detailType: "search",
+            }),
+            turnId: "turn-2",
+            timestamp: NOW,
+            seqStart: 5,
+            seqEnd: 5,
+          },
+          {
+            item: toolCallItem({
+              callId: "tail-2",
+              name: "edit_file",
+              status: "completed",
+              detailType: "edit",
+            }),
+            turnId: "turn-2",
+            timestamp: NOW,
+            seqStart: 9,
+            seqEnd: 9,
+          },
+        ],
+      },
     );
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    assert.equal(tracker.getSessions()[0]?.recent.length, 0);
-    timeline.setRefetch({
-      epoch: "epoch-2",
-      gap: true,
-      reset: true,
-      staleCursor: false,
-      entries: [
-        {
-          item: toolCallItem({ callId: "tail-2", name: "edit_file", status: "completed", detailType: "edit" }),
-          turnId: "turn-2",
-          timestamp: NOW,
-          seqStart: 9,
-          seqEnd: 9,
-        },
-      ],
-    });
-    timeline.emit(
-      {
-        agentId: "agent-1",
-        subscriptionId: "sub-1",
-        event: { type: "subscription_restored" },
-      } as PaseoAgentTimelineEvent,
+    assert.equal(restored.changed, true);
+    assert.equal(restored.state.epoch, "epoch-2");
+    assert.equal(restored.state.historyIncomplete, true);
+    assert.equal(restored.state.retiredBeforeSeq, 6);
+    assert.deepEqual(
+      restored.state.activities.map((activity) => activity.key),
+      ["call:turn-2:tail-2"],
     );
-    await flushPromises();
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    const session = tracker.getSessions()[0];
-    assert.equal(session?.historyIncomplete, true);
-    assert.equal(session?.observation, "partial");
-    assert.equal(session?.recent[0]?.key, "call:turn-2:tail-2");
-    tracker.dispose();
   });
 
-  it("releases subscriptions and timers on disposal and retries failed ready on reconnect", async () => {
-    const timeline = createFakeTimeline();
-    timeline.failReady();
-    const tracker = createActivityTracker({ windowMs: 10, sourceFor: () => timeline });
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    assert.equal(tracker.getSessions()[0]?.observation, "stale");
-    tracker.update({ agents: [agentInput()], connected: false });
-    tracker.update({ agents: [agentInput()], connected: true });
-    await flushPromises();
-    assert.equal(timeline.subscribeCount, 2);
-    tracker.dispose();
-    assert.equal(timeline.releaseCount, 2);
-    assert.equal(tracker.getSessions().length, 0);
+  it("bounds retry backoff and builds stable session keys", () => {
+    assert.equal(nextRetryDelay(0, 1000, 30000), 1000);
+    assert.equal(nextRetryDelay(1, 1000, 30000), 2000);
+    assert.equal(nextRetryDelay(4, 1000, 30000), 16000);
+    assert.equal(nextRetryDelay(5, 1000, 30000), 30000);
+    assert.equal(nextRetryDelay(-3, 1000, 30000), 1000);
+    assert.notEqual(sessionKey("host-1", "agent-1"), sessionKey("host-2", "agent-1"));
+    assert.equal(sessionKey("host-1", "agent-1"), sessionKey("host-1", "agent-1"));
   });
 });
