@@ -2,15 +2,17 @@ import { defineAgentTool } from "@getpaseo/plugin/server";
 import type {
   AgentToolContext,
   AgentToolDefinition,
+  AgentToolResult,
   PluginSettings,
 } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   deleteMergedBranch,
   findWorktreeByDirectory,
   inspectWorktreeForCleanup,
   readWorktreeEntries,
-} from "./cleanup";
+} from "./cleanup.ts";
 import {
   assertCanResume,
   assertDelegateGate,
@@ -22,8 +24,9 @@ import {
   resolveUpgradeProfile,
   shouldEnforceWorktreeReviewCap,
   transitionTicketStatus,
-} from "./policy";
-import { buildDelegatedPrompt } from "./prompts";
+} from "./policy.ts";
+import { buildDelegatedPrompt } from "./prompts.ts";
+import type { FusionService } from "./fusion.ts";
 import {
   buildRoleCandidates,
   evaluateProfileAvailability,
@@ -31,20 +34,44 @@ import {
   profileKey,
   type ProviderSnapshotLike,
   type ProviderUsageListLike,
-} from "../shared/quota";
+} from "../shared/quota.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
-import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { resolveCollaborationModeFromMetadata, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import type { RouterCollaborationMode } from "../shared/settings.ts";
 import type { RouterStateStore } from "./state-store";
-import { ROUTER_LABELS, ROUTER_ROLES } from "./types";
-import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types";
+import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
+import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types.ts";
 import type { RouterPaseoAccessor } from "./watchdog";
 
 type RouterPaseo = AgentToolContext["paseo"];
 type WorkspaceHandle = ReturnType<RouterPaseo["workspaces"]["ref"]>;
 
+interface CleanupChecks {
+  ticketExists: boolean;
+  workspaceIdPresent: boolean;
+  noActiveRuns: boolean;
+  noBusyAgents: boolean;
+  branch: string;
+  mergedInto: string;
+  clean: true;
+}
+
+interface CleanupCompletion {
+  ticketId: string;
+  workspaceId: string;
+  branch: string;
+  directory: string;
+  targetBranch: string;
+  dryRun: false;
+  checks: CleanupChecks;
+  branchDeleted: boolean;
+  warnings: string[];
+}
+
 export interface RouterToolDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
   stateStore: RouterStateStore;
+  fusionService?: FusionService;
   paseoAccessor: RouterPaseoAccessor;
   ensureReconciled: (paseo: RouterPaseo) => Promise<void>;
 }
@@ -57,14 +84,16 @@ async function rollbackCreatedResources(
   paseo: RouterPaseo,
   created: { agentId?: string; workspaceId?: string },
   message: string,
-): Promise<string> {
+): Promise<{ text: string; failed: boolean }> {
   let text = message;
+  let failed = false;
   if (created.agentId !== undefined) {
     try {
       await paseo.agents.ref(created.agentId).archive();
     } catch (error) {
       console.error("paseo-model-router agent rollback failed", error);
       text = `${text}（回滚新建 agent ${created.agentId} 失败，请手动清理）`;
+      failed = true;
     }
   }
   if (created.workspaceId !== undefined) {
@@ -74,9 +103,10 @@ async function rollbackCreatedResources(
     } catch (error) {
       console.error("paseo-model-router workspace rollback failed", error);
       text = `${text}（回滚新工作区 ${created.workspaceId} 失败，请手动清理）`;
+      failed = true;
     }
   }
-  return text;
+  return { text, failed };
 }
 
 async function readSettings(settings: PluginSettings<RouterSettingsSchema>): Promise<RouterSettings> {
@@ -94,11 +124,16 @@ function toAgentConfig(profile: RoleProfile) {
   };
 }
 
-function routerTags(ticketId: string, role: RouterRole): Record<string, string> {
+function routerTags(
+  ticketId: string,
+  role: RouterRole,
+  mode: RouterCollaborationMode,
+): Record<string, string> {
   return {
     [ROUTER_LABELS.delegated]: "true",
     [ROUTER_LABELS.ticket]: ticketId,
     [ROUTER_LABELS.role]: role,
+    [ROUTER_LABELS.collaborationMode]: mode,
   };
 }
 
@@ -121,10 +156,11 @@ interface CreateRouterAgentInput {
   prompt: string;
   profile: RoleProfile;
   workspaceId: string;
+  collaborationMode: RouterCollaborationMode;
 }
 
 async function createRouterAgent(input: CreateRouterAgentInput): Promise<string> {
-  const tags = routerTags(input.ticketId, input.role);
+  const tags = routerTags(input.ticketId, input.role, input.collaborationMode);
   // Use workspace-scoped create so the SDK includes placement.workspaceId;
   // paseo.agents.create omits workspaceId and lets daemon bind to parent's workspace.
   const handle = await input.paseo.workspaces.ref(input.workspaceId).agents.create({
@@ -163,6 +199,95 @@ function readCachedSlot<T>(
   if (cached === undefined || cached.value === undefined) return undefined;
   if (Date.now() - cached.at >= PROVIDER_AVAILABILITY_TTL_MS) return undefined;
   return cached.value;
+}
+
+async function deleteFusionRecordAfterCleanup(input: {
+  fusionService: FusionService | undefined;
+  ticketId: string;
+}): Promise<{ kind: "deleted" } | { kind: "failed"; message: string }> {
+  if (input.fusionService === undefined) return { kind: "deleted" };
+  try {
+    await input.fusionService.deleteTicket(input.ticketId);
+    return { kind: "deleted" };
+  } catch (error) {
+    console.error("paseo-model-router fusion cleanup delete failed", error);
+    return { kind: "failed", message: errorMessage(error) };
+  }
+}
+
+async function completeFusionOnlyCleanup(input: {
+  fusionService: FusionService | undefined;
+  ticket: TicketRecord;
+  dryRun: boolean;
+}): Promise<AgentToolResult> {
+  if (input.dryRun) {
+    return {
+      text: JSON.stringify({
+        ticketId: input.ticket.ticketId,
+        workspaceId: input.ticket.workspaceId ?? "(cleaned)",
+        branch: input.ticket.branchName ?? "(unknown)",
+        directory: "(cleaned)",
+        targetBranch: "(cleaned)",
+        dryRun: true,
+        checks: {
+          ticketExists: true,
+          workspaceIdPresent: false,
+          noActiveRuns: true,
+          noBusyAgents: true,
+          branch: input.ticket.branchName ?? "(unknown)",
+          mergedInto: "(cleaned)",
+          clean: true,
+        },
+        branchDeleted: true,
+        warnings: ["工作区与主路由已清理，本次仅检查，未删除协作记录"],
+        retry: "fusion_only",
+        collaborationDeleted: false,
+      }),
+    };
+  }
+  const completion: CleanupCompletion = {
+    ticketId: input.ticket.ticketId,
+    workspaceId: input.ticket.workspaceId ?? "(cleaned)",
+    branch: input.ticket.branchName ?? "(unknown)",
+    directory: "(cleaned)",
+    targetBranch: "(cleaned)",
+    dryRun: false,
+    checks: {
+      ticketExists: true,
+      workspaceIdPresent: false,
+      noActiveRuns: true,
+      noBusyAgents: true,
+      branch: input.ticket.branchName ?? "(unknown)",
+      mergedInto: "(cleaned)",
+      clean: true,
+    },
+    branchDeleted: true,
+    warnings: ["工作区与主路由已清理，本次仅删除协作记录"],
+  };
+  const fusion = await deleteFusionRecordAfterCleanup({
+    fusionService: input.fusionService,
+    ticketId: input.ticket.ticketId,
+  });
+  if (fusion.kind === "failed") {
+    return {
+      isError: true,
+      text: JSON.stringify({
+        ...completion,
+        partialSuccess: true,
+        retry: "fusion_only",
+        collaborationDeleted: false,
+        error: `工作区与主路由已清理，但协作记录删除失败：${fusion.message}；可原样重试 route_cleanup，仅重试删除协作记录。`,
+      }),
+    };
+  }
+  return {
+    text: JSON.stringify({
+      ...completion,
+      partialSuccess: true,
+      retry: "none",
+      collaborationDeleted: true,
+    }),
+  };
 }
 
 function loadCachedSlot<T>(
@@ -226,6 +351,7 @@ interface CreateAgentWithFallbackInput {
   candidates: readonly RoleProfile[];
   minRemainingQuotaPct: number;
   priorTried: readonly RoleProfile[];
+  collaborationMode: RouterCollaborationMode;
   fallbackReasonHint?: string;
 }
 
@@ -278,6 +404,7 @@ async function createAgentWithFallback(
       prompt: input.prompt,
       profile,
       workspaceId: input.workspaceId,
+      collaborationMode: input.collaborationMode,
     });
     const triedProfiles = uniqueProfiles(input.priorTried);
     const fallbackUsed = triedProfiles.length > 0;
@@ -314,6 +441,7 @@ async function createAgentWithFallback(
         prompt: input.prompt,
         profile,
         workspaceId: input.workspaceId,
+        collaborationMode: input.collaborationMode,
       });
       const triedProfiles = uniqueProfiles([
         ...input.priorTried,
@@ -438,6 +566,37 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
     .describe("Role that selects the provider, model, mode, and concurrency limit.");
   const ticketIdSchema = z.string().min(1).describe("Ticket identifier.");
 
+  const prepareTicketSession = async (input: {
+    ticketId: string;
+    role: RouterRole;
+    workspaceId: string;
+    parentAgentId: string;
+    settings: RouterSettings;
+    metadata: Readonly<Record<string, unknown>>;
+    hasRouteTicket: boolean;
+  }): Promise<{ mode: RouterCollaborationMode; reservationId?: string }> => {
+    if (deps.fusionService === undefined) {
+      return {
+        mode: input.hasRouteTicket
+          ? "classic"
+          : resolveCollaborationModeFromMetadata(input.settings.collaborationMode, input.metadata),
+      };
+    }
+    const reservationId = randomUUID();
+    const reserved = await deps.fusionService.reserveSession({
+      ticketId: input.ticketId,
+      role: input.role,
+      reservationId,
+      workspaceId: input.workspaceId,
+      parentAgentId: input.parentAgentId,
+      now: new Date().toISOString(),
+      defaultMode: input.settings.collaborationMode,
+      sourceMetadata: input.metadata,
+      hasRouteTicket: input.hasRouteTicket,
+    });
+    return { mode: reserved.record.mode, reservationId };
+  };
+
   const routeDelegateTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.delegate,
     title: "Delegate ticket",
@@ -478,6 +637,12 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
       deps.paseoAccessor.set(context.paseo);
       let newWorkspaceId: string | undefined;
       let newAgentId: string | undefined;
+      let reservation:
+        | {
+            ticketId: string;
+            reservationId: string;
+          }
+        | undefined;
       try {
         return await runExclusive(async () => {
           await deps.ensureReconciled(context.paseo);
@@ -540,9 +705,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const branchName = input.branchName ?? existingTicket?.branchName;
           const now = new Date().toISOString();
 
-          let workspaceId: string;
+          let plannedWorkspaceId: string | undefined = targetWorkspaceId;
+          let newWorkspaceHandle: Awaited<ReturnType<RouterPaseo["workspaces"]["create"]>> | undefined;
           if (input.role === "impl" && targetWorkspaceId === undefined) {
-            const handle = await context.paseo.workspaces.create({
+            newWorkspaceHandle = await context.paseo.workspaces.create({
               source: {
                 kind: "worktree",
                 cwd: input.sourceCwd ?? context.agent.cwd,
@@ -553,13 +719,31 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               background: true,
               title,
             });
-            workspaceId = handle.id;
-            newWorkspaceId = handle.id;
+            plannedWorkspaceId = newWorkspaceHandle.id;
+            newWorkspaceId = newWorkspaceHandle.id;
           } else {
             if (targetWorkspaceId === undefined) {
               throw new Error("缺少可用工作区，无法创建子会话");
             }
-            workspaceId = targetWorkspaceId;
+            plannedWorkspaceId = targetWorkspaceId;
+          }
+
+          const prepared = await prepareTicketSession({
+            ticketId: input.ticketId,
+            role: input.role,
+            workspaceId: plannedWorkspaceId,
+            parentAgentId: context.agent.id,
+            settings,
+            metadata: context.agent.metadata,
+            hasRouteTicket: existingTicket !== undefined,
+          });
+          const collaborationMode = prepared.mode;
+          const reservationId = prepared.reservationId;
+          if (reservationId !== undefined) {
+            reservation = {
+              ticketId: input.ticketId,
+              reservationId,
+            };
           }
 
           const prompt = buildDelegatedPrompt({
@@ -578,10 +762,11 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             role: input.role,
             title: agentTitle,
             prompt,
-            workspaceId,
+            workspaceId: plannedWorkspaceId,
             candidates: candidatePlan.candidates,
             minRemainingQuotaPct: settings.limits.minRemainingQuotaPct,
             priorTried: candidatePlan.priorTried,
+            collaborationMode,
             ...(candidatePlan.fallbackReasonHint !== undefined
               ? { fallbackReasonHint: candidatePlan.fallbackReasonHint }
               : {}),
@@ -593,7 +778,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             agentId,
             role: input.role,
             profile: created.profile,
-            workspaceId,
+            workspaceId: plannedWorkspaceId,
             createdAt: now,
             consecutiveFailures: 0,
             fallbackUsed: created.fallbackUsed,
@@ -606,7 +791,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             ticketId: input.ticketId,
             role: input.role,
             agentId,
-            workspaceId,
+            workspaceId: plannedWorkspaceId,
             parentAgentId: context.agent.id,
             startedAt: now,
             lastActivityAt: now,
@@ -616,7 +801,8 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           const updatedTicket = await deps.stateStore.update((state) => {
             const current = state.tickets[input.ticketId] ?? existingTicket;
             const ticketWorkspaceId =
-              current?.workspaceId ?? (input.role === "impl" ? workspaceId : undefined);
+              current?.workspaceId ??
+              (input.role === "impl" ? plannedWorkspaceId : undefined);
             const nextReviewRounds =
               countsTowardWorktreeCap ? (current?.reviewRounds ?? 0) + 1 : (current?.reviewRounds ?? 0);
             const ticket: TicketRecord = {
@@ -640,27 +826,87 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             state.activeRuns[agentId] = run;
             return ticket;
           });
+          newAgentId = undefined;
+          newWorkspaceId = undefined;
+          reservation = undefined;
+          let bindingWarning: string | undefined;
+          if (deps.fusionService !== undefined && reservationId !== undefined) {
+            try {
+              await deps.fusionService.bindSession({
+                ticketId: input.ticketId,
+                role: input.role,
+                agentId,
+                workspaceId: plannedWorkspaceId,
+                profile: created.profile,
+                parentAgentId: context.agent.id,
+                now,
+                defaultMode: settings.collaborationMode,
+                sourceMetadata: context.agent.metadata,
+                creationId: reservationId,
+                hasRouteTicket: existingTicket !== undefined,
+              });
+            } catch (error) {
+              const reason = `协作绑定失败：${errorMessage(error)}`;
+              bindingWarning = `已派发但协作冻结：${reason}`;
+              console.error("paseo-model-router fusion bind failed after route commit", error);
+              try {
+                await deps.fusionService.freezeTicket({
+                  ticketId: input.ticketId,
+                  reason,
+                  now: new Date().toISOString(),
+                });
+              } catch (freezeError) {
+                console.error(
+                  "paseo-model-router fusion freeze failed after bind failure",
+                  freezeError,
+                );
+                bindingWarning = `${bindingWarning}；协作冻结状态写入失败，请人工核对`;
+              }
+            }
+          }
           return {
             text: JSON.stringify({
               ticketId: input.ticketId,
               role: input.role,
               agentId,
-              workspaceId,
+              workspaceId: plannedWorkspaceId,
               profile: created.profile,
+              collaborationMode,
               fallbackUsed: created.fallbackUsed,
               ...(created.fallbackReason !== undefined
                 ? { fallbackReason: created.fallbackReason }
                 : {}),
               ...(countsTowardWorktreeCap ? { reviewRounds: updatedTicket.reviewRounds } : {}),
+              ...(bindingWarning !== undefined
+                ? { collaborationFrozen: true, warning: bindingWarning }
+                : {}),
             }),
           };
         });
       } catch (error) {
-        const text = await rollbackCreatedResources(
+        const rollback = await rollbackCreatedResources(
           context.paseo,
           { agentId: newAgentId, workspaceId: newWorkspaceId },
           errorMessage(error),
         );
+        let text = rollback.text;
+        if (reservation !== undefined && deps.fusionService !== undefined && !rollback.failed) {
+          try {
+            await deps.fusionService.abandonReservation({
+              ticketId: reservation.ticketId,
+              reservationId: reservation.reservationId,
+              now: new Date().toISOString(),
+            });
+          } catch (abandonError) {
+            console.error(
+              "paseo-model-router fusion reservation abandon failed",
+              abandonError,
+            );
+            text = `${text}（协作预留 ${reservation.reservationId} 未能撤销，已保留待核对）`;
+          }
+        } else if (reservation !== undefined && rollback.failed) {
+          text = `${text}（协作预留 ${reservation.reservationId} 保留待核对，避免盲重试）`;
+        }
         return { isError: true, text };
       }
     },
@@ -780,6 +1026,16 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           await deps.ensureReconciled(context.paseo);
           const ticket = await deps.stateStore.getTicket(input.ticketId);
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+          if (ticket.cleanedAt !== undefined) {
+            if (ticket.parentAgentId !== context.agent.id) {
+              throw new Error(`工单 ${input.ticketId} 已完成清理，仅所属主控可重试删除协作记录`);
+            }
+            return completeFusionOnlyCleanup({
+              fusionService: deps.fusionService,
+              ticket,
+              dryRun: input.dryRun,
+            });
+          }
           const workspaceId = ticket.workspaceId;
           if (workspaceId === undefined) {
             throw new Error(`工单 ${input.ticketId} 缺少 workspaceId，无法回收`);
@@ -852,30 +1108,47 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           );
           const warnings = branchResult.warning !== undefined ? [branchResult.warning] : [];
           const now = new Date().toISOString();
-          await deps.stateStore.update((state) => {
+          const cleanedTicket = await deps.stateStore.update((state) => {
             const current = state.tickets[input.ticketId];
             if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
             const { workspaceId: _cleared, ...rest } = current;
-            state.tickets[input.ticketId] = {
+            const next: TicketRecord = {
               ...rest,
               status: transitionTicketStatus(current.status, "cleaned_up", false),
               updatedAt: now,
               cleanedAt: now,
             };
+            state.tickets[input.ticketId] = next;
+            return next;
           });
-          return {
-            text: JSON.stringify({
-              ticketId: input.ticketId,
-              workspaceId,
-              branch: inspection.branch,
-              directory,
-              targetBranch: input.targetBranch,
-              dryRun: false,
-              checks,
-              branchDeleted: branchResult.deleted,
-              warnings,
-            }),
+          const fusion = await deleteFusionRecordAfterCleanup({
+            fusionService: deps.fusionService,
+            ticketId: input.ticketId,
+          });
+          const completion = {
+            ticketId: input.ticketId,
+            workspaceId,
+            branch: inspection.branch,
+            directory,
+            targetBranch: input.targetBranch,
+            dryRun: false,
+            checks,
+            branchDeleted: branchResult.deleted,
+            warnings,
+            partialSuccess: fusion.kind === "failed",
+            retry: fusion.kind === "failed" ? "fusion_only" : "none",
+            collaborationDeleted: fusion.kind !== "failed",
           };
+          if (fusion.kind === "failed") {
+            return {
+              isError: true,
+              text: JSON.stringify({
+                ...completion,
+                error: `工作区与主路由已清理（工单 ${cleanedTicket.ticketId}），但协作记录删除失败：${fusion.message}；可原样重试 route_cleanup，仅重试删除协作记录。`,
+              }),
+            };
+          }
+          return { text: JSON.stringify(completion) };
         });
       } catch (error) {
         return { isError: true, text: errorMessage(error) };
