@@ -423,7 +423,7 @@ export function registerRouterHooks(
           await forwardTurnNotice(
             context.paseo,
             run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已完成。${body}`,
+            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）本轮已完成。整票验收后请调用 ${ROUTER_TOOL_NAMES.cleanup} 回收资源。${body}`,
           );
         }
         return;

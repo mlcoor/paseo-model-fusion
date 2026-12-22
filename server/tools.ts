@@ -8,6 +8,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  assertSessionCleanupSafe,
   deleteMergedBranch,
   findWorktreeByDirectory,
   inspectWorktreeForCleanup,
@@ -229,11 +230,56 @@ async function deleteFusionRecordAfterCleanup(input: {
   }
 }
 
+async function markCleaned(stateStore: RouterStateStore, ticketId: string) {
+  const now = new Date().toISOString();
+  return stateStore.update((state) => {
+    const current = state.tickets[ticketId];
+    if (current === undefined) throw new Error(`工单不存在：${ticketId}`);
+    const { workspaceId: _cleared, ...rest } = current;
+    const next: TicketRecord = {
+      ...rest,
+      status: transitionTicketStatus(current.status, "cleaned_up", false),
+      updatedAt: now,
+      cleanedAt: now,
+    };
+    state.tickets[ticketId] = next;
+    return next;
+  });
+}
+
+async function cleanupSharedSessions(
+  ticket: TicketRecord,
+  context: AgentToolContext,
+  deps: RouterToolDependencies,
+  dryRun: boolean,
+): Promise<AgentToolResult> {
+  const pending: string[] = [];
+  for (const session of Object.values(ticket.sessions)) {
+    const handle = context.paseo.agents.ref(session.agentId);
+    const current = await handle.refresh();
+    if (!current) throw new Error(`无法核验子会话 ${session.agentId}`);
+    const agent = current.agent;
+    if (agent.archivedAt) continue;
+    assertSessionCleanupSafe(ticket.ticketId, context.agent.id, session, agent);
+    pending.push(session.agentId);
+  }
+  const result = { ticketId: ticket.ticketId, dryRun, sessionsOnly: true, agentIds: pending, branchDeleted: false };
+  if (dryRun) return { text: JSON.stringify(result) };
+  for (const id of pending) await context.paseo.agents.ref(id).archive();
+  await markCleaned(deps.stateStore, ticket.ticketId);
+  const fusion = await deleteFusionRecordAfterCleanup({ fusionService: deps.fusionService, ticketId: ticket.ticketId });
+  if (fusion.kind === "failed") {
+    return { isError: true, text: JSON.stringify({ ...result, retry: "fusion_only", error: fusion.message }) };
+  }
+  return { text: JSON.stringify({ ...result, collaborationDeleted: true }) };
+}
+
 async function completeFusionOnlyCleanup(input: {
   fusionService: FusionService | undefined;
   ticket: TicketRecord;
   dryRun: boolean;
 }): Promise<AgentToolResult> {
+  const hadBranch = Object.values(input.ticket.sessions).some((session) => session.role === "impl");
   if (input.dryRun) {
     return {
       text: JSON.stringify({
@@ -252,8 +298,8 @@ async function completeFusionOnlyCleanup(input: {
           mergedInto: "(cleaned)",
           clean: true,
         },
-        branchDeleted: true,
-        warnings: ["工作区与主路由已清理，本次仅检查，未删除协作记录"],
+        branchDeleted: hadBranch,
+        warnings: ["工单资源已回收，本次仅检查，未删除协作记录"],
         retry: "fusion_only",
         collaborationDeleted: false,
       }),
@@ -275,8 +321,8 @@ async function completeFusionOnlyCleanup(input: {
       mergedInto: "(cleaned)",
       clean: true,
     },
-    branchDeleted: true,
-    warnings: ["工作区与主路由已清理，本次仅删除协作记录"],
+    branchDeleted: hadBranch,
+    warnings: ["工单资源已回收，本次仅删除协作记录"],
   };
   const fusion = await deleteFusionRecordAfterCleanup({
     fusionService: input.fusionService,
@@ -290,7 +336,7 @@ async function completeFusionOnlyCleanup(input: {
         partialSuccess: true,
         retry: "fusion_only",
         collaborationDeleted: false,
-        error: `工作区与主路由已清理，但协作记录删除失败：${fusion.message}；可原样重试 route_cleanup，仅重试删除协作记录。`,
+        error: `工单资源已回收，但协作记录删除失败：${fusion.message}；可原样重试 route_cleanup，仅重试删除协作记录。`,
       }),
     };
   }
@@ -1040,7 +1086,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const routeCleanupTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.cleanup,
     title: "Cleanup ticket",
-    description: "Safely archive a merged, clean ticket workspace and delete its branch.",
+    description: "After acceptance, archive only the ticket sessions in a shared workspace, or archive the clean merged worktree and delete its branch.",
     input: z.object({
       ticketId: ticketIdSchema,
       targetBranch: z
@@ -1059,10 +1105,10 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           await deps.ensureReconciled(context.paseo);
           const ticket = await deps.stateStore.getTicket(input.ticketId);
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
+          if (ticket.parentAgentId !== context.agent.id) {
+            throw new Error(`仅所属主控可回收工单 ${input.ticketId}`);
+          }
           if (ticket.cleanedAt !== undefined) {
-            if (ticket.parentAgentId !== context.agent.id) {
-              throw new Error(`工单 ${input.ticketId} 已完成清理，仅所属主控可重试删除协作记录`);
-            }
             return completeFusionOnlyCleanup({
               fusionService: deps.fusionService,
               ticket,
@@ -1070,9 +1116,6 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             });
           }
           const workspaceId = ticket.workspaceId;
-          if (workspaceId === undefined) {
-            throw new Error(`工单 ${input.ticketId} 缺少 workspaceId，无法回收`);
-          }
 
           const runs = await deps.stateStore.listActiveRuns();
           const activeRun = runs.find((run) => run.ticketId === input.ticketId);
@@ -1080,6 +1123,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             throw new Error(
               `工单 ${input.ticketId} 仍有活跃任务（agentId：${activeRun.agentId}），请等待结束后再回收`,
             );
+          }
+          if (workspaceId === undefined) {
+            return cleanupSharedSessions(ticket, context, deps, input.dryRun);
           }
           const activeAgents = await context.paseo.agents.list({
             scope: "active",
@@ -1140,20 +1186,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
             inspection.branch,
           );
           const warnings = branchResult.warning !== undefined ? [branchResult.warning] : [];
-          const now = new Date().toISOString();
-          const cleanedTicket = await deps.stateStore.update((state) => {
-            const current = state.tickets[input.ticketId];
-            if (current === undefined) throw new Error(`工单不存在：${input.ticketId}`);
-            const { workspaceId: _cleared, ...rest } = current;
-            const next: TicketRecord = {
-              ...rest,
-              status: transitionTicketStatus(current.status, "cleaned_up", false),
-              updatedAt: now,
-              cleanedAt: now,
-            };
-            state.tickets[input.ticketId] = next;
-            return next;
-          });
+          const cleanedTicket = await markCleaned(deps.stateStore, input.ticketId);
           const fusion = await deleteFusionRecordAfterCleanup({
             fusionService: deps.fusionService,
             ticketId: input.ticketId,

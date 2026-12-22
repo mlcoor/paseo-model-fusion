@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { execCommand } from "@getpaseo/plugin/server";
 import {
+  assertSessionCleanupSafe,
   assertBranchMerged,
   deleteMergedBranch,
   findWorktreeByDirectory,
@@ -162,5 +163,31 @@ describe("cleanup git checks with real repositories", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("shared workspace cleanup policy", () => {
+  const session = { agentId: "child", workspaceId: "shared", role: "plan" } as const;
+  const labels = {
+    "paseo.parent-agent-id": "owner",
+    "paseo-model-router.delegated": "true",
+    "paseo-model-router.ticket": "T1",
+    "paseo-model-router.role": "plan",
+  };
+  const agent = { id: "child", workspaceId: "shared", status: "closed", labels };
+
+  it("accepts only inactive ticket members", () => {
+    assertSessionCleanupSafe("T1", "owner", session, agent);
+    for (const status of ["running", "initializing", "unknown"]) {
+      assert.throws(() => assertSessionCleanupSafe("T1", "owner", session, { ...agent, status }));
+    }
+  });
+
+  it("rejects missing or inconsistent ownership and impl without a worktree", () => {
+    assert.throws(() => assertSessionCleanupSafe("T1", "owner", session, { ...agent, labels: {} }));
+    assert.throws(() => assertSessionCleanupSafe("T1", "other", session, agent));
+    assert.throws(() => assertSessionCleanupSafe("T2", "owner", session, agent));
+    assert.throws(() => assertSessionCleanupSafe("T1", "owner", session, { ...agent, workspaceId: "other" }));
+    assert.throws(() => assertSessionCleanupSafe("T1", "owner", { ...session, role: "impl" }, agent));
   });
 });

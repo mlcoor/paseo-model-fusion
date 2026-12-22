@@ -32,7 +32,7 @@
 - `route_delegate`：统一负责创建全新子会话（覆盖 `research` / `plan` / `impl` / `review` 四个角色，含首次派发、每次独立审查、审查后新派修复、故障重派、`useFallback` 回退与 `approvedUpgrade` 模型升级）。
 - `route_resume`：按 `agentId` 向已有可复用会话续发紧耦合追问（`review` 会话禁止续聊）。
 - `route_status`：查看当前主控或全局的工单状态、会话记录与活跃子会话。
-- `route_cleanup`：核查无活跃任务、分支已合入目标分支且工作区干净后，归档工作区并删除已合入分支。
+- `route_cleanup`：整票验收后由所属主控调用。共享工作区只归档本票的空闲子会话。独立工作区还需确认分支已合入、工作区干净，再归档工作区并删除已合入分支。
 
 ## 快速开始
 

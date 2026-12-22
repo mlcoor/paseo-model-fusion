@@ -1,3 +1,4 @@
+import { ROUTER_LABELS, type TicketSession } from "./types.ts";
 import { execCommand } from "@getpaseo/plugin/server";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
@@ -207,4 +208,22 @@ export async function inspectWorktreeForCleanup(
     throw new Error(`工作区不干净，存在未提交或未跟踪文件：\n${status}`);
   }
   return { branch, commonRepoDir, status };
+}
+
+export function assertSessionCleanupSafe(
+  ticketId: string,
+  ownerId: string,
+  session: Pick<TicketSession, "agentId" | "role" | "workspaceId">,
+  agent: { id: string; workspaceId?: string; status: string; labels?: Record<string, string> | null },
+) {
+  const labels = agent.labels;
+  if (session.role === "impl" || !session.workspaceId || agent.workspaceId !== session.workspaceId ||
+      agent.id !== session.agentId || agent.id === ownerId || labels?.["paseo.parent-agent-id"] !== ownerId ||
+      labels[ROUTER_LABELS.delegated] !== "true" || labels[ROUTER_LABELS.ticket] !== ticketId ||
+      labels[ROUTER_LABELS.role] !== session.role) {
+    throw new Error(`无法确认工单 ${ticketId} 的共享工作区子会话归属，已停止回收`);
+  }
+  if (!["closed", "idle", "error"].includes(agent.status)) {
+    throw new Error(`子会话 ${agent.id} 状态 ${agent.status}，无法回收`);
+  }
 }

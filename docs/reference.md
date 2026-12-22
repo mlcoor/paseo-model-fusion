@@ -33,7 +33,7 @@
 
 - `route_delegate`：`{ ticketId, role, title?, prompt, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider? }`
 - `route_resume`：`{ agentId, prompt }`
-- `route_cleanup`：`{ ticketId, targetBranch, dryRun? }`
+- `route_cleanup` 接收 `{ ticketId, targetBranch, dryRun? }`。所属主控在整票验收后调用，`dryRun: true` 只做预检。无独立工作区时保留 `targetBranch` 参数以兼容原调用格式，工具只核验并归档本票已停止的子会话，保留共享工作区和分支。独立工作区仍需通过合并及干净检查。单次回合结束只释放运行占位，保留后续续聊、审查和修复所需的资源。
 - `route_status`：`{ ticketId?, scope?, includeCompleted? }`（`scope` 默认 `mine`，`includeCompleted` 默认 `false`）
 
 ### 异步派发与校验规则
