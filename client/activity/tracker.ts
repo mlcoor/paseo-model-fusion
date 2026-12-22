@@ -112,7 +112,7 @@ export interface ActivityWindowState {
   activities: TrackedActivity[];
   epoch?: string;
   historyIncomplete: boolean;
-  retiredBeforeSeq: number;
+  retirements: readonly { seq: number; retireFromSeq: number }[];
 }
 
 interface TurnState {
@@ -144,7 +144,7 @@ interface SessionState {
   retryTimer?: ReturnType<typeof setTimeout>;
   activities: TrackedActivity[];
   currentTurn: TurnState | undefined;
-  retiredBeforeSeq: number;
+  retirements: readonly { seq: number; retireFromSeq: number }[];
   connected: boolean;
 }
 
@@ -246,6 +246,10 @@ export function applyRewindToActivities(
   );
 }
 
+function isRetired(seq: number, ranges: ActivityWindowState["retirements"]): boolean {
+  return ranges.some(range => seq >= range.retireFromSeq && seq < range.seq);
+}
+
 export function applyTimelineRefetch(
   state: ActivityWindowState,
   result: TimelineRefetchResult,
@@ -253,11 +257,11 @@ export function applyTimelineRefetch(
   const epochChanged = state.epoch !== undefined && state.epoch !== result.epoch;
   const replaceWindow = result.reset || result.gap || result.staleCursor || epochChanged;
   let activities = replaceWindow ? [] : [...state.activities];
-  let retiredBeforeSeq = state.retiredBeforeSeq;
+  const retirements = [...(epochChanged ? [] : state.retirements)];
   const historyIncomplete = state.historyIncomplete || replaceWindow || result.gap;
   let changed = replaceWindow;
   for (const retirement of result.retirements ?? []) {
-    retiredBeforeSeq = Math.max(retiredBeforeSeq, retirement.retireFromSeq);
+    if (!retirements.some(range => range.seq === retirement.seq)) retirements.push(retirement);
     const next = activities.filter(
       (activity) =>
         !(activity.seqStart >= retirement.retireFromSeq && activity.seqStart < retirement.seq),
@@ -267,7 +271,7 @@ export function applyTimelineRefetch(
   }
   for (const entry of result.entries) {
     const category = categoryForItem(entry.item);
-    if (category === undefined || entry.seqStart < retiredBeforeSeq) continue;
+    if (category === undefined || isRetired(entry.seqStart, retirements)) continue;
     const next = mergeTrackedActivity(activities, {
       key: timelineItemKey(entry.item, entry.turnId, entry.seqStart, entry.seqEnd),
       category,
@@ -283,7 +287,7 @@ export function applyTimelineRefetch(
     activities = next;
   }
   return {
-    state: { activities, epoch: result.epoch, historyIncomplete, retiredBeforeSeq },
+    state: { activities, epoch: result.epoch, historyIncomplete, retirements: retirements.slice(-ACTIVITY_MAX_PER_SESSION) },
     changed,
   };
 }
@@ -389,7 +393,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
   ): boolean => {
     const category = categoryForItem(item);
     if (category === undefined) return false;
-    if (seqStart < session.retiredBeforeSeq) return false;
+    if (isRetired(seqStart, session.retirements)) return false;
     session.activities = mergeTrackedActivity(session.activities, {
       key: timelineItemKey(item, turnId, seqStart, seqEnd),
       category,
@@ -427,14 +431,14 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         activities: session.activities,
         epoch: session.epoch,
         historyIncomplete: session.historyIncomplete,
-        retiredBeforeSeq: session.retiredBeforeSeq,
+        retirements: session.retirements,
       },
       result,
     );
     session.activities = next.state.activities;
     session.epoch = next.state.epoch;
     session.historyIncomplete = next.state.historyIncomplete;
-    session.retiredBeforeSeq = next.state.retiredBeforeSeq;
+    session.retirements = next.state.retirements;
     if (next.changed) markDirty();
   };
 
@@ -474,7 +478,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
       .refetch({
         direction: "tail",
         limit: ACTIVITY_TAIL_LIMIT,
-        wholeTurns: true,
+        wholeTurns: false,
         projection: "projected",
       })
       .then((result) => {
@@ -520,13 +524,15 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
       session.epoch = event.event.epoch;
       session.activities = [];
       session.historyIncomplete = true;
-      session.retiredBeforeSeq = 0;
+      session.retirements = [];
       requestTailRead(session);
       return;
     }
     if (isRewindEvent(event)) {
       const rewind = event.event;
-      session.retiredBeforeSeq = Math.max(session.retiredBeforeSeq, rewind.retireFromSeq);
+      session.retirements = [...session.retirements, {
+        seq: rewind.seq, retireFromSeq: rewind.retireFromSeq,
+      }].slice(-ACTIVITY_MAX_PER_SESSION);
       session.activities = applyRewindToActivities(
         session.activities,
         rewind.retireFromSeq,
@@ -664,7 +670,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
     retryAttempt: 0,
     activities: [],
     currentTurn: undefined,
-    retiredBeforeSeq: 0,
+    retirements: [],
   });
 
   return {
@@ -703,8 +709,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
         if (wasConnected !== input.connected) {
           onConnectivityChanged(existing, input.connected);
         }
-        existing.pendingPermissions =
-          agent.pendingPermissions > 0 ? agent.pendingPermissions : existing.pendingPermissions;
+        existing.pendingPermissions = agent.pendingPermissions;
         existing.attentionReason = agent.attentionReason;
         existing.lastActivityAt =
           existing.lastActivityAt > agent.lastActivityAt

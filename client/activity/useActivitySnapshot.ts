@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaseoAgentTimelineEvent } from "@getpaseo/client";
 import { useAgents, useHosts, usePaseo } from "@getpaseo/plugin/client";
 import {
-  isLeadEnabledForFusion,
   safeModelLabel,
   selectFusionSidekicks,
   shortTicketRef,
@@ -11,9 +10,8 @@ import {
   type ActivityRow,
   type ActivitySnapshot,
   type ActivitySummary,
-  type FusionAgentLike,
 } from "./model.ts";
-import type { RouterCollaborationMode, RouterRole } from "../../shared/settings.ts";
+import type { RouterRole } from "../../shared/settings.ts";
 import {
   type ActivityTimelineSource,
   type SessionActivityView,
@@ -27,7 +25,6 @@ import {
 } from "./registry.ts";
 
 export interface UseActivitySnapshotInput {
-  defaultMode: RouterCollaborationMode;
   leadAgentId: string | null;
   hostId: string;
 }
@@ -48,52 +45,6 @@ interface ResolvedSidekick {
   attentionReason: "finished" | "error" | "permission" | null | undefined;
   lastActivityAt: string;
   pendingPermissions: number;
-}
-
-interface RawAgentSnapshot {
-  id: string;
-  parentAgentId?: string | null;
-  hostId?: string;
-  workspaceId?: string;
-  model: string | null;
-  createdAt: string;
-  updatedAt: string;
-  status: string;
-  title: string | null;
-  labels?: Record<string, string>;
-  metadata?: Record<string, unknown>;
-  requiresAttention?: boolean;
-  attentionReason?: "finished" | "error" | "permission" | null;
-  archivedAt?: string | null;
-  pendingPermissions?: readonly unknown[];
-}
-
-interface AgentSnapshotSource {
-  list(options: { subscribe: {} }): Promise<{
-    entries: readonly { agent: RawAgentSnapshot }[];
-    subscription: { release(): Promise<void> };
-  }>;
-  subscribe(handler: (update: {
-    kind: "upsert" | "remove";
-    agent?: RawAgentSnapshot;
-    agentId?: string;
-  }) => void): () => void;
-}
-
-function toFusionAgent(agent: RawAgentSnapshot, hostId: string): FusionAgentLike {
-  return {
-    id: agent.id,
-    parentAgentId: agent.parentAgentId ?? null,
-    createdAt: agent.createdAt,
-    status: agent.status,
-    model: agent.model,
-    labels: agent.labels ?? {},
-    metadata: agent.metadata ?? {},
-    lastActivityAt: agent.updatedAt,
-    requiresAttention: agent.requiresAttention ?? false,
-    attentionReason: agent.attentionReason ?? null,
-    archivedAt: agent.archivedAt ?? null,
-  };
 }
 
 function toResolvedSidekick(
@@ -159,19 +110,25 @@ function toTrackerAgent(sidekick: ResolvedSidekick) {
 export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySnapshotState {
   const hosts = useHosts();
   const paseo = usePaseo();
-  const allRefs = useAgents(
-    input.leadAgentId === null
-      ? { where: () => false }
-      : {
-          hosts: [input.hostId],
-          where: (agent) =>
-            agent.hostId === input.hostId && agent.parentAgentId === input.leadAgentId,
-        },
-  );
+  const { hostId, leadAgentId } = input;
+  // useAgents 只返回引用；按白名单投影分组，让状态变化也触发更新。
+  const groups = useAgents({
+    hosts: [hostId],
+    where: (agent) => Boolean(hostId && leadAgentId) && agent.hostId === hostId &&
+      agent.parentAgentId === leadAgentId,
+    groupBy: (agent) => {
+      if (!leadAgentId) return [];
+      const child = selectFusionSidekicks(leadAgentId, [agent])[0];
+      return child ? JSON.stringify(toResolvedSidekick(child, hostId)) : [];
+    },
+  });
+  const sidekicks = useMemo(() => groups.map(({ key }) => JSON.parse(key) as ResolvedSidekick), [groups]);
+  const refs = useMemo(() => new Map(groups.flatMap(group => group.items.map(ref => [ref.id, ref] as const))), [groups]);
+  const refsRef = useRef(refs);
+  useEffect(() => { refsRef.current = refs; }, [refs]);
   const streamIdRef = useRef(`client-${Math.random().toString(36).slice(2, 10)}`);
   const revisionRef = useRef(0);
   const entryRef = useRef<ActivityRegistryEntry | null>(null);
-  const [rawAgents, setRawAgents] = useState<readonly RawAgentSnapshot[]>([]);
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>(() => ({
     streamId: streamIdRef.current,
     revision: 0,
@@ -188,74 +145,17 @@ export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySn
     return host === undefined ? true : host.status === "online";
   }, [hosts, input.hostId]);
 
-  useEffect(() => {
-    const source = paseo.agents as unknown as AgentSnapshotSource;
-    let cancelled = false;
-    let subscription: { release(): Promise<void> } | undefined;
-    const entries = new Map<string, RawAgentSnapshot>();
-    const publish = (): void => {
-      if (!cancelled) setRawAgents([...entries.values()]);
-    };
-    void source
-      .list({ subscribe: {} })
-      .then((result) => {
-        if (cancelled) {
-          void result.subscription.release().catch(() => undefined);
-          return;
-        }
-        subscription = result.subscription;
-        for (const entry of result.entries) {
-          entries.set(entry.agent.id, entry.agent);
-        }
-        publish();
-      })
-      .catch(() => {
-        if (!cancelled) setRawAgents([]);
-      });
-    const unsubscribe = source.subscribe((update) => {
-      if (update.kind === "upsert" && update.agent !== undefined) {
-        entries.set(update.agent.id, update.agent);
-        publish();
-      } else if (update.kind === "remove" && update.agentId !== undefined) {
-        entries.delete(update.agentId);
-        publish();
-      }
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-      if (subscription !== undefined) {
-        void subscription.release().catch(() => undefined);
-      }
-    };
-  }, [paseo]);
-
-  const directChildIds = useMemo(
-    () => new Set(allRefs.map((ref) => ref.id)),
-    [allRefs],
-  );
-  const agents = useMemo<readonly FusionAgentLike[]>(() => {
-    if (input.leadAgentId === null || input.hostId.length === 0) return [];
-    const result: FusionAgentLike[] = [];
-    for (const rawAgent of rawAgents) {
-      if (!directChildIds.has(rawAgent.id)) continue;
-      result.push(toFusionAgent(rawAgent, input.hostId));
-    }
-    return result;
-  }, [directChildIds, input.hostId, input.leadAgentId, rawAgents]);
-
-  const sidekicks = useMemo<readonly ResolvedSidekick[]>(() => {
-    if (input.leadAgentId === null) return [];
-    if (!isLeadEnabledForFusion(input.leadAgentId, agents, input.defaultMode)) return [];
-    return selectFusionSidekicks(input.leadAgentId, agents).map((entry) =>
-      toResolvedSidekick(entry, input.hostId),
-    );
-  }, [agents, input.defaultMode, input.hostId, input.leadAgentId]);
-
   const sourceFor = useCallback(
     (agentId: string, hostId: string): ActivityTimelineSource | null => {
       if (hostId.length === 0) return null;
-      const handle = paseo.agents.ref(agentId);
+      const ref = refsRef.current.get(agentId);
+      if (!ref || ref.hostId !== hostId) return null;
+      let handle;
+      try {
+        handle = paseo.agents.ref(ref);
+      } catch {
+        return null;
+      }
       if (handle.address.serverId !== hostId) return null;
       return {
         subscribe(handler: (event: PaseoAgentTimelineEvent) => void) {
@@ -289,28 +189,28 @@ export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySn
     setSummary(summarizeRows(next.rows));
   }, [connected]);
 
-  const sidekickKey = sidekicks
-    .map((sidekick) => `${sidekick.hostId}:${sidekick.agentId}`)
-    .sort()
-    .join("|");
-
+  const key = JSON.stringify([hostId, leadAgentId]);
+  const [snapshotKey, setSnapshotKey] = useState(key);
   useEffect(() => {
-    if (input.leadAgentId === null || input.hostId.length === 0 || sidekickKey.length === 0) {
-      refresh();
-      return;
-    }
-    const key = JSON.stringify([input.hostId, input.leadAgentId]);
+    setSnapshotKey(key);
     const entry = acquireActivityTracker(key, sourceFor);
     entry.listeners.add(refresh);
     entryRef.current = entry;
-    entry.tracker.update({ agents: sidekicks.map(toTrackerAgent), connected });
     refresh();
     return () => {
       entry.listeners.delete(refresh);
-      releaseActivityTracker(key, entry);
+      releaseActivityTracker(key, entry, sourceFor);
       if (entryRef.current === entry) entryRef.current = null;
     };
-  }, [connected, input.hostId, input.leadAgentId, refresh, sidekickKey, sidekicks, sourceFor]);
+  }, [key, refresh, sourceFor]);
+
+  useEffect(() => {
+    entryRef.current?.tracker.update({ agents: sidekicks.map(toTrackerAgent), connected });
+  }, [key, connected, sidekicks, sourceFor]);
+
+  if (snapshotKey !== key || snapshot.rows.some(row => !refs.has(row.sessionRef))) {
+    return { snapshot: { ...snapshot, rows: [] }, summary: summarizeRows([]) };
+  }
 
   return { snapshot, summary };
 }

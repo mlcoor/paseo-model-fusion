@@ -270,6 +270,13 @@ describe("Fusion ticket binding", () => {
         reason: "协作绑定失败：JSON 解析失败",
         now: "2026-12-21T00:00:03.000Z",
       });
+      const lateBind = await fusion.bindSession({
+        ticketId: "T-1", role: "research", agentId: "a1", workspaceId: "ws-1",
+        profile: implProfile, parentAgentId: "lead-1", now: "2026-12-21T00:00:04.000Z",
+        defaultMode: "fusion", sourceMetadata: {}, creationId: "r-1",
+      });
+      assert.equal(lateBind.binding, undefined);
+      assert.ok(lateBind.record.frozen);
       const frozen = await fusion.getTicket("T-1");
       assert.equal(frozen?.frozen?.reason, "协作绑定失败：JSON 解析失败");
       assert.equal(frozen?.sessions, undefined);

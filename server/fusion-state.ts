@@ -214,11 +214,6 @@ interface LockFilePayload {
   acquiredAt: string;
 }
 
-interface LockSnapshot {
-  raw: string;
-  payload: LockFilePayload | undefined;
-}
-
 function emptyState(): FusionState {
   return {
     version: FUSION_STATE_VERSION,
@@ -249,16 +244,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function processIsAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
 function parseLockPayload(raw: string): LockFilePayload | undefined {
   try {
     const parsed = JSON.parse(raw) as Partial<LockFilePayload>;
@@ -273,30 +258,6 @@ function parseLockPayload(raw: string): LockFilePayload | undefined {
   } catch {
     return undefined;
   }
-}
-
-async function readLockSnapshot(lockPath: string): Promise<LockSnapshot | undefined> {
-  try {
-    const raw = await readFile(lockPath, "utf8");
-    return { raw, payload: parseLockPayload(raw) };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-function isDeadOwnerLock(snapshot: LockSnapshot): boolean {
-  if (snapshot.payload === undefined) return false;
-  return !processIsAlive(snapshot.payload.pid);
-}
-
-async function removeDeadOwnerLock(lockPath: string, snapshot: LockSnapshot): Promise<void> {
-  const current = await readLockSnapshot(lockPath);
-  if (current === undefined) return;
-  if (current.raw !== snapshot.raw || !isDeadOwnerLock(current)) return;
-  await unlink(lockPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
 }
 
 export function deriveFusionScopeId(workspaceId: string | undefined): string {
@@ -339,8 +300,9 @@ export function createFileFusionStateStore(
         }
         return async () => {
           try {
-            const snapshot = await readLockSnapshot(lockPath);
-            if (snapshot?.payload?.nonce !== nonce) return;
+            const raw = await readFile(lockPath, "utf8");
+            const payload = parseLockPayload(raw);
+            if (payload?.nonce !== nonce) return;
             await unlink(lockPath);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -348,14 +310,10 @@ export function createFileFusionStateStore(
         };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const snapshot = await readLockSnapshot(lockPath);
-        if (snapshot === undefined) continue;
-        if (isDeadOwnerLock(snapshot)) {
-          await removeDeadOwnerLock(lockPath, snapshot);
-          continue;
-        }
         if (Date.now() >= deadline) {
-          throw new Error(`协作状态文件被其他写者占用：${lockPath}`);
+          throw new Error(
+            `协作状态文件被其他写者占用：${lockPath}；请确认无并发写者后人工清理该锁文件`,
+          );
         }
         await sleep(10);
       }

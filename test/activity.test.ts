@@ -10,7 +10,6 @@ import {
   formatRunStateText,
   formatSummaryText,
   isFusionDelegatedAgent,
-  isLeadEnabledForFusion,
   mapToolStatus,
   resolveRunState,
   safeModelLabel,
@@ -123,7 +122,7 @@ function emptyWindow(): ActivityWindowState {
     activities: [],
     epoch: undefined,
     historyIncomplete: false,
-    retiredBeforeSeq: 0,
+    retirements: [],
   };
 }
 
@@ -211,28 +210,6 @@ describe("activity model helpers", () => {
     );
     assert.equal(selected[0]?.ticketId, "ticket-alpha-123456789");
     assert.equal(selected[0]?.role, "impl");
-  });
-
-  it("enables a lead by session override, default mode, and blocks delegated leads", () => {
-    const lead = makeAgent({ id: "lead-1", parentAgentId: null, labels: {}, metadata: {} });
-    assert.equal(isLeadEnabledForFusion("lead-1", [lead], "fusion"), true);
-    assert.equal(isLeadEnabledForFusion("lead-1", [lead], "classic"), false);
-    const classicLead = makeAgent({
-      id: "lead-1",
-      parentAgentId: null,
-      labels: {},
-      metadata: { [ROUTER_LABELS.collaborationMode]: "classic" },
-    });
-    assert.equal(isLeadEnabledForFusion("lead-1", [classicLead], "fusion"), false);
-    const fusionLead = makeAgent({
-      id: "lead-1",
-      parentAgentId: null,
-      labels: {},
-      metadata: { [ROUTER_LABELS.collaborationMode]: "fusion" },
-    });
-    assert.equal(isLeadEnabledForFusion("lead-1", [fusionLead], "classic"), true);
-    const delegatedLead = makeAgent({ id: "lead-1" });
-    assert.equal(isLeadEnabledForFusion("lead-1", [delegatedLead], "fusion"), false);
   });
 
   it("projects whitelisted category, outcome, model and short ticket labels", () => {
@@ -466,8 +443,14 @@ describe("activity tracker pure window helpers", () => {
     assert.equal(initial.state.activities[0]?.outcome, "succeeded");
     assert.equal(initial.state.historyIncomplete, false);
 
+    const retained = applyTimelineRefetch(initial.state, {
+      epoch: "epoch-1", gap: false, reset: false, staleCursor: false,
+      retirements: [{ seq: 9, retireFromSeq: 6 }], entries: [],
+    });
+    assert.equal(retained.state.activities[0]?.seqStart, 5);
+
     const restored = applyTimelineRefetch(
-      { ...initial.state, epoch: "epoch-1", retiredBeforeSeq: 6 },
+      { ...initial.state, epoch: "epoch-1" },
       {
         epoch: "epoch-2",
         gap: true,
@@ -484,8 +467,8 @@ describe("activity tracker pure window helpers", () => {
             }),
             turnId: "turn-2",
             timestamp: NOW,
-            seqStart: 5,
-            seqEnd: 5,
+            seqStart: 6,
+            seqEnd: 6,
           },
           {
             item: toolCallItem({
@@ -505,7 +488,7 @@ describe("activity tracker pure window helpers", () => {
     assert.equal(restored.changed, true);
     assert.equal(restored.state.epoch, "epoch-2");
     assert.equal(restored.state.historyIncomplete, true);
-    assert.equal(restored.state.retiredBeforeSeq, 6);
+    assert.deepEqual(restored.state.retirements, [{ seq: 9, retireFromSeq: 6 }]);
     assert.deepEqual(
       restored.state.activities.map((activity) => activity.key),
       ["call:turn-2:tail-2"],

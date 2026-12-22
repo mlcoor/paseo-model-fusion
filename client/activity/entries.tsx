@@ -7,22 +7,13 @@ import type {
   PluginHostNavigationActions,
   PluginScreenProps,
 } from "@getpaseo/plugin/client";
-import { useSettings } from "@getpaseo/plugin/client";
 import {
   FUSION_ACTIVITY_SCREEN_ID,
   formatSummaryText,
   summarizeRows,
 } from "./model.ts";
-import { DEFAULT_ROUTER_SETTINGS, routerSettings } from "../../shared/settings.ts";
 import { ActivityStrip, ActivityView } from "./ActivityView";
 import { useActivitySnapshot } from "./useActivitySnapshot";
-
-function useDefaultMode(): "fusion" | "classic" {
-  const settings = useSettings(routerSettings);
-  return settings.status === "ready"
-    ? settings.values.collaborationMode
-    : DEFAULT_ROUTER_SETTINGS.collaborationMode;
-}
 
 function useTicker(intervalMs: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -44,27 +35,6 @@ function useOpenAgent(
   );
 }
 
-function useOpenScreenWithAgent(
-  navigation: PluginHostNavigationActions | undefined,
-  openScreen: (input: { screenId: string; params?: Record<string, string> }) => void,
-  hostId: string,
-): (agentId: string, hostId: string) => void {
-  return useCallback(
-    (agentId: string, targetHostId: string) => {
-      if (navigation !== undefined) {
-        navigation.openAgent({ agentId, serverId: targetHostId });
-        return;
-      }
-      // 底部条缺少宿主导航时退到详情页，保留原生会话入口提示。
-      openScreen({
-        screenId: FUSION_ACTIVITY_SCREEN_ID,
-        params: { hostId: targetHostId, leadAgentId: agentId },
-      });
-    },
-    [navigation, openScreen],
-  );
-}
-
 function useOpenFusionScreen(
   openScreen: (input: { screenId: string; params?: Record<string, string> }) => void,
   hostId: string,
@@ -79,14 +49,11 @@ function useOpenFusionScreen(
 }
 
 export function FusionChatFooter(props: PluginChatFooterItemProps) {
-  const defaultMode = useDefaultMode();
   const { snapshot } = useActivitySnapshot({
-    defaultMode,
     leadAgentId: props.agentId,
     hostId: props.host.id,
   });
   const nowMs = useTicker(1000);
-  const openAgent = useOpenScreenWithAgent(undefined, props.openScreen, props.host.id);
   const openAll = useOpenFusionScreen(props.openScreen, props.host.id, props.agentId);
   if (snapshot.rows.length === 0) return null;
   return (
@@ -94,16 +61,14 @@ export function FusionChatFooter(props: PluginChatFooterItemProps) {
       rows={snapshot.rows}
       nowMs={nowMs}
       colors={props.theme.colors}
-      onOpen={openAgent}
+      onOpen={openAll}
       onViewAll={openAll}
     />
   );
 }
 
 export function FusionComposerPill(props: PluginComposerPillItemProps) {
-  const defaultMode = useDefaultMode();
   const { snapshot } = useActivitySnapshot({
-    defaultMode,
     leadAgentId: props.agentId,
     hostId: props.host.id,
   });
@@ -132,7 +97,7 @@ export function FusionComposerPill(props: PluginComposerPillItemProps) {
 }
 
 export function FusionActivityScreen(props: PluginScreenProps) {
-  const leadAgentId = props.params.leadAgentId ?? null;
+  const leadAgentId = props.params.hostId === props.host.id ? props.params.leadAgentId ?? null : null;
   const openAgent = useOpenAgent(props.navigation);
   return (
     <ActivityView

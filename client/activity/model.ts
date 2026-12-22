@@ -1,11 +1,9 @@
 import {
   ROUTER_LABELS,
   ROLE_CATALOG,
-  resolveCollaborationModeFromMetadata,
 } from "../../shared/instructions.ts";
 import {
   ROUTER_ROLES,
-  type RouterCollaborationMode,
   type RouterRole,
 } from "../../shared/settings.ts";
 
@@ -153,34 +151,14 @@ function isRouterRole(value: string | undefined): value is RouterRole {
 }
 
 export function isFusionDelegatedAgent(agent: FusionAgentLike): boolean {
-  const delegated =
-    agent.labels[ROUTER_LABELS.delegated] !== undefined ||
-    agent.metadata[ROUTER_LABELS.delegated] !== undefined;
-  if (!delegated) return false;
+  if (stringField(agent.labels, agent.metadata, ROUTER_LABELS.delegated) !== "true") return false;
+  if (!stringField(agent.labels, agent.metadata, ROUTER_LABELS.ticket)) return false;
   const mode = stringField(agent.labels, agent.metadata, ROUTER_LABELS.collaborationMode);
   // 旧票缺少协作模式字段时按 Classic 处理，避免升级后误展示历史子会话。
   if (mode !== "fusion") return false;
   if (resolveParentAgentId(agent) === null) return false;
   const role = stringField(agent.labels, agent.metadata, ROUTER_LABELS.role);
   return isRouterRole(role);
-}
-
-export function resolveLeadMode(
-  defaultMode: RouterCollaborationMode,
-  leadMetadata: Readonly<Record<string, unknown>>,
-): RouterCollaborationMode {
-  return resolveCollaborationModeFromMetadata(defaultMode, leadMetadata);
-}
-
-export function isLeadEnabledForFusion(
-  leadAgentId: string,
-  agents: readonly FusionAgentLike[],
-  defaultMode: RouterCollaborationMode,
-): boolean {
-  const lead = agents.find((agent) => agent.id === leadAgentId);
-  if (lead === undefined) return false;
-  if (resolveParentAgentId(lead) !== null) return false;
-  return resolveLeadMode(defaultMode, lead.metadata) === "fusion";
 }
 
 export function selectFusionSidekicks(

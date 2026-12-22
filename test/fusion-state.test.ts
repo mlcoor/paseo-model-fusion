@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -98,7 +100,7 @@ describe("createFileFusionStateStore", () => {
     }
   });
 
-  it("reclaims a stale lock left by a dead process", async () => {
+  it("leaves a dead owner lock intact for manual recovery", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-state-"));
     try {
       const filePath = join(dir, FUSION_STATE_FILE_NAME);
@@ -111,10 +113,39 @@ describe("createFileFusionStateStore", () => {
         }),
         "utf8",
       );
-      const store = createFileFusionStateStore(filePath);
-      await store.upsertTicket(makeRecord("T-stale"));
-      assert.equal((await store.getTicket("T-stale"))?.ticketId, "T-stale");
-      assert.deepEqual(await readdir(dir), [FUSION_STATE_FILE_NAME]);
+      const store = createFileFusionStateStore(filePath, { lockTimeoutMs: 60 });
+      await assert.rejects(store.upsertTicket(makeRecord("T-stale")), /人工清理/);
+      assert.equal(JSON.parse(await readFile(`${filePath}.lock`, "utf8")).nonce, "stale");
+      assert.deepEqual(await readdir(dir), [`${FUSION_STATE_FILE_NAME}.lock`]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes concurrent increments from independent Node processes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fusion-process-"));
+    try {
+      const file = join(dir, FUSION_STATE_FILE_NAME);
+      const store = createFileFusionStateStore(file);
+      await store.upsertTicket(makeRecord("shared"));
+      const moduleUrl = new URL("../server/fusion-state.ts", import.meta.url).href;
+      const program = `
+        import { createFileFusionStateStore } from ${JSON.stringify(moduleUrl)};
+        const store = createFileFusionStateStore(process.argv[1]);
+        for (let i = 0; i < 6; i++) {
+          await store.update(async state => {
+            const value = state.tickets.shared.sessionGeneration;
+            await new Promise(resolve => setTimeout(resolve, 5));
+            state.tickets.shared.sessionGeneration = value + 1;
+          });
+        }
+        await store.close();`;
+      const run = promisify(execFile);
+      await Promise.all([1, 2, 3].map(() =>
+        run(process.execPath, ["--input-type=module", "--eval", program, file]),
+      ));
+      assert.equal((await store.getTicket("shared"))?.sessionGeneration, 18);
+      await store.close();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

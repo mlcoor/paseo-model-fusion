@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
-import { useSettings } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import {
   formatDuration,
@@ -14,7 +13,6 @@ import {
   roleLabel,
   type ActivityRow,
 } from "./model.ts";
-import { DEFAULT_ROUTER_SETTINGS, routerSettings } from "../../shared/settings.ts";
 import { useActivitySnapshot } from "./useActivitySnapshot";
 
 export interface ActivityViewProps extends PluginHostProps {
@@ -195,13 +193,7 @@ export function ActivityStrip(props: {
 
 export function ActivityView(props: ActivityViewProps) {
   const colors = props.theme.colors;
-  const settings = useSettings(routerSettings);
-  const defaultMode =
-    settings.status === "ready"
-      ? settings.values.collaborationMode
-      : DEFAULT_ROUTER_SETTINGS.collaborationMode;
   const { snapshot, summary } = useActivitySnapshot({
-    defaultMode,
     leadAgentId: props.leadAgentId,
     hostId: props.host.id,
   });

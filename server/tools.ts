@@ -80,6 +80,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+async function freezeFusionTicketSafely(
+  fusionService: FusionService,
+  input: { ticketId: string; reason: string; now: string },
+): Promise<boolean> {
+  try {
+    await fusionService.freezeTicket(input);
+    return true;
+  } catch (freezeError) {
+    console.error("paseo-model-router fusion freeze failed after bind failure", freezeError);
+    return false;
+  }
+}
+
 async function rollbackCreatedResources(
   paseo: RouterPaseo,
   created: { agentId?: string; workspaceId?: string },
@@ -831,8 +844,9 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
           reservation = undefined;
           let bindingWarning: string | undefined;
           if (deps.fusionService !== undefined && reservationId !== undefined) {
+            const fusionService = deps.fusionService;
             try {
-              await deps.fusionService.bindSession({
+              const bound = await fusionService.bindSession({
                 ticketId: input.ticketId,
                 role: input.role,
                 agentId,
@@ -845,21 +859,20 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
                 creationId: reservationId,
                 hasRouteTicket: existingTicket !== undefined,
               });
+              if (collaborationMode === "fusion" && !bound.binding) {
+                if (!bound.record.frozen) throw new Error("未取得协作绑定");
+                bindingWarning = `已派发但协作冻结：${bound.record.frozen.reason}`;
+              }
             } catch (error) {
               const reason = `协作绑定失败：${errorMessage(error)}`;
               bindingWarning = `已派发但协作冻结：${reason}`;
               console.error("paseo-model-router fusion bind failed after route commit", error);
-              try {
-                await deps.fusionService.freezeTicket({
-                  ticketId: input.ticketId,
-                  reason,
-                  now: new Date().toISOString(),
-                });
-              } catch (freezeError) {
-                console.error(
-                  "paseo-model-router fusion freeze failed after bind failure",
-                  freezeError,
-                );
+              const frozen = await freezeFusionTicketSafely(fusionService, {
+                ticketId: input.ticketId,
+                reason,
+                now: new Date().toISOString(),
+              });
+              if (!frozen) {
                 bindingWarning = `${bindingWarning}；协作冻结状态写入失败，请人工核对`;
               }
             }
