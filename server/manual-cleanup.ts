@@ -239,7 +239,7 @@ async function inspectTarget(context: CleanupContext): Promise<WorktreeTarget | 
     };
   } catch (error) {
     const message = errorMessage(error);
-    if (/ENOENT|no such file|不存在/.test(message)) {
+    if (/ENOENT|no such file|not exist|不存在/i.test(message)) {
       return inspectBranchOnly(ticket, targetBaseBranch);
     }
     if (/尚未合入|未合入/.test(message)) return { kind: "skip", reason: "unmerged", detail: message };
