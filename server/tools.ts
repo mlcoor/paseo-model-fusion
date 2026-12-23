@@ -1127,7 +1127,8 @@ export function createRouterTools(
             const agent = entry.agent;
             if (agent.workspaceId !== workspaceId) return false;
             if (agent.archivedAt !== undefined && agent.archivedAt !== null) return false;
-            return agent.status === "running" || agent.status === "initializing";
+            return agent.status === "running" || agent.status === "initializing" ||
+              agent.attentionReason === "permission" || (agent.pendingPermissions?.length ?? 0) > 0;
           });
           if (busyAgent !== undefined) {
             throw new Error(
@@ -1177,6 +1178,21 @@ export function createRouterTools(
             inspection.branch,
           );
           const warnings = branchResult.warning !== undefined ? [branchResult.warning] : [];
+          if (!branchResult.deleted) {
+            const pending = {
+              ticketId: input.ticketId, removed: false, skipReason: "resource_busy" as const,
+              skipDetail: branchResult.warning ?? "分支未删除",
+              remaining: [`分支 ${inspection.branch}`, "协作记录"], warnings,
+            };
+            await deps.stateStore.update((state) => {
+              const current = state.tickets[input.ticketId];
+              current.branchName = inspection.branch;
+              current.baseBranch = input.targetBranch;
+              current.cleanupRepoDir = inspection.commonRepoDir;
+              current.cleanupPending = pending;
+            });
+            return { isError: true, text: JSON.stringify({ ...pending, partialSuccess: true, retry: "面板重试清理" }) };
+          }
           const cleanedTicket = await markCleaned(deps.stateStore, input.ticketId);
           const fusion = await deleteFusionRecordAfterCleanup({
             fusionService: deps.fusionService,

@@ -693,7 +693,7 @@ function CleanupConfirmModal(props: {
             ]}
           >
             <Text style={[styles.cleanupButtonText, { color: colors.foreground, fontSize: smallFont }]}>
-              取消
+              {results.length ? "关闭" : "取消"}
             </Text>
           </Pressable>
           <Pressable
@@ -706,12 +706,12 @@ function CleanupConfirmModal(props: {
               {
                 backgroundColor: colors.accent,
                 borderColor: colors.accent,
-                opacity: busy || removable.length === 0 ? 0.5 : pressed ? 0.85 : 1,
+                opacity: busy || results.length > 0 || removable.length === 0 ? 0.5 : pressed ? 0.85 : 1,
               },
             ]}
           >
             <Text style={[styles.cleanupButtonText, { color: colors.accentForeground, fontSize: smallFont }]}>
-              {busy ? "清理中…" : `确认清理（${removable.length}）`}
+              {busy ? "清理中…" : results.length ? "已执行" : `确认清理（${removable.length}）`}
             </Text>
           </Pressable>
         </View>
@@ -815,7 +815,7 @@ function EditDetailStats(props: {
       ]}
     >
       {formatEditChangeSummary(detail)}
-      {detail.files.map((file) => `\n${file.filePath}`).join("")}
+
     </Text>
   );
 }
