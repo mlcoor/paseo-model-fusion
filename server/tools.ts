@@ -1258,8 +1258,12 @@ export function createRouterTools(
           const record = await deps.fusionService?.getTicket(ticket.ticketId).catch(() => undefined);
           const collaboration = record !== undefined ? {
             pending: Object.values(record.pending ?? {}).filter(item => item.state !== "resolved"),
-            wakeups: record.wakeups, implReuses: record.implReuses, frozen: record.frozen,
-            deliveries: Object.values(record.deliveries ?? {}).map(item => item.state === "sending" ? { ...item, state: "unknown" } : item),
+            wakeups: record.wakeups, frozen: record.frozen,
+            deliveries: Object.values(record.deliveries ?? {}).map(item => ({
+              ...item,
+              kind: record.events?.[item.eventKey]?.kind,
+              state: item.state === "sending" ? "unknown" : item.state,
+            })),
           } : undefined;
           const activeRuns = Object.values(state.activeRuns).filter(
             (run) => run.ticketId === input.ticketId,

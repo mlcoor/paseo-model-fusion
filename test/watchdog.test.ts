@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveRunAnchorMs } from "../server/watchdog.ts";
+import { hasRepeatedReads, resolveRunAnchorMs } from "../server/watchdog.ts";
 import type { ActiveRun } from "../server/types.ts";
 
 function makeRun(overrides: Partial<ActiveRun> = {}): ActiveRun {
@@ -48,5 +48,23 @@ describe("resolveRunAnchorMs", () => {
       resolveRunAnchorMs(makeRun({ turnStartedAt: "bad", startedAt: "also-bad" })),
       undefined,
     );
+  });
+});
+
+describe("hasRepeatedReads", () => {
+  it("requires sustained repeats in this turn and resets after other tools", () => {
+    const start = Date.now();
+    const entries = Array.from({ length: 8 }, (_, i) => ({
+      timestamp: new Date(start + i).toISOString(), turnId: "one", seqStart: i, seqEnd: i,
+      item: { type: "tool_call", callId: String(i), name: "shell", status: "completed", error: null,
+        detail: { type: "shell", command: `sed -n 1,20p file${i % 6}; head file` } } as const,
+    }));
+    assert.equal(hasRepeatedReads(entries, start), true);
+    assert.equal(hasRepeatedReads(entries, start + 1), false);
+    const commands = (name: string) => entries.map((e, i) => ({ ...e, item: {
+      ...e.item, detail: { ...e.item.detail, command: name + i },
+    } }));
+    assert.equal(hasRepeatedReads(commands("cat file"), start), false);
+    assert.equal(hasRepeatedReads([...entries, ...commands("npm test ")], start), false);
   });
 });

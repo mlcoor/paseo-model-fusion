@@ -30,6 +30,7 @@ export default function contribute(server: PluginServerContext) {
   const paseoAccessor = createPaseoAccessor();
   const watchdog = createRouterWatchdog({
     stateStore,
+    fusionStore,
     settings,
     paseo: paseoAccessor,
     notifications: server.notifications,

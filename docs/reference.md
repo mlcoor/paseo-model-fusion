@@ -40,9 +40,14 @@
 
 - 子会话用 `fusion_report({ eventId, kind, summary, evidence?, consumed? })` 提交成果 `result` 或异议 `objection`。`summary` 上限与指引回报长度一致（3,500 字），单次回报正文与证据完整保留；同一会话多次提交成果时按提交顺序拼接，超过 4,500 字保留开头并附截断提示，避免丢失关键结论。成果正文在内存中暂存，回合结束时按 `forwardCompletion` 转发一次，并在转发消息中明确标注 `fusion_report` 来源（`（附 fusion_report 成果回报）` 与 `[fusion_report 成果回报]`）。插件重载丢失暂存正文时回退到终稿。回合异常取消或失败时，若此前已成功提交 `fusion_report`，在开启 `forwardCompletion` 时仍会在取消/失败通知中附带 `[已提交的 fusion_report 成果]`，且不参与失败分类。异议单独排队通知。审查会话只允许 `result`。
 - 非审查搭档用 `fusion_ask_lead({ eventId, question, options?, recommendation?, consumed? })` 提交阻塞问题后结束当前回合。每个搭档最多一个待决问题。提问和异议每票共用 8 次通知预算。文本回退不改变权限或预算。
-- 主控用 `fusion_steer({ ticketId, agentId, eventId, text, mode?, replyTo? })` 指导直属搭档。默认 `queue`，运行中可请求 `steer`，实际生效回合依宿主和 Provider 而定。答复时 `replyTo` 取问题编号。搭档实际处理后可在成果或下一次提问中用 `consumed` 回传答复编号。缺少回执时主控核对原会话后可用 `fusion_steer({ ticketId, agentId, confirmConsumed })` 确认答复编号，不发送新消息。
+- 主控用 `fusion_steer({ ticketId, agentId, eventId, text, mode?, replyTo? })` 指导直属搭档。默认 `queue`，运行中可请求 `steer`，实际生效回合依宿主和 Provider 而定。仅答复 open 请示时复制通知中的 `replyTo`，回应异议或成果时省略。搭档实际处理答复后再复制 `consumed`，普通指导不需要回执。缺少回执时主控核对原会话后可用 `fusion_steer({ ticketId, agentId, confirmConsumed })` 确认答复编号，不发送新消息。
 - 同一事件重试须复用 `eventId`，同编号不同内容拒绝。每票最多 256 条事件。`submitted` 仅表示已提交，`unknown` 需人工核对，禁止重发。协作文件只保存事件摘要、引用和状态。`fusion_status({ ticketId })` 返回 `collaboration` 供核对。
-- 同一健康 `impl` 在首次独立审查前最多接受两次指导或续聊，共用计数。主控负责判断语义范围和阶段是否变化，变化时另派。插件校验所属工单、工作区、会话、模型和审查状态。宿主原生工具权限由宿主管理。
+- 同一健康 `impl` 在首次独立审查前可继续接受指导或续聊。主控负责判断语义范围和阶段是否变化，变化时另派。插件校验所属工单、工作区、会话、模型和审查状态。宿主原生工具权限由宿主管理。
+
+### 看门狗协作提醒
+
+- 待裁决、答复未确认消费或投递不明持续达到 `silenceTimeoutMinutes` 后，按票合并提醒，每次状态变化至多提醒一次，沿用 `alertCooldownMinutes`。核对原会话，不自动重发或代填回执。停轮等待不作为运行静默；实际运行仍受单轮超时保护。
+- 实现回合达到静默阈值和单轮时限的一半后，巡检复用现有时间线查询，最多检查最近 24 条记录。连续至少 8 次读取且其中有至少 2 次重复时，本轮提醒主控核对一次。该信号仅提示可能重复工作，不自动取消或重派。
 
 ### 异步派发与校验规则
 

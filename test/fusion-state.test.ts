@@ -22,7 +22,6 @@ function makeRecord(ticketId: string, overrides: Partial<FusionTicketRecord> = {
     updatedAt: now,
     sessionGeneration: 0,
     wakeups: 0,
-    implReuses: 0,
     ...overrides,
   };
 }
@@ -283,7 +282,6 @@ describe("hasUncertainFusionRecords", () => {
               modelProvider: "pi",
               model: "m",
               boundAt: "2026-12-21T00:00:00.000Z",
-              reuseCount: 0,
             },
           },
         }),

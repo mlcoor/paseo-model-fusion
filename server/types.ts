@@ -61,6 +61,7 @@ export const WATCHDOG_ALERT_KINDS = [
   "consecutive_failures",
   "silence_timeout",
   "turn_timeout",
+  "repeated_reads",
 ] as const;
 
 export type WatchdogAlertKind = (typeof WATCHDOG_ALERT_KINDS)[number];

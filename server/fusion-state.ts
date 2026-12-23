@@ -10,7 +10,6 @@ export const FUSION_STATE_FILE_NAME = "fusion-state.json";
 export const FUSION_LIMITS = {
   maxWakeupsPerTicket: 8,
   maxPendingPerSession: 1,
-  maxImplReuses: 2,
 } as const;
 
 export const FUSION_DELIVERY_STATES = [
@@ -56,7 +55,6 @@ export interface FusionSessionBinding {
   modelProvider: string;
   model: string;
   boundAt: string;
-  reuseCount: number;
   notice?: "ask" | "objection";
   lastCompletion?: string;
 }
@@ -75,6 +73,7 @@ export interface FusionPendingRecord {
 export interface FusionDeliveryRecord {
   eventKey: string;
   state: FusionDeliveryState;
+  agentId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -101,12 +100,12 @@ export interface FusionTicketRecord {
   parentAgentId?: string;
   sessionGeneration: number;
   wakeups: number;
-  implReuses: number;
   reservations?: Record<string, FusionReservationRecord>;
   sessions?: Record<string, FusionSessionBinding>;
   pending?: Record<string, FusionPendingRecord>;
   deliveries?: Record<string, FusionDeliveryRecord>;
   events?: Record<string, FusionEventSummary>;
+  lastCollaborationAlertAt?: string;
   frozen?: FusionTicketFrozenState;
 }
 
@@ -133,10 +132,11 @@ const sessionBindingSchema = z.strictObject({
   modelProvider: z.string().min(1),
   model: z.string().min(1),
   boundAt: z.string().min(1),
-  reuseCount: z.number().int().min(0),
+  // 旧版持久化仍带复用计数；读取时吸收并丢弃，避免旧文件无法加载。
+  reuseCount: z.number().int().min(0).optional(),
   notice: z.enum(["ask", "objection"]).optional(),
   lastCompletion: z.string().optional(),
-});
+}).transform(({ reuseCount: _legacy, ...current }) => current);
 
 const pendingSchema = z.strictObject({
   eventKey: z.string().min(1),
@@ -152,6 +152,7 @@ const pendingSchema = z.strictObject({
 const deliverySchema = z.strictObject({
   eventKey: z.string().min(1),
   state: z.enum(FUSION_DELIVERY_STATES),
+  agentId: z.string().min(1).optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -178,14 +179,15 @@ export const fusionTicketRecordSchema = z.strictObject({
   parentAgentId: z.string().min(1).optional(),
   sessionGeneration: z.number().int().min(0),
   wakeups: z.number().int().min(0),
-  implReuses: z.number().int().min(0),
+  implReuses: z.number().int().min(0).optional(),
   reservations: z.record(z.string(), reservationSchema).optional(),
   sessions: z.record(z.string(), sessionBindingSchema).optional(),
   pending: z.record(z.string(), pendingSchema).optional(),
   deliveries: z.record(z.string(), deliverySchema).optional(),
   events: z.record(z.string(), eventSummarySchema).optional(),
+  lastCollaborationAlertAt: z.string().datetime().optional(),
   frozen: frozenSchema.optional(),
-});
+}).transform(({ implReuses: _legacy, ...current }) => current);
 
 export const fusionStateSchema = z.strictObject({
   version: z.literal(FUSION_STATE_VERSION),

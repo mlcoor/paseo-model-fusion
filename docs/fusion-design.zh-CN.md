@@ -1,6 +1,6 @@
 # Fusion 协作模式：设计规格
 
-状态：首版提案，尚未实施。基线：本仓 `@getpaseo/plugin` 0.21.6。配套 [实施计划与验收矩阵](fusion-plan.zh-CN.md)。
+范围：保留首版设计。暂缓共享上下文，搭档独立核查证据，仅与主控通信。基线：本仓 `@getpaseo/plugin` 0.21.6。配套 [实施计划与验收矩阵](fusion-plan.zh-CN.md)。
 
 **用户留在主会话就能看到每个搭档最近做了什么、是否需要处理、如何进入原会话。刷新这块界面的全部工作由插件完成。** 即使所有协作工具都不可用，活动展示也能独立工作。主控称为 Lead，委派会话称为搭档（Sidekick）。
 
@@ -63,13 +63,13 @@ Activity = {key, category: read|search|edit|execute|verify|other,
 
 ## 3. 单票协作协议
 
-每票一个 Lead，多名搭档仅与 Lead 通信。任务交代复用 `route_delegate`，说明目标、范围、验证条件和需裁决事项。允许搭档对错误假设提出异议。**没有任何定期汇报要求**，常规成果沿用回合终稿即可。
+每票一个 Lead，多名搭档仅与 Lead 通信。任务交代复用 `fusion_delegate`，说明目标、范围、验证条件和需裁决事项。允许搭档对错误假设提出异议。**没有任何定期汇报要求**，常规成果沿用回合终稿即可。
 
 | 工具及拟定输入 | 谁调用、何时 | 效果 |
 |---|---|---|
-| `route_report(eventId, kind: result/objection, summary, evidence)` | 搭档有实质成果或异议时可选 | 成果留待终态合并；需改变方向的异议通知一次，必须停工的分歧直接走 ask |
-| `route_ask_lead(eventId, question, options, recommendation)` | 非审查搭档遇到必须裁决的问题 | 创建一个待决项，默认 queue 通知 Lead；搭档结束当前回合等待，不轮询、不占用运行槽 |
-| `route_steer(ticketId, agentId, eventId, mode, text, replyTo?)` | 仅所属 Lead，明确指定目标；入口默认 queue | 活跃非审查回合可选 steer；答复关联待决项，空闲时通过现有续派守卫重新占位，禁止 interrupt |
+| `fusion_report(eventId, kind: result/objection, summary, evidence)` | 搭档有实质成果或异议时可选 | 成果留待终态合并；需改变方向的异议通知一次，必须停工的分歧直接走 ask |
+| `fusion_ask_lead(eventId, question, options, recommendation)` | 非审查搭档遇到必须裁决的问题 | 创建一个待决项，默认 queue 通知 Lead；搭档结束当前回合等待，不轮询、不占用运行槽 |
+| `fusion_steer(ticketId, agentId, eventId, mode, text, replyTo?)` | 仅所属 Lead，明确指定目标；入口默认 queue | 活跃非审查回合可选 steer；答复关联待决项，空闲时通过现有续派守卫重新占位，禁止 interrupt |
 
 `agent.open.before` 按角色最小挂载。每次执行从 `AgentToolContext.agent` 取真实调用者，以工单、父子关系、角色、工作区、会话代次、有效状态再次核验。旧的续派、状态查询和清理入口不能绕过这些约束。子会话没有递归委派或跨票通信能力。文本回退只供阅读，不能触发授权、扩大范围、自动恢复或调整预算。未挂载工具时仍可通过终稿和原生会话协作。
 
@@ -86,7 +86,7 @@ Activity = {key, category: read|search|edit|execute|verify|other,
 
 - 默认 `fusion`，缺少新字段也视为开启；显式关闭使用 `classic`。桌面、紧凑输入菜单与设置页共用“路由指引”单一选择器，提供关闭、Classic 路由和 Fusion 协作三档。当前会话覆盖优先于全局默认值。首次派发时固化工单模式；存量票保持 Classic。设置变更只影响新票。紧急关闭可立即停止新协作发送和观测，保留待决与不确定记录，不重放、不打断已执行任务。跨票共享、自由群聊、强制暂停和自动升级模型均不进入首版。
 - 活动仅驻内存。保留 `server/types.ts` 严格 v1 和 `state.json`，另设版本化 `fusion-state.json`，仅保存模式、票创建标识、会话代次、范围标识、预留计数、待决引用、事件摘要与投递状态。正文不落入协作文件；重启后未发正文需人工重新确认。使用单写者串行更新与临时文件原子替换；P0 验证单写者前提。两个文件没有跨文件原子性：先写协作预留，路由绑定确认后激活，发送前双向复核；孤立或损坏记录冻结协作并提示核对，不能据此恢复写权限。成功清票后删除关联记录；失败保留。旧票无协作记录走 Classic，新建 Fusion 会话缺绑定时禁止协作操作。
-- 首版候选上限：每票 8 次新增自动唤醒、每会话 1 个待决项、同一 impl 首轮后最多复用 2 次。仅统计插件新增协作投递，现有告警和完成转发按原规则。确认未发送才退回预留，未知保留；达到上限停止新增自动投递，提示人工接手，不自动追加预算。外部启动的回合只能观测，钩子不能强制拦截。
-- impl 复用要求同票、同工作区、同范围标识和模型配置，健康空闲、首次独立审查前、有剩余预算。所有入口共享并发和写审互斥守卫。截断、换阶段、换模型、审后修复均新派；review 每轮干净会话，禁止续聊、下行指导和读取其他审查上下文，保留现有审查上限。只读能力仍需宿主权限配置验证。
+- 首版候选上限：每票 8 次新增自动唤醒、每会话 1 个待决项。仅统计插件新增协作投递，现有告警和完成转发按原规则。确认未发送才退回预留，未知保留；达到上限停止新增自动投递，提示人工接手，不自动追加预算。外部启动的回合只能观测，钩子不能强制拦截。
+- impl 复用要求同票、同工作区、同范围标识和模型配置，健康空闲、首次独立审查前。所有入口共享并发和写审互斥守卫。截断、换阶段、换模型、审后修复均新派；review 每轮干净会话，禁止续聊、下行指导和读取其他审查上下文，保留现有审查上限。只读能力仍需宿主权限配置验证。
 
 参考：[Devin Local Fusion](https://cognition.com/blog/local-fusion) · [Paseo 时间线事件](https://paseo.sh/docs/sdk/providers-and-events#follow-timeline-events) · [插件订阅](https://paseo.sh/docs/plugins/reference#subscriptions)。SDK 类型只证明接口存在，宿主行为以实施计划中的实测记录为准。

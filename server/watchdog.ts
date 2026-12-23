@@ -3,12 +3,34 @@ import type {
   PluginNotifications,
   PluginSettings,
 } from "@getpaseo/plugin/server";
+import { collaborationReminder, reserveReminder } from "./collaboration-watch.ts";
+import type { FusionStateStore } from "./fusion-state.ts";
 import { buildWatchdogAlert } from "./prompts.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
 import type { ActiveRun, WatchdogAlertKind } from "./types";
 
 type RouterPaseo = AgentToolContext["paseo"];
+
+type TimelinePage = Awaited<ReturnType<ReturnType<RouterPaseo["agents"]["ref"]>["timeline"]["refetch"]>>;
+
+function readsOnly(command: string): boolean {
+  return command.split(/(?<!\\)[;|]|&&/).every(part =>
+    /^(cat|sed -n|head|tail|rg|grep|ls|wc)\s+[^&>]+$/.test(part.trim()),
+  );
+}
+
+export function hasRepeatedReads(entries: readonly Pick<TimelinePage["entries"][number], "item" | "timestamp">[], since: number): boolean {
+  const reads: string[] = [];
+  for (const { item, timestamp } of entries) {
+    if (item.type !== "tool_call" || !(Date.parse(timestamp) >= since)) continue;
+    const { detail } = item;
+    if (detail.type === "read") reads.push(JSON.stringify([detail.filePath, detail.offset, detail.limit]));
+    else if (detail.type === "shell" && readsOnly(detail.command)) reads.push(detail.command);
+    else reads.length = 0;
+  }
+  return reads.length >= 8 && reads.length - new Set(reads).size >= 2;
+}
 
 export interface RouterPaseoAccessor {
   get(): RouterPaseo | undefined;
@@ -53,6 +75,7 @@ export interface RouterWatchdog {
 
 export interface RouterWatchdogDependencies {
   stateStore: RouterStateStore;
+  fusionStore: FusionStateStore;
   settings: PluginSettings<RouterSettingsSchema>;
   paseo: RouterPaseoAccessor;
   notifications: PluginNotifications;
@@ -111,6 +134,32 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     });
   };
 
+  const notify = async (parentAgentId: string | null, agentId: string, message: string) => {
+    let sent = false;
+    const paseo = deps.paseo.get();
+    if (paseo !== undefined && parentAgentId !== null) {
+      try {
+        await paseo.agents.ref(parentAgentId).send(message, { activeTurnBehavior: "queue" });
+        sent = true;
+      } catch (error) {
+        console.error("paseo-model-fusion watchdog parent send failed", error);
+      }
+    }
+    if (!sent) {
+      try {
+        await deps.notifications.send({
+          title: "paseo-model-fusion 看门狗告警",
+          body: message,
+          open: { type: "agent", agentId: agentId },
+        });
+        sent = true;
+      } catch (error) {
+        console.error("paseo-model-fusion watchdog notification failed", error);
+      }
+    }
+    return sent;
+  };
+
   const dispatchAlert = async (
     run: ActiveRun,
     kind: WatchdogAlertKind,
@@ -134,28 +183,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       ...(kind === "consecutive_failures" ? { consecutiveFailures: run.consecutiveFailures } : {}),
     });
 
-    let sent = false;
-    const paseo = deps.paseo.get();
-    if (paseo !== undefined && run.parentAgentId !== null) {
-      try {
-        await paseo.agents.ref(run.parentAgentId).send(message, { activeTurnBehavior: "queue" });
-        sent = true;
-      } catch (error) {
-        console.error("paseo-model-fusion watchdog parent send failed", error);
-      }
-    }
-    if (!sent) {
-      try {
-        await deps.notifications.send({
-          title: "paseo-model-fusion 看门狗告警",
-          body: message,
-          open: { type: "agent", agentId: run.agentId },
-        });
-        sent = true;
-      } catch (error) {
-        console.error("paseo-model-fusion watchdog notification failed", error);
-      }
-    }
+    const sent = await notify(run.parentAgentId, run.agentId, message);
     if (!sent) return false;
     await recordAlert(run, kind, new Date().toISOString());
     return true;
@@ -252,6 +280,19 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     await reconcileOnce(target);
   };
 
+  const inspectCollaboration = async (settings: RouterSettings, nowMs: number) => {
+    const store = deps.fusionStore;
+    const records = await store.listTickets();
+    const { tickets } = await deps.stateStore.load();
+    for (const record of records) {
+      const ticket = tickets[record.ticketId];
+      if (!ticket?.parentAgentId || !collaborationReminder(record, ticket, settings.watchdog, nowMs)) continue;
+      const message = await reserveReminder(store, record, ticket, settings.watchdog, nowMs);
+      if (!message) continue;
+      await notify(ticket.parentAgentId, ticket.parentAgentId, message);
+    }
+  };
+
   const inspectSilence = async (
     run: ActiveRun,
     settings: RouterSettings,
@@ -260,11 +301,14 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
   ): Promise<void> => {
     const paseo = deps.paseo.get();
     if (paseo === undefined) return;
-    let payload: Awaited<ReturnType<ReturnType<RouterPaseo["agents"]["ref"]>["timeline"]["refetch"]>>;
+    const checkReads = run.role === "impl" && elapsedMinutes >= settings.watchdog.maxTurnMinutes / 2 &&
+      elapsedMinutes < settings.watchdog.maxTurnMinutes &&
+      (!run.lastAlertAt?.repeated_reads || Date.parse(run.lastAlertAt.repeated_reads) < Date.parse(run.turnStartedAt ?? run.startedAt));
+    let payload: TimelinePage;
     try {
       payload = await paseo.agents
         .ref(run.agentId)
-        .timeline.refetch({ direction: "tail", limit: 1 });
+        .timeline.refetch({ direction: "tail", limit: checkReads ? 24 : 1 });
     } catch (error) {
       if (!isMissingAgentError(error)) throw error;
       await deps.stateStore.deleteActiveRun(run.agentId);
@@ -277,6 +321,9 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       run.lastEndCursor = cursor;
       run.lastCursorChangedAt = nowIso;
       await mergeCursor(run.agentId, cursor, nowIso);
+      if (checkReads && hasRepeatedReads(payload.entries, Date.parse(run.turnStartedAt ?? run.startedAt))) {
+        await dispatchAlert(run, "repeated_reads", settings, { elapsedMinutes });
+      }
       return;
     }
     const lastChangeAt = run.lastCursorChangedAt ?? run.turnStartedAt ?? run.startedAt;
@@ -286,13 +333,21 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
   };
 
   const inspectRun = async (run: ActiveRun, settings: RouterSettings, nowMs: number): Promise<void> => {
-    const anchor = run.turnStartedAt ?? run.startedAt;
-    const elapsedMinutes = (nowMs - Date.parse(anchor)) / 60_000;
+    const anchor = resolveRunAnchorMs(run);
+    if (anchor === undefined) return;
+    const elapsedMinutes = (nowMs - anchor) / 60_000;
     if (elapsedMinutes >= settings.watchdog.silenceTimeoutMinutes) {
-      await inspectSilence(run, settings, nowMs, elapsedMinutes);
+      try {
+        await inspectSilence(run, settings, nowMs, elapsedMinutes);
+      } catch (error) {
+        console.error("paseo-model-fusion watchdog timeline unavailable", error);
+      }
     }
     if (elapsedMinutes >= settings.watchdog.maxTurnMinutes) {
-      await dispatchAlert(run, "turn_timeout", settings, { elapsedMinutes });
+      const current = (await deps.stateStore.load()).activeRuns[run.agentId];
+      if (current && resolveRunAnchorMs(current) === anchor) {
+        await dispatchAlert(run, "turn_timeout", settings, { elapsedMinutes });
+      }
     }
   };
 
@@ -321,6 +376,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
           console.error(`paseo-model-fusion watchdog run ${run.agentId} failed`, error);
         }
       }
+      await inspectCollaboration(settings, nowMs);
     } finally {
       ticking = false;
     }

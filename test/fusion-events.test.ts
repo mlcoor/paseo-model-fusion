@@ -1,5 +1,6 @@
+import { collaborationReminder, reserveReminder } from "../server/collaboration-watch.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -48,7 +49,7 @@ test("one question, one linked answer, explicit consumption, no persisted body",
   const record = await store.getTicket("T");
   assert.equal(record?.pending?.[ask.key].state, "resolved");
   assert.equal(record?.wakeups, 1);
-  assert.equal(record?.implReuses, 1);
+  await assert.rejects(send({ ...reply, eventId: "again", replyTo: ask.key }), /已结清/);
   assert.doesNotMatch(await readFile(path, "utf8"), /private/);
 });
 
@@ -75,18 +76,19 @@ test("review isolation and sender, scope, profile and generation checks", async 
   await assert.rejects(send({ kind: "result" }), /绑定/);
 });
 
-test("review, failures and reuse budget gate guidance", async t => {
+test("only healthy pre-review implementations accept repeated guidance", async t => {
   const { send, finish, ticket, session } = await setup(t, "impl");
   const down = { kind: "steer", sender: "lead" } as const;
   await assert.rejects(send({ ...down, ticket: { ...ticket, reviewRounds: 1 } }), /审前/);
   await assert.rejects(send({ ...down, session: { ...session, consecutiveFailures: 1 } }), /健康/);
-  for (let i = 0; i < FUSION_LIMITS.maxImplReuses; i++) {
+  for (let i = 0; i < 5; i++) {
     const r = await send({ ...down, eventId: String(i) });
     await finish(r.key);
     assert.equal((await send({ ...down, eventId: String(i) })).duplicate, true);
   }
-  await assert.rejects(send(down), /复用次数/);
-  await assert.rejects(send({}), /无法继续复用/);
+  const ask = await send({});
+  await finish(ask.key);
+  await finish((await send({ ...down, replyTo: ask.key })).key);
 });
 
 test("objections stop at budget and guidance cannot interrupt", async t => {
@@ -276,4 +278,65 @@ test("fusion_steer confirmConsumed failures return an error result instead of th
   );
   assert.equal(result.isError, true);
   assert.equal(result.text, "未找到当前会话已提交的关联答复");
+});
+
+test("legacy counters are discarded on the next update", async t => {
+  const { path, send, finish } = await setup(t, "impl");
+  const old = JSON.parse(await readFile(path, "utf8"));
+  old.tickets.T.implReuses = 2;
+  old.tickets.T.sessions.child.reuseCount = 2;
+  await writeFile(path, JSON.stringify(old));
+  await finish((await send({ kind: "steer", sender: "lead" })).key);
+  assert.doesNotMatch(await readFile(path, "utf8"), /reuseCount|implReuses/);
+});
+
+test("objections cannot be mistaken for questions or silently resent", async t => {
+  const { send, finish, store } = await setup(t, "impl");
+  const objection = await send({ kind: "objection" });
+  await finish(objection.key);
+  const guidance = { kind: "steer", sender: "lead", eventId: "guide" } as const;
+  await assert.rejects(send({ ...guidance, replyTo: objection.key }), /省略 replyTo/);
+  await assert.rejects(send({ ...guidance, replyTo: "0".repeat(64) }), /fusion_status/);
+  assert.equal(Object.keys((await store.getTicket("T"))!.events!).length, 1);
+  await finish((await send(guidance)).key);
+});
+
+test("watchdog claims overdue asks once and distinguishes replies after restart", async t => {
+  const { ticket, store, send, finish, path, event } = await setup(t, "impl");
+  const settings = DEFAULT_ROUTER_SETTINGS.watchdog;
+  const now = Date.parse(event.now);
+  const timeout = settings.silenceTimeoutMinutes * 60_000;
+  const ask = await send({});
+  await finish(ask.key);
+  const snapshot = (await store.getTicket("T"))!;
+  assert.equal(collaborationReminder(snapshot, ticket, settings, now + timeout - 1), undefined);
+  assert.equal(collaborationReminder(snapshot, ticket, { ...settings, enabled: false }, now + timeout), undefined);
+  assert.equal(collaborationReminder(snapshot, { ...ticket, status: "completed" }, settings, now + timeout), undefined);
+  assert.equal(collaborationReminder(snapshot, { ...ticket, parentAgentId: "other" }, settings, now + timeout), undefined);
+  const reopened = createFileFusionStateStore(path);
+  const claim = (ms: number) => reserveReminder(reopened, snapshot, ticket, settings, ms);
+  assert.match((await claim(now + timeout))!, /等待裁决/);
+  assert.equal(await claim(now + 10 * timeout), undefined);
+  const answer = await send({ kind: "steer", sender: "lead", eventId: "answer", replyTo: ask.key });
+  const sentAt = new Date(now + timeout + 1000).toISOString();
+  await store.update(s => finishDelivery(s.tickets.T, answer.key, "child", true, sentAt));
+  assert.equal(await claim(now + 2 * timeout + 1000), undefined);
+  assert.match((await claim(now + 4 * timeout))!, /未确认消费/);
+  await send({ kind: "result", eventId: "done", consumed: answer.key });
+  assert.equal(await claim(now + 6 * timeout), undefined);
+  await store.deleteTicket("T");
+  assert.equal(await claim(now + 7 * timeout), undefined);
+  assert.equal(await store.getTicket("T"), undefined);
+});
+
+test("uncertain deliveries take priority over pending questions", async t => {
+  const { ticket, store, send, event } = await setup(t, "research");
+  const ask = await send({});
+  const settings = DEFAULT_ROUTER_SETTINGS.watchdog;
+  const now = Date.parse(event.now) + settings.silenceTimeoutMinutes * 60_000;
+  const check = async () => collaborationReminder((await store.getTicket("T"))!, ticket, settings, now)!;
+  assert.match(await check(), /投递结果不明/);
+  await store.update(s => finishDelivery(s.tickets.T, ask.key, "child", false, event.now));
+  assert.match(await check(), /禁止重发/);
+  assert.doesNotMatch(await check(), /等待裁决/);
 });

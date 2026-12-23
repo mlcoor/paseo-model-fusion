@@ -6,10 +6,12 @@ import type { RouterToolDependencies } from "./tools.ts";
 import { assertCanResume, findSessionByAgentId } from "./policy.ts";
 import { finishDelivery, reserveEvent, type CollaborationEvent } from "./fusion-events.ts";
 
-const eventId = z.string().trim().min(1).max(128);
-const message = z.string().trim().min(1).max(REPORT_LIMITS.maxChars);
+const eventId = z.string().trim().min(1).max(128).describe("自定事件编号（1–128 字符），例如 guide-01。同一请求重试沿用原编号，新请求换编号");
+const message = z.string().trim().min(1).max(REPORT_LIMITS.maxChars).describe(`最多 ${REPORT_LIMITS.maxChars} 字符，超长请压缩`);
 const key = z.string().regex(/^[a-f0-9]{64}$/);
-const receipt = key.optional().describe("已实际处理的主控答复编号，只有确实消费了消息才填写");
+const receipt = key.optional().describe(
+  "已实际处理的主控答复编号（答复通知中的 64 位编号），只有确实消费了消息才填写；未消费留空",
+);
 const MAX_REPORT_CHARS = REPORT_LIMITS.maxChars + 1000;
 const REPORT_TRUNCATED_SUFFIX = "\n[已截断，请用 get_agent_activity 查看完整输出]";
 
@@ -31,7 +33,9 @@ export const steerSchema = z.strictObject({
   eventId,
   mode: z.enum(["queue", "steer"]).default("queue"),
   text: message,
-  replyTo: key.optional().describe("答复待决问题时填写问题编号"),
+  replyTo: key.optional().describe(
+    "仅答复 open 状态的 ask 时填写该问题编号（见 ask 通知或 fusion_status({ ticketId }) 的 pending）。异议与成果不创建待决项；回应异议或补充指导时省略本字段，直接发送普通 steer。",
+  ),
 });
 
 type Outgoing = Pick<CollaborationEvent, "eventId" | "kind" | "text" | "mode" | "replyTo" | "consumed"> & {
@@ -112,12 +116,12 @@ export async function collaborate(
     return { text: JSON.stringify(reserved) };
   }
   const target = paseo.agents.ref(down ? agentId : lead);
-  const header = down
-    ? "主控指导"
-    : input.kind === "ask"
-      ? `待裁决，请用 ${ROUTER_TOOL_NAMES.steer} 的 replyTo 关联编号`
-      : "搭档异议";
-  const body = `[${header}] 工单 ${ticketId}，搭档 ${agentId}，编号 ${reserved.key}\n${input.text}`;
+  const header = down ? "主控指导" : input.kind === "ask" ? "待裁决" : "搭档异议";
+  let hint = "普通指导，无需填写 consumed。";
+  if (input.kind === "ask") hint = `请用 fusion_steer 答复，关联 replyTo="${reserved.key}"`;
+  if (input.kind === "objection") hint = "异议不创建待决项，回应时省略 replyTo。";
+  if (input.replyTo) hint = `处理答复后，下一次上报或请示请填 consumed="${reserved.key}"`;
+  const body = `[${header}] 工单 ${ticketId}，搭档 ${agentId}。${hint}\n${input.text}`;
   let mode = active ? input.mode : "queue";
   const send = () => target.send(body, { messageId: reserved.key, activeTurnBehavior: mode });
   let submitted = false;
@@ -174,12 +178,13 @@ export function createFusionTools(
   return [
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.report,
-      description: "向所属主控提交实质成果或异议。成果随终稿合并，异议单独通知。禁止进度打卡。",
+      description:
+        "向所属主控提交实质成果或异议。成果随终稿合并，异议单独通知。二者都不创建待决项，主控回应时直接发送普通 steer（不传 replyTo）。禁止进度打卡。",
       input: z.strictObject({
         eventId,
         kind: z.enum(["result", "objection"]),
         summary: message,
-        evidence: z.string().max(1000).optional(),
+        evidence: z.string().max(1000).optional().describe("证据定位，最多 1000 字符"),
         consumed: receipt,
       }),
       execute: (input, context) =>
@@ -194,7 +199,8 @@ export function createFusionTools(
     }),
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.askLead,
-      description: "遇到必须裁决的阻塞问题才调用。提交后结束回合，等待主控答复，禁止轮询。",
+      description:
+        "遇到必须裁决的阻塞问题才调用。提交后结束回合，等待主控答复，禁止轮询。只有本工具创建待决项，主控答复时用 fusion_steer 的 replyTo 关联返回的编号。",
       input: z.strictObject({
         eventId,
         question: message,
@@ -214,13 +220,17 @@ export function createFusionTools(
     }),
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.steer,
-      description: "同票同范围指导或答复直属搭档，默认 queue。仅活跃回合可选 steer，不保证本轮送达。重试沿用 eventId。",
+      description:
+        "同票同范围指导或答复直属搭档，默认 queue。仅活跃回合可选 steer，不保证本轮送达。重试沿用 eventId。replyTo 只用于答复 open 的 ask；异议与成果不创建待决项，回应时省略 replyTo。",
       input: steerSchema.partial({ eventId: true, text: true }).extend({
         confirmConsumed: key.optional().describe("主控核对原会话后确认已消费的答复编号，仅结清待决项，不发送消息"),
       }),
       execute: async (input, context) => {
         const { confirmConsumed, ...request } = input;
-        if (!confirmConsumed) return execute(context, { ...steerSchema.parse(request), kind: "steer" });
+        if (!confirmConsumed) {
+          if (!request.eventId || !request.text) return { isError: true, text: "指导或答复需要 eventId 和 text；例如 eventId=guide-01，同一请求重试沿用原编号。" };
+          return execute(context, { ...request, eventId: request.eventId, text: request.text, kind: "steer" });
+        }
         try {
           if (request.eventId || request.text || request.replyTo) throw new Error("确认消费时不得附带新消息");
           return await exclusive(async () => {

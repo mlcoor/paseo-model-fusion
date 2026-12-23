@@ -20,7 +20,7 @@
 - `server/settings.ts`：再导出共享配置定义。
 - `server/state-store.ts`：主工单与活跃运行状态存储接口、Zod 校验与原子文件实现。
 - `server/fusion-state.ts` & `server/fusion.ts`：协作绑定、预留、待决项、投递状态与文件锁原子存储。
-- `server/fusion-events.ts` & `server/fusion-tools.ts`：协作事件校验、唤醒/复用预算与 `fusion_report` / `fusion_ask_lead` / `fusion_steer` 工具实现。
+- `server/fusion-events.ts` & `server/fusion-tools.ts`：协作事件校验、唤醒预算与 `fusion_report` / `fusion_ask_lead` / `fusion_steer` 工具实现。
 - `server/policy.ts`：分角色并发、工作区互斥、worktree 审查轮次上限、模型升级与工单状态转换策略纯函数。
 - `server/prompts.ts`：委派提示词与告警文案；复用 `shared/instructions.ts` 的 `DELEGATED_TAIL` 与回报长度文本。
 - `server/cleanup.ts`：纯 git 核查与 `worktree list --porcelain` 解析。
@@ -58,7 +58,7 @@ paseo plugin logs paseo-model-fusion
 
 - 并发上限按主控 `parentAgentId` 与四角色（`research` / `plan` / `impl` / `review`）分别独立计数；
 - `fusion_delegate` 统一承接四角色新派、备用回退与授权升级，`fusion_resume` 仅按 `agentId` 续聊且禁止用于 `review`；
-- 双向协作提供 `fusion_report`、`fusion_ask_lead` 与 `fusion_steer`，受唤醒预算、复用上限与幂等键保护；
+- 双向协作提供 `fusion_report`、`fusion_ask_lead` 与 `fusion_steer`，受唤醒预算与幂等键保护；
 - `forwardCompletion` 默认开启，自动向父主控排队转发末轮摘要（超过 3,500 字截断）；
 - `autoInstructions` 默认开启，支持输入框「Fusion 协作」两档开关（`开启` / `关闭`）与 `/paseo-model-fusion` 斜杠命令；
 - `fusion_cleanup` 依次核查活跃任务、分支已合入、工作区干净，再归档工作区、清理已合入分支并更新工单（共享工作区工单仅归档本票子会话）；

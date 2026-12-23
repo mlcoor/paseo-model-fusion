@@ -80,7 +80,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
           scopeId,
           sessionGeneration: 0,
           wakeups: 0,
-          implReuses: 0,
         };
       const sessionGeneration = nextSessionGeneration(base);
       const reservation: FusionReservationRecord = {
@@ -151,7 +150,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
           parentAgentId: input.parentAgentId,
           sessionGeneration: 0,
           wakeups: 0,
-          implReuses: 0,
         };
       const existingReservation = base.reservations?.[input.creationId];
       const nextGeneration =
@@ -180,7 +178,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
         modelProvider: input.profile.provider,
         model: input.profile.model,
         boundAt: input.now,
-        reuseCount: 0,
       };
       const next: FusionTicketRecord = {
         ...reserved,
