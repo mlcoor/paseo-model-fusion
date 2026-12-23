@@ -682,14 +682,7 @@ export function describeToolCallError(item: ToolCallTimelineItem): string | unde
   let fromDetail: string | undefined;
   switch (detail.type) {
     case "shell": {
-      const output =
-        detail.output !== undefined ? tailExcerpt(detail.output, MAX_ERROR_CHARS) : undefined;
-      const exit = typeof detail.exitCode === "number" ? `退出码 ${detail.exitCode}` : undefined;
-      if (exit !== undefined && output !== undefined) {
-        fromDetail = compactText(`${exit}：${output}`, MAX_ERROR_CHARS);
-      } else {
-        fromDetail = output ?? exit;
-      }
+      fromDetail = describeShellFailure(detail.output, detail.exitCode);
       break;
     }
     case "fetch": {
@@ -727,6 +720,81 @@ export function describeToolCallError(item: ToolCallTimelineItem): string | unde
     return compactText(`${fromError} · ${fromDetail}`, MAX_ERROR_CHARS);
   }
   return fromError ?? fromDetail;
+}
+
+const SHELL_EXIT_PATTERNS = [
+  /^Command exited with code (\d+)$/i,
+  /^(?:process )?exited with (?:status|code) (\d+)$/i,
+  /^exit status (\d+)$/i,
+];
+
+const SHELL_ERROR_PATTERNS = [
+  /\berror:/i,
+  /\bfatal:/i,
+  /\bexception\b/i,
+  /\btraceback\b/i,
+  /\bpanic:/i,
+  /\bfailed\b/i,
+  /permission denied/i,
+  /no such file/i,
+  /command not found/i,
+  /\bnot found\b/i,
+  /syntax error/i,
+  /\binvalid\b/i,
+  /\bcannot\s/i,
+  /\bunable to\s/i,
+  /segmentation fault/i,
+  /\bassertion\b/i,
+  /npm err!/i,
+  /\beacces\b/i,
+  /\benoent\b/i,
+];
+
+function parseShellExitLine(line: string): number | undefined {
+  for (const pattern of SHELL_EXIT_PATTERNS) {
+    const match = pattern.exec(line);
+    if (match !== null) return Number.parseInt(match[1], 10);
+  }
+  return undefined;
+}
+
+function isShellErrorLine(line: string): boolean {
+  return SHELL_ERROR_PATTERNS.some((pattern) => pattern.test(line));
+}
+
+function formatShellFailure(exitCode: number | undefined, errorLines: readonly string[]): string | undefined {
+  const exit = exitCode !== undefined ? `退出码 ${exitCode}` : undefined;
+  const excerpt = errorLines.length > 0 ? errorLines.slice(-3).join(" | ") : undefined;
+  if (exit !== undefined && excerpt !== undefined) return compactText(`${exit}：${excerpt}`, MAX_ERROR_CHARS);
+  return exit ?? excerpt;
+}
+
+function describeShellFailure(
+  output: string | undefined,
+  detailExitCode: number | null | undefined,
+): string | undefined {
+  const lines = (output ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  let exitCode = typeof detailExitCode === "number" ? detailExitCode : undefined;
+  const contentLines: string[] = [];
+  for (const line of lines) {
+    const parsed = parseShellExitLine(line);
+    if (parsed === undefined) {
+      contentLines.push(line);
+      continue;
+    }
+    // 输出里的末尾状态行可补充缺失的退出码；显式 exitCode 优先。
+    if (exitCode === undefined) exitCode = parsed;
+  }
+  const errorLines = contentLines.filter(isShellErrorLine);
+  if (errorLines.length > 0) return formatShellFailure(exitCode, errorLines);
+  if (exitCode !== undefined) return `退出码 ${exitCode}`;
+  if (contentLines.length === 0 || contentLines.length > 3) return undefined;
+  const fallback = contentLines.join(" | ");
+  if (fallback.length > 300) return undefined;
+  return compactText(fallback, MAX_ERROR_CHARS);
 }
 
 export function latestFailedActivity(recent: readonly Activity[]): Activity | undefined {

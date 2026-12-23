@@ -302,7 +302,7 @@ describe("activity model helpers", () => {
           output: "line 1\nfatal: bad object badref\n",
         },
       }),
-      "退出码 128：line 1 | fatal: bad object badref",
+      "退出码 128：fatal: bad object badref",
     );
     assert.equal(
       describeToolCallError({

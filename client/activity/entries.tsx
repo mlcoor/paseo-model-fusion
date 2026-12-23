@@ -137,6 +137,7 @@ export function FusionActivityPanel(props: PluginWorkspacePanelProps<FusionActiv
       leadAgentTitle={leadTitle}
       openAgent={openAgent}
       openWorkspace={openWorkspace}
+      tab={props.tab}
     />
   );
 }
