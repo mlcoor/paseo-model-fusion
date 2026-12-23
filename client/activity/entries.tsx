@@ -129,6 +129,7 @@ export function FusionActivityPanel(props: PluginWorkspacePanelProps<FusionActiv
 
   return (
     <ActivityView
+      key={`${props.host.id}:${resolvedLeadAgentId}`}
       theme={props.theme}
       host={props.host}
       layout={props.layout}

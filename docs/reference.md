@@ -13,7 +13,7 @@
 | `review` | 正在审查中，或审查回合刚结束待主控裁决或新派 `impl` 修复。 |
 | `suspended` | 带 `impl` worktree 的工单审查轮次达上限，挂起待用户裁决（仅放行 `fusion_cleanup`）。 |
 | `failed` | 最近一次委派回合失败且当前无其他活跃回合。 |
-| `completed` | 仅由 `fusion_cleanup` 在完成交付回收后设置；原为 `suspended` 时仍保持 `suspended`。 |
+| `completed` | 通过面板或 `fusion_cleanup` 完成资源回收后设置；原为 `suspended` 时仍保持 `suspended`。 |
 
 状态转换集中由 `server/policy.ts` 的 `transitionTicketStatus` 表达：
 
@@ -33,7 +33,7 @@
 
 - `fusion_delegate`：`{ ticketId, role, title?, prompt, reReviewReason?, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider?, manual? }`
 - `fusion_resume`：`{ agentId, prompt, manual? }`
-- `fusion_cleanup` 接收 `{ ticketId, targetBranch, dryRun? }`。所属主控在整票验收后调用，`dryRun: true` 只做预检。无独立工作区时保留 `targetBranch` 参数以统一调用格式，工具只核验并归档本票已停止的子会话，保留共享工作区和分支。独立工作区仍需通过合并及干净检查。单次回合结束只释放运行占位，保留后续续聊、审查和修复所需的资源。
+- `fusion_cleanup` 接收 `{ ticketId, targetBranch, dryRun? }`。所属主控仅在用户明确要求清理时调用，`dryRun: true` 只做预检。无独立工作区时保留 `targetBranch` 参数以统一调用格式，工具只核验并归档本票已停止的子会话，保留共享工作区和分支。独立工作区仍需通过合并及干净检查。单次回合结束只释放运行占位，保留后续续聊、审查和修复所需的资源。
 - `fusion_status`：`{ ticketId?, scope?, includeCompleted?, modeOnly?, includeInstructions? }`（`scope` 默认 `mine`，`includeCompleted` 默认 `false`）
 
 ### Fusion 双向协作

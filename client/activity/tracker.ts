@@ -272,7 +272,7 @@ export function mergeTrackedActivity(
     const summary = input.summary.length > 0 ? input.summary : existing.summary;
     const label = input.label ?? existing.label;
     const error = input.error ?? existing.error;
-    const edit = input.edit ?? existing.edit;
+    const edit = input.edit?.missingContent && existing.edit ? existing.edit : input.edit ?? existing.edit;
     const next: TrackedActivity = {
       ...existing,
       at: input.at,

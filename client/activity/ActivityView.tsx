@@ -444,8 +444,8 @@ function ActivityStepList(props: {
                   styles.stepVerb,
                   {
                     color: isFailed ? colors.statusDanger : colors.foreground,
-                    fontSize: typography.sm,
-                    lineHeight: typography.smLineHeight,
+                    fontSize: typography.content,
+                    lineHeight: typography.contentLineHeight,
                   },
                 ]}
                 numberOfLines={1}
@@ -457,8 +457,8 @@ function ActivityStepList(props: {
                   styles.stepCompactSummary,
                   {
                     color: colors.foregroundMuted,
-                    fontSize: typography.sm,
-                    lineHeight: typography.smLineHeight,
+                    fontSize: typography.content,
+                    lineHeight: typography.contentLineHeight,
                   },
                 ]}
                 numberOfLines={1}
@@ -1870,7 +1870,9 @@ export function ActivityView(props: ActivityViewProps) {
       const plan = await cleanup.plan({ leadAgentId: props.leadAgentId, ticketIds });
       if (leadRef.current !== props.leadAgentId) return;
       if (!plan.tickets.length) throw new Error("没有可核验的历史工单");
-      setCleanupTargets(plan.tickets);
+      const failed = new Set(historicalGroups.filter((group) => group.runState === "failed").map((group) => group.ticketRef));
+      setCleanupTargets(plan.tickets.map((ticket) => failed.has(ticket.ticketId)
+        ? { ...ticket, batchSkipReason: "single_only" as const } : ticket));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
