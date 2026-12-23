@@ -287,6 +287,15 @@ export function describeToolCallLabel(
       break;
   }
   if (category !== "other") return CATEGORY_LABELS[category];
+  const leafName = toolLeafName(item);
+  const fusionLabel = FUSION_TOOL_LABELS[leafName];
+  if (fusionLabel !== undefined) {
+    if (leafName === "fusion_report" && detail.type === "unknown") {
+      const input = unknownInputRecord(detail.input);
+      if (input?.kind === "objection") return "提交异议";
+    }
+    return fusionLabel;
+  }
   if (item.mcp !== undefined) return `${item.mcp.server}:${item.mcp.tool}`;
   const name = item.name.trim();
   return name.length > 0 ? name : CATEGORY_LABELS.other;
@@ -322,6 +331,217 @@ function compactText(raw: string, maxChars: number): string {
   return `${normalized.slice(0, maxChars)}…`;
 }
 
+function boundedMultiline(raw: string, maxChars: number): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars)}…`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringValue(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parseJsonValue(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return value;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
+function textFromContentBlocks(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parts: string[] = [];
+  for (const block of value) {
+    if (typeof block === "string") {
+      const text = stringValue(block);
+      if (text !== undefined) parts.push(text);
+      continue;
+    }
+    if (!isRecord(block)) continue;
+    const text = stringValue(block.text);
+    if (text !== undefined) parts.push(text);
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+function toolLeafName(item: ToolCallTimelineItem): string {
+  const mcpTool = item.mcp?.tool?.trim();
+  if (mcpTool && mcpTool.length > 0) return mcpTool;
+  const raw = item.name.trim();
+  if (raw.startsWith("mcp__")) {
+    const rest = raw.slice("mcp__".length);
+    const separator = rest.indexOf("__");
+    if (separator >= 0) return rest.slice(separator + 2);
+  }
+  if (raw.startsWith("paseo:")) return raw.slice("paseo:".length);
+  if (raw.startsWith("paseo__")) return raw.slice("paseo__".length);
+  return raw;
+}
+
+const FUSION_TOOL_LABELS: Readonly<Record<string, string>> = {
+  fusion_report: "成果回报",
+  fusion_ask_lead: "请示主控",
+  fusion_steer: "指导搭档",
+  fusion_delegate: "派发任务",
+  fusion_resume: "续聊搭档",
+  fusion_status: "查询状态",
+  fusion_cleanup: "回收工单",
+};
+
+function unknownInputRecord(input: unknown): Record<string, unknown> | undefined {
+  const parsed = parseJsonValue(input);
+  return isRecord(parsed) ? parsed : undefined;
+}
+
+function summarizeUnknownFields(record: Record<string, unknown>): string | undefined {
+  const textKeys = [
+    "text",
+    "prompt",
+    "query",
+    "command",
+    "message",
+    "summary",
+    "content",
+    "question",
+    "title",
+    "path",
+    "filePath",
+    "url",
+  ];
+  for (const key of textKeys) {
+    const value = stringValue(record[key]);
+    if (value !== undefined) return value;
+  }
+  const pairs: string[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      continue;
+    }
+    const rendered = String(value).trim();
+    if (rendered.length > 0) pairs.push(`${key}: ${rendered}`);
+  }
+  return pairs.length > 0 ? pairs.join(" · ") : undefined;
+}
+
+function summarizeUnknownInput(input: unknown): string | undefined {
+  const parsed = parseJsonValue(input);
+  const text = stringValue(parsed);
+  if (text !== undefined) return text;
+  const blocks = textFromContentBlocks(parsed);
+  if (blocks !== undefined) return blocks;
+  if (!isRecord(parsed)) return undefined;
+  return summarizeUnknownFields(parsed);
+}
+
+function summarizeUnknownOutput(output: unknown): string | undefined {
+  const parsed = parseJsonValue(output);
+  const text = stringValue(parsed);
+  if (text !== undefined) return text;
+  const blocks = textFromContentBlocks(parsed);
+  if (blocks !== undefined) return blocks;
+  if (!isRecord(parsed)) return undefined;
+  const contentText = stringValue(parsed.content) ?? textFromContentBlocks(parsed.content);
+  if (contentText !== undefined) return contentText;
+  const directText = stringValue(parsed.text);
+  if (directText !== undefined) return directText;
+  if (parsed.structuredContent !== undefined) {
+    const structured = summarizeUnknownOutput(parsed.structuredContent);
+    if (structured !== undefined) return structured;
+  }
+  return summarizeUnknownFields(parsed);
+}
+
+function buildFusionToolSummary(
+  leafName: string,
+  input: Record<string, unknown>,
+): string | undefined {
+  switch (leafName) {
+    case "fusion_report": {
+      const summary = stringValue(input.summary);
+      if (summary === undefined) return undefined;
+      const kind = input.kind === "objection" ? "异议" : "成果";
+      const lines = [`${kind}：${summary}`];
+      const evidence = stringValue(input.evidence);
+      if (evidence !== undefined) lines.push(`证据：${evidence}`);
+      return lines.join("\n");
+    }
+    case "fusion_ask_lead": {
+      const question = stringValue(input.question);
+      if (question === undefined) return undefined;
+      const lines = [question];
+      const options = Array.isArray(input.options)
+        ? input.options
+            .map((option) => stringValue(option))
+            .filter((option): option is string => option !== undefined)
+        : [];
+      if (options.length > 0) lines.push(`选项：${options.join(" / ")}`);
+      const recommendation = stringValue(input.recommendation);
+      if (recommendation !== undefined) lines.push(`建议：${recommendation}`);
+      return lines.join("\n");
+    }
+    case "fusion_steer": {
+      const text = stringValue(input.text);
+      const confirmConsumed = stringValue(input.confirmConsumed);
+      const body = text ?? (confirmConsumed !== undefined ? `确认消费 ${confirmConsumed}` : undefined);
+      if (body === undefined) return undefined;
+      const target = [
+        stringValue(input.ticketId) !== undefined ? `工单 ${stringValue(input.ticketId)}` : undefined,
+        stringValue(input.agentId) !== undefined ? `搭档 ${stringValue(input.agentId)}` : undefined,
+      ].filter((part): part is string => part !== undefined);
+      return target.length > 0 ? `${target.join(" · ")}\n${body}` : body;
+    }
+    case "fusion_delegate": {
+      const prompt = stringValue(input.prompt);
+      const head = [
+        stringValue(input.ticketId) !== undefined ? `工单 ${stringValue(input.ticketId)}` : undefined,
+        stringValue(input.role) !== undefined ? `角色 ${stringValue(input.role)}` : undefined,
+        stringValue(input.title),
+      ].filter((part): part is string => part !== undefined);
+      if (head.length === 0 && prompt === undefined) return undefined;
+      if (head.length === 0) return prompt;
+      return prompt !== undefined ? `${head.join(" · ")}\n${prompt}` : head.join(" · ");
+    }
+    case "fusion_resume": {
+      const agentId = stringValue(input.agentId);
+      const prompt = stringValue(input.prompt);
+      if (agentId === undefined && prompt === undefined) return undefined;
+      const head = agentId !== undefined ? `搭档 ${agentId}` : undefined;
+      if (head !== undefined && prompt !== undefined) return `${head}\n${prompt}`;
+      return head ?? prompt;
+    }
+    case "fusion_cleanup": {
+      const ticketId = stringValue(input.ticketId);
+      if (ticketId === undefined) return undefined;
+      const targetBranch = stringValue(input.targetBranch);
+      const target = targetBranch !== undefined ? ` → ${targetBranch}` : "";
+      const dryRun = input.dryRun === true ? "（预检）" : "";
+      return `工单 ${ticketId}${target}${dryRun}`;
+    }
+    case "fusion_status": {
+      if (input.modeOnly === true) {
+        return input.includeInstructions === true ? "查询指引模式（含完整指引）" : "查询指引模式";
+      }
+      const ticketId = stringValue(input.ticketId);
+      if (ticketId !== undefined) return `工单 ${ticketId}`;
+      const scope = stringValue(input.scope);
+      const includeCompleted = input.includeCompleted === true ? "（含已完成）" : "";
+      return `工单列表${scope === "all" ? "（全部）" : ""}${includeCompleted}`;
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function describeToolCall(item: ToolCallTimelineItem): string {
   if (item.agentMessage !== undefined && item.agentMessage.text.trim().length > 0) {
     return compactText(item.agentMessage.text, MAX_TOOL_SUMMARY_CHARS);
@@ -355,9 +575,28 @@ export function describeToolCall(item: ToolCallTimelineItem): string {
     case "plan":
       return compactText(detail.text, MAX_TOOL_SUMMARY_CHARS);
     case "unknown":
+      return describeUnknownToolCall(item, detail.input, detail.output);
     default:
       return compactText(item.name, MAX_TOOL_SUMMARY_CHARS);
   }
+}
+
+function describeUnknownToolCall(
+  item: ToolCallTimelineItem,
+  input: unknown,
+  output: unknown,
+): string {
+  const leafName = toolLeafName(item);
+  const inputRecord = unknownInputRecord(input);
+  if (inputRecord !== undefined) {
+    const fusionSummary = buildFusionToolSummary(leafName, inputRecord);
+    if (fusionSummary !== undefined) return boundedMultiline(fusionSummary, MAX_TOOL_SUMMARY_CHARS);
+  }
+  const fromInput = summarizeUnknownInput(input);
+  if (fromInput !== undefined) return boundedMultiline(fromInput, MAX_TOOL_SUMMARY_CHARS);
+  const fromOutput = summarizeUnknownOutput(output);
+  if (fromOutput !== undefined) return boundedMultiline(fromOutput, MAX_TOOL_SUMMARY_CHARS);
+  return compactText(item.name, MAX_TOOL_SUMMARY_CHARS);
 }
 
 function tailExcerpt(raw: string, maxChars: number): string | undefined {
@@ -369,36 +608,72 @@ function tailExcerpt(raw: string, maxChars: number): string | undefined {
   return compactText(lines.slice(-3).join(" | "), maxChars);
 }
 
-export function extractToolError(error: unknown): string | undefined {
+function appendErrorCode(base: string, code: string | undefined): string {
+  if (code === undefined || code.length === 0 || base.includes(code)) return base;
+  return compactText(`${base} (code: ${code})`, MAX_ERROR_CHARS);
+}
+
+function extractToolErrorAtDepth(error: unknown, depth: number): string | undefined {
+  if (depth > 5) return undefined;
   if (typeof error === "string") {
-    const text = compactText(error, MAX_ERROR_CHARS);
-    return text.length > 0 ? text : undefined;
-  }
-  if (typeof error === "object" && error !== null) {
-    const record = error as Record<string, unknown>;
-    const rawMessage =
-      typeof record.message === "string"
-        ? record.message
-        : typeof record.error === "string"
-          ? record.error
-          : typeof record.reason === "string"
-            ? record.reason
-            : typeof record.stderr === "string"
-              ? record.stderr
-              : undefined;
-    const code =
-      typeof record.code === "string" || typeof record.code === "number"
-        ? String(record.code).trim()
-        : undefined;
-    if (rawMessage !== undefined && rawMessage.trim().length > 0) {
-      const base = compactText(rawMessage, MAX_ERROR_CHARS);
-      return code !== undefined && code.length > 0 && !base.includes(code)
-        ? compactText(`${base} (code: ${code})`, MAX_ERROR_CHARS)
-        : base;
+    const trimmed = error.trim();
+    if (trimmed.length === 0) return undefined;
+    const parsed = parseJsonValue(trimmed);
+    if (parsed !== trimmed && (isRecord(parsed) || Array.isArray(parsed))) {
+      const nested = extractToolErrorAtDepth(parsed, depth + 1);
+      if (nested !== undefined) return nested;
     }
-    if (code !== undefined && code.length > 0) return `code: ${code}`;
+    return compactText(trimmed, MAX_ERROR_CHARS);
   }
+  if (Array.isArray(error)) {
+    const blocks = textFromContentBlocks(error);
+    if (blocks === undefined) return undefined;
+    const extracted = extractToolErrorAtDepth(blocks, depth + 1) ?? blocks;
+    return compactText(extracted, MAX_ERROR_CHARS);
+  }
+  if (!isRecord(error)) return undefined;
+  const code =
+    typeof error.code === "string" || typeof error.code === "number"
+      ? String(error.code).trim() || undefined
+      : undefined;
+  const rawMessage =
+    stringValue(error.message) ??
+    stringValue(error.error) ??
+    stringValue(error.reason) ??
+    stringValue(error.stderr);
+  if (rawMessage !== undefined) {
+    return appendErrorCode(compactText(rawMessage, MAX_ERROR_CHARS), code);
+  }
+  if (error.error !== undefined && typeof error.error !== "string") {
+    const nested = extractToolErrorAtDepth(error.error, depth + 1);
+    if (nested !== undefined) return appendErrorCode(nested, code);
+  }
+  const contentText = stringValue(error.content) ?? textFromContentBlocks(error.content);
+  if (contentText !== undefined) {
+    const extracted = extractToolErrorAtDepth(contentText, depth + 1) ?? contentText;
+    return appendErrorCode(compactText(extracted, MAX_ERROR_CHARS), code);
+  }
+  const text = stringValue(error.text);
+  if (text !== undefined) {
+    const extracted = extractToolErrorAtDepth(text, depth + 1) ?? text;
+    return appendErrorCode(compactText(extracted, MAX_ERROR_CHARS), code);
+  }
+  if (error.structuredContent !== undefined) {
+    const structured = extractToolErrorAtDepth(error.structuredContent, depth + 1);
+    if (structured !== undefined) return appendErrorCode(structured, code);
+    if (isRecord(error.structuredContent) || Array.isArray(error.structuredContent)) {
+      const serialized = JSON.stringify(error.structuredContent);
+      if (serialized.length > 2) {
+        return appendErrorCode(compactText(serialized, MAX_ERROR_CHARS), code);
+      }
+    }
+  }
+  if (code !== undefined) return `code: ${code}`;
   return undefined;
+}
+
+export function extractToolError(error: unknown): string | undefined {
+  return extractToolErrorAtDepth(error, 0);
 }
 
 export function describeToolCallError(item: ToolCallTimelineItem): string | undefined {
@@ -479,16 +754,16 @@ export function formatCompactActivitySummary(
   const summary = activity.summary.trim();
   if (summary.length === 0) return activity.toolName;
   if (activity.category === "read" || activity.category === "edit") {
-    return shortenPathDisplay(summary);
+    return shortenPathDisplay(summary).replace(/\s+/g, " ").trim();
   }
   if (activity.category === "execute") {
     // 紧凑展示去掉前导目录切换与纯路径变量赋值，完整命令留在展开态与复制中。
     const stripped = summary
       .replace(/^(?:cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*)+/, "")
       .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"\/[^"]*"|'\/[^']*'|\/[^\s;]+)\s*(?:&&|;)\s*)+/, "");
-    return stripped.length > 0 ? stripped : summary;
+    return (stripped.length > 0 ? stripped : summary).replace(/\s+/g, " ").trim();
   }
-  return summary;
+  return summary.replace(/\s+/g, " ").trim();
 }
 
 export function shouldShowGroupWorkspace(

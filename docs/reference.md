@@ -38,7 +38,7 @@
 
 ### Fusion 双向协作
 
-- 子会话用 `fusion_report({ eventId, kind, summary, evidence?, consumed? })` 提交成果 `result` 或异议 `objection`。成果正文在内存中暂存，回合结束时按 `forwardCompletion` 转发一次。插件重载丢失暂存正文时回退到终稿。异议单独排队通知。审查会话只允许 `result`。
+- 子会话用 `fusion_report({ eventId, kind, summary, evidence?, consumed? })` 提交成果 `result` 或异议 `objection`。`summary` 上限与指引回报长度一致（3,500 字），单次回报正文与证据完整保留；同一会话多次提交成果时按提交顺序拼接，超过 4,500 字保留开头并附截断提示，避免丢失关键结论。成果正文在内存中暂存，回合结束时按 `forwardCompletion` 转发一次，并在转发消息中明确标注 `fusion_report` 来源（`（附 fusion_report 成果回报）` 与 `[fusion_report 成果回报]`）。插件重载丢失暂存正文时回退到终稿。回合异常取消或失败时，若此前已成功提交 `fusion_report`，在开启 `forwardCompletion` 时仍会在取消/失败通知中附带 `[已提交的 fusion_report 成果]`，且不参与失败分类。异议单独排队通知。审查会话只允许 `result`。
 - 非审查搭档用 `fusion_ask_lead({ eventId, question, options?, recommendation?, consumed? })` 提交阻塞问题后结束当前回合。每个搭档最多一个待决问题。提问和异议每票共用 8 次通知预算。文本回退不改变权限或预算。
 - 主控用 `fusion_steer({ ticketId, agentId, eventId, text, mode?, replyTo? })` 指导直属搭档。默认 `queue`，运行中可请求 `steer`，实际生效回合依宿主和 Provider 而定。答复时 `replyTo` 取问题编号。搭档实际处理后可在成果或下一次提问中用 `consumed` 回传答复编号。缺少回执时主控核对原会话后可用 `fusion_steer({ ticketId, agentId, confirmConsumed })` 确认答复编号，不发送新消息。
 - 同一事件重试须复用 `eventId`，同编号不同内容拒绝。每票最多 256 条事件。`submitted` 仅表示已提交，`unknown` 需人工核对，禁止重发。协作文件只保存事件摘要、引用和状态。`fusion_status({ ticketId })` 返回 `collaboration` 供核对。
@@ -104,7 +104,7 @@
 | `watchdog` | `maxTurnMinutes` | `120` | 单轮最长运行告警阈值（分钟） |
 | `watchdog` | `maxConsecutiveFailures` | `3` | 连续失败告警阈值 |
 | `watchdog` | `alertCooldownMinutes` | `30` | 同一告警的冷却窗口（分钟） |
-| `watchdog` | `forwardCompletion` | `true` | 是否向父主控自动转发子会话末轮摘要（超过 3,500 字截断） |
+| `watchdog` | `forwardCompletion` | `true` | 是否向父主控自动转发子会话末轮摘要（超过 3,500 字截断）；`fusion_report` 成果会明确标注来源，取消/失败前已提交的成果也会附带转发 |
 | `roles` | `research` / `plan` / `impl` / `review` | 内置示例 profile | 各角色主配置，支持只覆盖单个角色 |
 | `roleFallbacks` | `research` / `plan` / `impl` / `review` | 各默认 `[]` | 各角色有序备用模型列表，支持局部覆盖 |
 

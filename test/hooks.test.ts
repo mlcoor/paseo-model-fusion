@@ -286,3 +286,142 @@ describe("registerRouterHooks fusion failure handling", () => {
     }
   });
 });
+
+async function setupForwardingHooks(t: { after: (fn: () => Promise<void>) => void }) {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-hooks-forward-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const stateStore = createFileStateStore(join(dir, "state.json"));
+  const fusionStore = createFileFusionStateStore(join(dir, FUSION_STATE_FILE_NAME));
+  const fusion = createFusionService({ store: fusionStore });
+  const now = "2026-12-21T00:00:00.000Z";
+  await stateStore.upsertTicket({
+    ticketId: "T-1",
+    title: "x",
+    status: "running",
+    sessions: {
+      a1: {
+        agentId: "a1",
+        role: "impl",
+        profile: primaryImpl,
+        workspaceId: "ws-1",
+        createdAt: now,
+        consecutiveFailures: 0,
+      },
+    },
+    reviewRounds: 0,
+    parentAgentId: "lead-1",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await fusion.bindSession({
+    ticketId: "T-1",
+    role: "impl",
+    agentId: "a1",
+    workspaceId: "ws-1",
+    profile: primaryImpl,
+    parentAgentId: "lead-1",
+    now,
+    creationId: "a1",
+  });
+  const handlers = new Map<string, (payload: unknown, context: unknown) => Promise<unknown>>();
+  const server = {
+    addHook: (name: string, handler: (payload: unknown, context: unknown) => Promise<unknown>) => {
+      handlers.set(name, handler);
+      return () => undefined;
+    },
+  };
+  registerRouterHooks(server as never, {
+    settings: {
+      read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+    } as never,
+    stateStore,
+    watchdog: { emitAlert: async () => false } as never,
+    tools: [],
+    paseoAccessor: { set: () => undefined } as never,
+    fusionService: fusion,
+  });
+  const agent = {
+    id: "a1",
+    workspaceId: "ws-1",
+    parentAgentId: "lead-1",
+    provider: "pi",
+    cwd: dir,
+    title: "x",
+    background: true,
+    metadata: {
+      [ROUTER_LABELS.delegated]: "true",
+      [ROUTER_LABELS.ticket]: "T-1",
+      [ROUTER_LABELS.role]: "impl",
+    },
+  };
+  const forwarded: string[] = [];
+  const context = {
+    paseo: {
+      agents: {
+        ref: () => ({
+          timeline: { refetch: async () => ({ entries: [] }) },
+          send: async (text: string) => {
+            forwarded.push(text);
+          },
+        }),
+      },
+    },
+  };
+  const seedActiveRun = async () => {
+    await stateStore.setActiveRun({
+      ticketId: "T-1",
+      role: "impl",
+      agentId: "a1",
+      workspaceId: "ws-1",
+      parentAgentId: "lead-1",
+      startedAt: now,
+      lastActivityAt: now,
+      consecutiveFailures: 0,
+    });
+  };
+  return { handlers, agent, context, fusion, stateStore, forwarded, seedActiveRun };
+}
+
+describe("registerRouterHooks fusion_report forwarding", () => {
+  it("marks completed forwards sourced from fusion_report", async (t) => {
+    const { handlers, agent, context, fusion, forwarded, seedActiveRun } = await setupForwardingHooks(t);
+    await seedActiveRun();
+    fusion.reports.set("a1", "成果：修复完成");
+    await handlers.get("agent.turn.after")?.(
+      { agent, turnId: "turn-1", outcome: { kind: "completed" } },
+      context,
+    );
+    assert.equal(forwarded.length, 1);
+    assert.match(forwarded[0] ?? "", /附 fusion_report 成果回报/);
+    assert.match(forwarded[0] ?? "", /\[fusion_report 成果回报\]\n成果：修复完成/);
+  });
+
+  it("attaches an already submitted fusion_report to canceled and failed notices", async (t) => {
+    const { handlers, agent, context, fusion, forwarded, stateStore, seedActiveRun } =
+      await setupForwardingHooks(t);
+    await seedActiveRun();
+    fusion.reports.set("a1", "成果：已提交");
+    await handlers.get("agent.turn.after")?.(
+      { agent, turnId: "turn-canceled", outcome: { kind: "canceled" } },
+      context,
+    );
+    assert.match(forwarded[0] ?? "", /已取消/);
+    assert.match(forwarded[0] ?? "", /\[已提交的 fusion_report 成果\]\n成果：已提交/);
+
+    await seedActiveRun();
+    fusion.reports.set("a1", "成果：失败前提交");
+    await handlers.get("agent.turn.after")?.(
+      {
+        agent,
+        turnId: "turn-failed",
+        outcome: { kind: "failed", error: { message: "boom" } },
+      },
+      context,
+    );
+    assert.match(forwarded[1] ?? "", /执行失败/);
+    assert.match(forwarded[1] ?? "", /\[已提交的 fusion_report 成果\]\n成果：失败前提交/);
+    const ticket = await stateStore.getTicket("T-1");
+    assert.equal(ticket?.sessions.a1?.lastFailureKind, undefined);
+    assert.equal(ticket?.sessions.a1?.lastFailureMessage, "boom");
+  });
+});

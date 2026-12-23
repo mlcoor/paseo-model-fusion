@@ -6,7 +6,9 @@ import { test, type TestContext } from "node:test";
 import { createFileFusionStateStore, FUSION_LIMITS } from "../server/fusion-state.ts";
 import { createFusionService } from "../server/fusion.ts";
 import { takeCompletion, reserveEvent, finishDelivery, type CollaborationEvent } from "../server/fusion-events.ts";
-import { allowedFusionTool, steerSchema } from "../server/fusion-tools.ts";
+import { allowedFusionTool, createFusionTools, steerSchema } from "../server/fusion-tools.ts";
+import { createFileStateStore } from "../server/state-store.ts";
+import { REPORT_LIMITS } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import type { RouterRole, TicketRecord, TicketSession } from "../server/types.ts";
 
@@ -114,4 +116,164 @@ test("waiting for a decision suppresses success and replayed end events stay sil
   assert.equal(await complete("first"), false);
   assert.equal(await complete("second"), true);
   assert.equal(await complete("second"), false);
+});
+
+async function setupTools(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "fusion-tools-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const stateStore = createFileStateStore(join(dir, "state.json"));
+  const fusionStore = createFileFusionStateStore(join(dir, "fusion-state.json"));
+  const fusionService = createFusionService({ store: fusionStore });
+  const now = new Date().toISOString();
+  const profile = DEFAULT_ROUTER_SETTINGS.roles.impl;
+  const ticket: TicketRecord = {
+    ticketId: "T",
+    title: "task",
+    parentAgentId: "lead",
+    status: "running",
+    sessions: {
+      child: {
+        agentId: "child",
+        role: "impl",
+        workspaceId: "ws",
+        profile,
+        createdAt: now,
+        consecutiveFailures: 0,
+      },
+    },
+    createdAt: now,
+    updatedAt: now,
+    reviewRounds: 0,
+    workspaceId: "ws",
+  };
+  await stateStore.upsertTicket(ticket);
+  await stateStore.setActiveRun({
+    ticketId: "T",
+    role: "impl",
+    agentId: "child",
+    workspaceId: "ws",
+    parentAgentId: "lead",
+    startedAt: now,
+    lastActivityAt: now,
+    consecutiveFailures: 0,
+  });
+  await fusionService.bindSession({
+    ticketId: "T",
+    role: "impl",
+    agentId: "child",
+    workspaceId: "ws",
+    profile,
+    parentAgentId: "lead",
+    now,
+    creationId: "child",
+  });
+  const deps = {
+    settings: { read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }) },
+    stateStore,
+    fusionService,
+    paseoAccessor: { set: () => undefined },
+    ensureReconciled: async () => undefined,
+  } as never;
+  const tools = createFusionTools(deps, async (operation) => operation());
+  const reportTool = tools.find((tool) => tool.name === "fusion_report");
+  const steerTool = tools.find((tool) => tool.name === "fusion_steer");
+  if (reportTool === undefined || steerTool === undefined) throw new Error("missing fusion tools");
+  const reportSchema = reportTool.input;
+  const reportExecute = reportTool.execute;
+  const childContext = {
+    agent: {
+      id: "child",
+      parentAgentId: "lead",
+      workspaceId: "ws",
+      metadata: {
+        "paseo-model-fusion.ticket": "T",
+        "paseo-model-fusion.role": "impl",
+        "paseo-model-fusion.delegated": "true",
+      },
+    },
+    paseo: {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: {
+              id: "lead",
+              archivedAt: null,
+              workspaceId: "ws-lead",
+              status: "idle",
+              labels: {},
+              metadata: {},
+              provider: DEFAULT_ROUTER_SETTINGS.roles.impl.provider,
+              model: DEFAULT_ROUTER_SETTINGS.roles.impl.model,
+            },
+          }),
+          send: async () => undefined,
+        }),
+      },
+    },
+  } as never;
+  const leadContext = {
+    ...(childContext as Record<string, unknown>),
+    agent: {
+      id: "lead",
+      parentAgentId: null,
+      workspaceId: "ws-lead",
+      metadata: {},
+    },
+  } as never;
+  return {
+    deps,
+    stateStore,
+    fusionService,
+    reportSchema,
+    reportExecute,
+    steerTool,
+    childContext,
+    leadContext,
+  };
+}
+
+test("fusion_report accepts the report limit and rejects one character more", async t => {
+  const { reportSchema } = await setupTools(t);
+  assert.equal(
+    reportSchema.safeParse({
+      eventId: "ok",
+      kind: "result",
+      summary: "a".repeat(REPORT_LIMITS.maxChars),
+    }).success,
+    true,
+  );
+  assert.equal(
+    reportSchema.safeParse({
+      eventId: "too-long",
+      kind: "result",
+      summary: "a".repeat(REPORT_LIMITS.maxChars + 1),
+    }).success,
+    false,
+  );
+});
+
+test("multiple fusion_report results keep the beginning and append a truncation marker", async t => {
+  const { reportExecute, childContext, fusionService } = await setupTools(t);
+  await reportExecute(
+    { eventId: "first", kind: "result", summary: `开头结论 ${"x".repeat(3000)}` },
+    childContext,
+  );
+  await reportExecute(
+    { eventId: "second", kind: "result", summary: `第二段 ${"y".repeat(2000)}` },
+    childContext,
+  );
+  const stored = fusionService.reports.get("child") ?? "";
+  assert.ok(stored.startsWith("开头结论 "));
+  assert.match(stored, /\[已截断，请用 get_agent_activity 查看完整输出\]$/);
+  assert.ok(stored.length <= REPORT_LIMITS.maxChars + 1000);
+});
+
+test("fusion_steer confirmConsumed failures return an error result instead of throwing", async t => {
+  const { steerTool, leadContext } = await setupTools(t);
+  const result = await steerTool.execute(
+    { ticketId: "T", agentId: "child", confirmConsumed: "f".repeat(64) },
+    leadContext,
+  );
+  assert.equal(result.isError, true);
+  assert.equal(result.text, "未找到当前会话已提交的关联答复");
 });

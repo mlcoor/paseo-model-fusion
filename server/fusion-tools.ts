@@ -1,15 +1,24 @@
 import { defineAgentTool, type AgentToolContext, type AgentToolResult } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { REPORT_LIMITS, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import { ROUTER_LABELS } from "./types.ts";
 import type { RouterToolDependencies } from "./tools.ts";
 import { assertCanResume, findSessionByAgentId } from "./policy.ts";
 import { finishDelivery, reserveEvent, type CollaborationEvent } from "./fusion-events.ts";
 
 const eventId = z.string().trim().min(1).max(128);
-const message = z.string().trim().min(1).max(3000);
+const message = z.string().trim().min(1).max(REPORT_LIMITS.maxChars);
 const key = z.string().regex(/^[a-f0-9]{64}$/);
 const receipt = key.optional().describe("已实际处理的主控答复编号，只有确实消费了消息才填写");
+const MAX_REPORT_CHARS = REPORT_LIMITS.maxChars + 1000;
+const REPORT_TRUNCATED_SUFFIX = "\n[已截断，请用 get_agent_activity 查看完整输出]";
+
+function appendReport(previous: string | undefined, text: string): string {
+  const joined = previous ? `${previous}\n${text}` : text;
+  if (joined.length <= MAX_REPORT_CHARS) return joined;
+  const keep = MAX_REPORT_CHARS - REPORT_TRUNCATED_SUFFIX.length;
+  return `${joined.slice(0, keep)}${REPORT_TRUNCATED_SUFFIX}`;
+}
 
 export function allowedFusionTool(name: string, delegated: boolean, review: boolean) {
   if (!delegated) return name !== ROUTER_TOOL_NAMES.report && name !== ROUTER_TOOL_NAMES.askLead;
@@ -99,7 +108,7 @@ export async function collaborate(
   if (reserved.duplicate) return { text: JSON.stringify(reserved), isError: reserved.state === "unknown" };
   if (input.kind === "result") {
     const previous = fusion.reports.get(agentId);
-    fusion.reports.set(agentId, previous ? `${previous}\n${input.text}`.slice(-4000) : input.text);
+    fusion.reports.set(agentId, appendReport(previous, input.text));
     return { text: JSON.stringify(reserved) };
   }
   const target = paseo.agents.ref(down ? agentId : lead);
@@ -212,37 +221,41 @@ export function createFusionTools(
       execute: async (input, context) => {
         const { confirmConsumed, ...request } = input;
         if (!confirmConsumed) return execute(context, { ...steerSchema.parse(request), kind: "steer" });
-        if (request.eventId || request.text || request.replyTo) throw new Error("确认消费时不得附带新消息");
-        return exclusive(async () => {
-          const ticket = await deps.stateStore.getTicket(input.ticketId);
-          const session = ticket?.sessions[input.agentId];
-          if (
-            !ticket ||
-            ticket.cleanedAt ||
-            ticket.parentAgentId !== context.agent.id ||
-            !session ||
-            session.role === "review" ||
-            !deps.fusionService
-          ) {
-            throw new Error("无权确认此答复");
-          }
-          return deps.fusionService.update((state) => {
-            const record = state.tickets[input.ticketId];
-            const pending = Object.values(record?.pending ?? {}).find((item) => item.replyKey === confirmConsumed);
+        try {
+          if (request.eventId || request.text || request.replyTo) throw new Error("确认消费时不得附带新消息");
+          return await exclusive(async () => {
+            const ticket = await deps.stateStore.getTicket(input.ticketId);
+            const session = ticket?.sessions[input.agentId];
             if (
-              !pending ||
-              pending.agentId !== input.agentId ||
-              pending.state !== "submitted" ||
-              record.parentAgentId !== context.agent.id ||
-              record.sessions?.[input.agentId]?.sessionGeneration !== pending.sessionGeneration
+              !ticket ||
+              ticket.cleanedAt ||
+              ticket.parentAgentId !== context.agent.id ||
+              !session ||
+              session.role === "review" ||
+              !deps.fusionService
             ) {
-              throw new Error("未找到当前会话已提交的关联答复");
+              throw new Error("无权确认此答复");
             }
-            pending.state = "resolved";
-            pending.updatedAt = record.updatedAt = new Date().toISOString();
-            return { text: JSON.stringify({ state: "resolved", sent: false }) };
+            return deps.fusionService.update((state) => {
+              const record = state.tickets[input.ticketId];
+              const pending = Object.values(record?.pending ?? {}).find((item) => item.replyKey === confirmConsumed);
+              if (
+                !pending ||
+                pending.agentId !== input.agentId ||
+                pending.state !== "submitted" ||
+                record.parentAgentId !== context.agent.id ||
+                record.sessions?.[input.agentId]?.sessionGeneration !== pending.sessionGeneration
+              ) {
+                throw new Error("未找到当前会话已提交的关联答复");
+              }
+              pending.state = "resolved";
+              pending.updatedAt = record.updatedAt = new Date().toISOString();
+              return { text: JSON.stringify({ state: "resolved", sent: false }) };
+            });
           });
-        });
+        } catch (error) {
+          return { isError: true, text: error instanceof Error ? error.message : "协作失败" };
+        }
       },
     }),
   ];

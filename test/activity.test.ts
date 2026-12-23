@@ -453,10 +453,192 @@ describe("activity model helpers", () => {
       error: null,
       detail: { type: "unknown", input: {}, output: {} },
     };
-    assert.equal(describeToolCallLabel(mcpCall, "other"), "paseo:fusion_status");
+    assert.equal(describeToolCallLabel(mcpCall, "other"), "查询状态");
     assert.equal(
       activityDisplayLabel({ category: "other", toolName: "custom_tool" }),
       "custom_tool",
+    );
+  });
+
+  it("labels and summarizes fusion tools and generic unknown MCP calls", () => {
+    const unknownCall = (
+      name: string,
+      input: unknown,
+      output: unknown = {},
+      mcp?: { server: string; tool: string },
+    ): ToolCallTimelineItem => ({
+      type: "tool_call",
+      callId: `call-${name}`,
+      name,
+      ...(mcp !== undefined ? { mcp } : {}),
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input, output },
+    });
+    const report = unknownCall(
+      "paseo:fusion_report",
+      { eventId: "e1", kind: "result", summary: "完成修复", evidence: "npm test 通过" },
+      { content: [{ type: "text", text: "{\"key\":\"k\"}" }] },
+      { server: "paseo", tool: "fusion_report" },
+    );
+    assert.equal(describeToolCallLabel(report, "other"), "成果回报");
+    assert.equal(describeToolCall(report), "成果：完成修复\n证据：npm test 通过");
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "other",
+        toolName: report.name,
+        summary: describeToolCall(report),
+      }),
+      "成果：完成修复 证据：npm test 通过",
+    );
+
+    const objection = unknownCall("fusion_report", {
+      eventId: "e2",
+      kind: "objection",
+      summary: "范围超出工单",
+    });
+    assert.equal(describeToolCallLabel(objection, "other"), "提交异议");
+    assert.equal(describeToolCall(objection), "异议：范围超出工单");
+
+    const ask = unknownCall("mcp__paseo__fusion_ask_lead", {
+      question: "是否回滚？",
+      options: ["回滚", "保留"],
+      recommendation: "保留",
+    });
+    assert.equal(describeToolCallLabel(ask, "other"), "请示主控");
+    assert.equal(describeToolCall(ask), "是否回滚？\n选项：回滚 / 保留\n建议：保留");
+
+    const steer = unknownCall("paseo__fusion_steer", {
+      ticketId: "T-1",
+      agentId: "a1",
+      text: "请补充测试",
+    });
+    assert.equal(describeToolCallLabel(steer, "other"), "指导搭档");
+    assert.equal(describeToolCall(steer), "工单 T-1 · 搭档 a1\n请补充测试");
+    assert.equal(
+      describeToolCall(unknownCall("fusion_steer", { ticketId: "T-1", agentId: "a1", confirmConsumed: "abc" })),
+      "工单 T-1 · 搭档 a1\n确认消费 abc",
+    );
+
+    const delegate = unknownCall("mcp__paseo__fusion_delegate", {
+      ticketId: "T-1",
+      role: "impl",
+      title: "修复展示",
+      prompt: "按工单实现",
+    });
+    assert.equal(describeToolCallLabel(delegate, "other"), "派发任务");
+    assert.equal(describeToolCall(delegate), "工单 T-1 · 角色 impl · 修复展示\n按工单实现");
+
+    const resume = unknownCall("fusion_resume", { agentId: "a1", prompt: "继续" });
+    assert.equal(describeToolCallLabel(resume, "other"), "续聊搭档");
+    assert.equal(describeToolCall(resume), "搭档 a1\n继续");
+
+    const cleanup = unknownCall("fusion_cleanup", {
+      ticketId: "T-1",
+      targetBranch: "refs/heads/main",
+      dryRun: true,
+    });
+    assert.equal(describeToolCallLabel(cleanup, "other"), "回收工单");
+    assert.equal(describeToolCall(cleanup), "工单 T-1 → refs/heads/main（预检）");
+
+    const statusMode = unknownCall("fusion_status", { modeOnly: true, includeInstructions: true });
+    assert.equal(describeToolCallLabel(statusMode, "other"), "查询状态");
+    assert.equal(describeToolCall(statusMode), "查询指引模式（含完整指引）");
+    assert.equal(describeToolCall(unknownCall("fusion_status", { modeOnly: true })), "查询指引模式");
+    assert.equal(describeToolCall(unknownCall("fusion_status", { ticketId: "T-1" })), "工单 T-1");
+    assert.equal(
+      describeToolCall(unknownCall("fusion_status", { scope: "all", includeCompleted: true })),
+      "工单列表（全部）（含已完成）",
+    );
+
+    const genericInput = unknownCall("mcp__custom__search_docs", {
+      query: "侧边栏\n展示",
+      limit: 5,
+    });
+    assert.equal(describeToolCallLabel(genericInput, "other"), "mcp__custom__search_docs");
+    assert.equal(describeToolCall(genericInput), "侧边栏\n展示");
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "other",
+        toolName: genericInput.name,
+        summary: describeToolCall(genericInput),
+      }),
+      "侧边栏 展示",
+    );
+
+    const genericKeyValue = unknownCall("custom_tool", { alpha: 1, beta: true });
+    assert.equal(describeToolCall(genericKeyValue), "alpha: 1 · beta: true");
+    assert.equal(
+      describeToolCall(unknownCall("custom_tool", {}, { content: [{ type: "text", text: "输出文本" }] })),
+      "输出文本",
+    );
+    assert.equal(
+      describeToolCall(unknownCall("custom_tool", {}, { structuredContent: { status: "ok" } })),
+      "status: ok",
+    );
+    assert.equal(describeToolCall(unknownCall("custom_tool", {}, {})), "custom_tool");
+  });
+
+  it("extracts MCP and plugin error payloads in common shapes", () => {
+    const validationOutput = {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: 'Validation failed for tool "fusion_report":\n  - summary: expected at most 3000 characters',
+        },
+      ],
+    };
+    assert.equal(
+      extractToolError(validationOutput),
+      'Validation failed for tool "fusion_report": - summary: expected at most 3000 characters',
+    );
+    assert.equal(
+      extractToolError([{ type: "text", text: "block error" }]),
+      "block error",
+    );
+    assert.equal(extractToolError({ text: "plain text error" }), "plain text error");
+    assert.equal(extractToolError({ content: "content error" }), "content error");
+    assert.equal(extractToolError({ structuredContent: { message: "structured error" } }), "structured error");
+    assert.equal(extractToolError({ error: { message: "nested error" } }), "nested error");
+    assert.equal(extractToolError('{"error":"json error"}'), "json error");
+    assert.equal(extractToolError('{"message":"json message"}'), "json message");
+    assert.equal(
+      extractToolError({ error: { message: "nested failure", code: "E_NESTED" } }),
+      "nested failure (code: E_NESTED)",
+    );
+    assert.equal(extractToolError({ reason: "timeout", code: 42 }), "timeout (code: 42)");
+    assert.equal(extractToolError({ stderr: "stack trace" }), "stack trace");
+    assert.equal(extractToolError({ code: "E_ONLY" }), "code: E_ONLY");
+    assert.equal(extractToolError({}), undefined);
+    assert.equal(extractToolError(null), undefined);
+
+    const failedReport: ToolCallTimelineItem = {
+      type: "tool_call",
+      callId: "report-failed",
+      name: "paseo:fusion_report",
+      status: "failed",
+      error: null,
+      detail: { type: "unknown", input: {}, output: validationOutput },
+    };
+    assert.equal(
+      describeToolCallError(failedReport),
+      'Validation failed for tool "fusion_report": - summary: expected at most 3000 characters',
+    );
+    assert.equal(
+      describeToolCallError({
+        type: "tool_call",
+        callId: "cleanup-failed",
+        name: "fusion_cleanup",
+        status: "failed",
+        error: null,
+        detail: {
+          type: "unknown",
+          input: {},
+          output: { content: [{ type: "text", text: '{"error":"分支未合并"}' }] },
+        },
+      }),
+      "分支未合并",
     );
   });
 

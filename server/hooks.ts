@@ -459,11 +459,17 @@ export function registerRouterHooks(
           : true;
         if (forward && settings?.watchdog.forwardCompletion === true) {
           const summary = report ?? await readLatestTurnSummary(context.paseo, agent.id, turnId, false);
-          const body = summary.length > 0 ? `\n\n${summary}` : "";
+          const origin = report !== undefined ? "（附 fusion_report 成果回报）" : "";
+          const body =
+            report !== undefined
+              ? `\n\n[fusion_report 成果回报]\n${report}`
+              : summary.length > 0
+                ? `\n\n${summary}`
+                : "";
           await forwardTurnNotice(
             context.paseo,
             run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）本轮已完成。整票验收后请调用 ${ROUTER_TOOL_NAMES.cleanup} 回收资源。${body}`,
+            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）本轮已完成${origin}。整票验收后请调用 ${ROUTER_TOOL_NAMES.cleanup} 回收资源。${body}`,
           );
         }
         return;
@@ -494,10 +500,12 @@ export function registerRouterHooks(
           };
         });
         if (settings?.watchdog.forwardCompletion === true) {
+          const reportBody =
+            report !== undefined ? `\n\n[已提交的 fusion_report 成果]\n${report}` : "";
           await forwardTurnNotice(
             context.paseo,
             run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已取消。`,
+            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已取消。${reportBody}`,
           );
         }
         return;
@@ -605,7 +613,7 @@ export function registerRouterHooks(
         await forwardTurnNotice(
           context.paseo,
           failedRun,
-          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}${hint}`,
+          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}${report !== undefined ? `\n\n[已提交的 fusion_report 成果]\n${report}` : ""}${hint}`,
         );
       }
     }),
