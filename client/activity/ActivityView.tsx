@@ -5,23 +5,26 @@ import { AgentChat, copyText, Icon, ScrollView, useToast } from "@getpaseo/plugi
 import {
   activityDisplayLabel,
   formatAgentTitle,
+  formatCompactActivitySummary,
+  formatCompactDuration,
+  formatCompactRelativeTime,
   formatCountsText,
-  formatDuration,
   formatObservationText,
   formatRelativeTime,
   formatRowActionText,
-  formatRunStateBadge,
-  formatRunStateText,
-  formatSummaryText,
   isActiveRunState,
   latestActivity,
   latestFailedActivity,
   partitionTicketGroups,
   roleLabel,
+  shouldShowGroupWorkspace,
   type Activity,
+  type ActivityCategory,
   type ActivityRow,
+  type ActivitySummary,
   type OtherLeadSummary,
   type TicketGroup,
+  type WorkspaceSummary,
 } from "./model.ts";
 import { useActivitySnapshot, useWorkspaceOtherLeads } from "./useActivitySnapshot";
 
@@ -33,6 +36,8 @@ export interface ActivityViewProps extends PluginHostProps {
   openWorkspace?(workspaceId: string, hostId: string): void;
 }
 
+const INITIAL_VISIBLE_STEPS = 10;
+
 function useNow(intervalMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -42,16 +47,22 @@ function useNow(intervalMs: number): number {
   return now;
 }
 
-function outcomeLabel(outcome: Activity["outcome"]): string {
-  switch (outcome) {
-    case "started":
-      return "进行中";
-    case "succeeded":
-      return "完成";
-    case "failed":
-      return "失败";
+function categoryIconName(category: ActivityCategory): string {
+  switch (category) {
+    case "read":
+      return "FileText";
+    case "search":
+      return "Search";
+    case "edit":
+      return "Pencil";
+    case "execute":
+      return "Terminal";
+    case "verify":
+      return "CheckCircle2";
+    case "message":
+      return "MessageSquare";
     default:
-      return "已取消";
+      return "Wrench";
   }
 }
 
@@ -71,25 +82,6 @@ function stateAccentColor(
   }
 }
 
-function cardBorderColor(
-  runState: ActivityRow["runState"],
-  colors: PluginHostProps["theme"]["colors"],
-): string {
-  switch (runState) {
-    case "waiting_permission":
-      return colors.statusWarning;
-    case "failed":
-      return colors.statusDanger;
-    case "running":
-      return colors.accent;
-    default:
-      return colors.border;
-  }
-}
-
-const LONG_TEXT_THRESHOLD = 110;
-const INITIAL_VISIBLE_STEPS = 10;
-
 function useCopyAction(): (text: string, label?: string) => void {
   const toast = useToast();
   return useCallback(
@@ -104,18 +96,234 @@ function useCopyAction(): (text: string, label?: string) => void {
   );
 }
 
+function StatusDot(props: {
+  runState: ActivityRow["runState"];
+  colors: PluginHostProps["theme"]["colors"];
+}) {
+  const { runState, colors } = props;
+  const color = stateAccentColor(runState, colors);
+  const showHalo = runState === "running" || runState === "waiting_permission";
+  return (
+    <View style={styles.dotSlot}>
+      {showHalo ? <View style={[styles.dotHalo, { backgroundColor: color }]} /> : null}
+      <View
+        style={[
+          styles.dotCore,
+          { backgroundColor: color, opacity: runState === "ended" ? 0.45 : 1 },
+        ]}
+      />
+    </View>
+  );
+}
+
+function HeaderStatusBadge(props: {
+  summary: ActivitySummary;
+  colors: PluginHostProps["theme"]["colors"];
+  smallFont: number;
+}) {
+  const { summary, colors, smallFont } = props;
+  if (summary.waitingPermission > 0) {
+    return (
+      <View style={styles.headerStatusRow}>
+        <View style={[styles.tinyDot, { backgroundColor: colors.statusWarning }]} />
+        <Text style={[styles.headerStatusText, { color: colors.statusWarning, fontSize: smallFont }]}>
+          {summary.waitingPermission} 待授权
+        </Text>
+        {summary.running > 0 ? (
+          <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+            · {summary.running} 运行中
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+  if (summary.running > 0) {
+    return (
+      <View style={styles.headerStatusRow}>
+        <View style={[styles.tinyDot, { backgroundColor: colors.accent }]} />
+        <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+          {summary.running} 运行中
+        </Text>
+      </View>
+    );
+  }
+  if (summary.failed > 0) {
+    return (
+      <View style={styles.headerStatusRow}>
+        <View style={[styles.tinyDot, { backgroundColor: colors.statusDanger }]} />
+        <Text style={[styles.headerStatusText, { color: colors.statusDanger, fontSize: smallFont }]}>
+          {summary.failed} 失败
+        </Text>
+      </View>
+    );
+  }
+  if (summary.ended > 0) {
+    return (
+      <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+        {summary.ended} 已结束
+      </Text>
+    );
+  }
+  return null;
+}
+
+function Hairline(props: { color: string; inset?: number }) {
+  return (
+    <View
+      style={[
+        styles.hairline,
+        {
+          backgroundColor: props.color,
+          marginHorizontal: props.inset ?? 0,
+        },
+      ]}
+    />
+  );
+}
+
+function TooltipIconButton(props: {
+  icon: string;
+  iconSize?: number;
+  iconColor: string;
+  tooltip: string;
+  tooltipAlign?: "right" | "left";
+  tooltipPosition?: "top" | "bottom";
+  compact?: boolean;
+  colors: PluginHostProps["theme"]["colors"];
+  fontSize: number;
+  onPress(): void;
+}) {
+  const {
+    icon,
+    iconSize = 13,
+    iconColor,
+    tooltip,
+    tooltipAlign = "right",
+    tooltipPosition = "top",
+    compact = false,
+    colors,
+    fontSize,
+    onPress,
+  } = props;
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <View style={[styles.tooltipAnchor, hovered ? styles.tooltipAnchorActive : null]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tooltip}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => setHovered(false)}
+        onPress={() => {
+          setHovered(false);
+          onPress();
+        }}
+        style={({ pressed }) => [
+          compact ? styles.compactIconButton : styles.iconButton,
+          hovered || pressed ? { backgroundColor: colors.surface1 } : null,
+        ]}
+      >
+        <Icon name={icon} size={iconSize} color={iconColor} />
+      </Pressable>
+      {hovered ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.tooltipBubble,
+            tooltipPosition === "bottom" ? styles.tooltipBottom : styles.tooltipTop,
+            tooltipAlign === "left" ? styles.tooltipLeft : styles.tooltipRight,
+            { backgroundColor: colors.surface2, borderColor: colors.border },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.tooltipText, { color: colors.foreground, fontSize }]}
+          >
+            {tooltip}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function WorkspaceInlineLine(props: {
+  workspace: WorkspaceSummary;
+  hostId: string;
+  colors: PluginHostProps["theme"]["colors"];
+  smallFont: number;
+  indented?: boolean;
+  onOpenWorkspace?(workspaceId: string, hostId: string): void;
+}) {
+  const { workspace, hostId, colors, smallFont, indented, onOpenWorkspace } = props;
+  return (
+    <View style={[styles.workspaceLine, indented ? styles.indented : null]}>
+      <View style={styles.workspaceMeta}>
+        <Icon name="GitBranch" size={11} color={colors.foregroundMuted} />
+        <Text
+          selectable
+          style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
+          numberOfLines={1}
+        >
+          {workspace.branch ?? workspace.name}
+        </Text>
+        {workspace.diffStat !== null ? (
+          <View style={styles.diffGroup}>
+            <Text style={[styles.diffText, { color: colors.statusSuccess, fontSize: smallFont }]}>
+              +{workspace.diffStat.additions}
+            </Text>
+            <Text style={[styles.diffText, { color: colors.statusDanger, fontSize: smallFont }]}>
+              -{workspace.diffStat.deletions}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+      {workspace.kind === "worktree" && onOpenWorkspace !== undefined ? (
+        <TooltipIconButton
+          icon="ArrowUpRight"
+          iconSize={12}
+          iconColor={colors.foregroundMuted}
+          tooltip={`打开工作区 ${workspace.name}`}
+          compact
+          colors={colors}
+          fontSize={smallFont}
+          onPress={() => onOpenWorkspace(workspace.id, hostId)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
 function ActivityStepList(props: {
   activities: readonly Activity[];
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
   smallFont: number;
+  microFont: number;
+  allExpanded: boolean;
+  expandAllGeneration: number;
   onCopy(text: string, label?: string): void;
 }) {
-  const { activities, nowMs, colors, smallFont, onCopy } = props;
-  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [showAllSteps, setShowAllSteps] = useState(false);
+  const {
+    activities,
+    nowMs,
+    colors,
+    smallFont,
+    microFont,
+    allExpanded,
+    expandAllGeneration,
+    onCopy,
+  } = props;
+  const [toggledKeys, setToggledKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAllSteps, setShowAllSteps] = useState(allExpanded);
+
+  useEffect(() => {
+    setToggledKeys(new Set());
+    setShowAllSteps(allExpanded);
+  }, [allExpanded, expandAllGeneration]);
+
   const toggleKey = useCallback((key: string) => {
-    setExpandedKeys((current) => {
+    setToggledKeys((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -125,110 +333,138 @@ function ActivityStepList(props: {
 
   if (activities.length === 0) {
     return (
-      <Text style={[styles.stepMeta, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-        暂无工具步骤记录
+      <Text style={[styles.mutedHint, styles.indented, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+        暂无工具步骤
       </Text>
     );
   }
+
+  const showingAll = allExpanded || showAllSteps;
   const hasMoreSteps = activities.length > INITIAL_VISIBLE_STEPS;
   const visibleActivities =
-    hasMoreSteps && !showAllSteps ? activities.slice(0, INITIAL_VISIBLE_STEPS) : activities;
+    hasMoreSteps && !showingAll ? activities.slice(0, INITIAL_VISIBLE_STEPS) : activities;
   const remainingCount = activities.length - visibleActivities.length;
 
   return (
-    <View style={[styles.stepList, { borderTopColor: colors.border }]}>
+    <View style={[styles.stepTimeline, { borderLeftColor: colors.border }]}>
       {visibleActivities.map((activity) => {
-        const outcomeColor =
-          activity.outcome === "failed"
-            ? colors.statusDanger
-            : activity.outcome === "started"
-              ? colors.accent
-              : colors.foregroundMuted;
-        const bodyText = activity.summary.length > 0 ? activity.summary : activity.toolName;
-        const errorText =
-          activity.outcome === "failed"
-            ? activity.error ?? "工具返回失败（无详细错误输出）"
-            : undefined;
-        const isLong =
-          bodyText.length > LONG_TEXT_THRESHOLD ||
-          (errorText !== undefined && errorText.length > LONG_TEXT_THRESHOLD);
-        const stepExpanded = expandedKeys.has(activity.key);
-        const copyPayload = errorText !== undefined ? `${bodyText}\n原因：${errorText}` : bodyText;
+        const isFailed = activity.outcome === "failed";
+        const isStarted = activity.outcome === "started";
+        const dotColor = isFailed
+          ? colors.statusDanger
+          : isStarted
+            ? colors.accent
+            : colors.foregroundMuted;
+        const compactSummary = formatCompactActivitySummary(activity);
+        const fullBody = activity.summary.length > 0 ? activity.summary : activity.toolName;
+        const errorText = isFailed
+          ? activity.error ?? "工具返回失败（无详细错误输出）"
+          : undefined;
+        // 全部展开或失败步骤默认展开，单条点击仍可局部覆盖。
+        const defaultOpen = allExpanded || isFailed;
+        const stepOpen = toggledKeys.has(activity.key) ? !defaultOpen : defaultOpen;
+        const copyPayload = errorText !== undefined ? `${fullBody}\n原因：${errorText}` : fullBody;
+        const relTime = formatCompactRelativeTime(activity.at, nowMs);
 
-        // 文本节点放在普通 View 中并启用 selectable，避免外层 Pressable 拦截鼠标拖拽选中。
         return (
-          <View key={activity.key} style={styles.stepRow}>
-            <View style={styles.stepHeader}>
+          <View key={activity.key} style={styles.stepItem}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={stepOpen ? "收起步骤详情" : "展开步骤详情"}
+              onPress={() => toggleKey(activity.key)}
+              style={({ pressed }) => [
+                styles.stepCompactRow,
+                pressed ? { backgroundColor: colors.surface1 } : null,
+              ]}
+            >
+              <View
+                style={[
+                  styles.stepDot,
+                  { backgroundColor: dotColor, opacity: isFailed || isStarted ? 1 : 0.45 },
+                ]}
+              />
               <Text
-                selectable
-                style={[styles.stepTag, { color: outcomeColor, fontSize: smallFont }]}
+                style={[
+                  styles.stepVerb,
+                  {
+                    color: isFailed ? colors.statusDanger : colors.foreground,
+                    fontSize: microFont,
+                  },
+                ]}
                 numberOfLines={1}
               >
-                {activityDisplayLabel(activity)} · {outcomeLabel(activity.outcome)}
+                {activityDisplayLabel(activity)}
               </Text>
-              <Text style={[styles.stepMeta, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-                {formatRelativeTime(activity.at, nowMs)}
-              </Text>
-            </View>
-            <Text
-              selectable
-              style={[styles.stepSummary, { color: colors.foreground, fontSize: smallFont }]}
-              numberOfLines={isLong && !stepExpanded ? 3 : undefined}
-            >
-              {bodyText}
-            </Text>
-            {errorText !== undefined ? (
               <Text
-                selectable
-                style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}
-                numberOfLines={isLong && !stepExpanded ? 3 : undefined}
+                style={[styles.stepCompactSummary, { color: colors.foregroundMuted, fontSize: microFont }]}
+                numberOfLines={1}
               >
-                原因：{errorText}
+                {compactSummary}
               </Text>
-            ) : null}
-            <View style={styles.inlineControls}>
-              {isLong ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={stepExpanded ? "收起步骤全文" : "展开步骤全文"}
-                  onPress={() => toggleKey(activity.key)}
-                  style={styles.inlineLink}
-                >
-                  <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
-                    {stepExpanded ? "收起" : "展开全文"}
-                  </Text>
-                </Pressable>
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="复制该步骤内容"
-                onPress={() => onCopy(copyPayload, "步骤内容")}
-                style={styles.inlineLink}
-              >
-                <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-                  复制
+              {relTime.length > 0 ? (
+                <Text style={[styles.stepTime, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                  {relTime}
                 </Text>
-              </Pressable>
-            </View>
+              ) : null}
+            </Pressable>
+
+            {stepOpen ? (
+              <View style={styles.stepDetailBody}>
+                <Text
+                  selectable
+                  style={[styles.stepFullText, { color: colors.foregroundMuted, fontSize: microFont }]}
+                >
+                  {fullBody}
+                </Text>
+                {errorText !== undefined ? (
+                  <Text
+                    selectable
+                    style={[styles.stepErrorText, { color: colors.statusDanger, fontSize: microFont }]}
+                  >
+                    原因：{errorText}
+                  </Text>
+                ) : null}
+                <View style={styles.stepDetailActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="复制步骤内容"
+                    onPress={() => onCopy(copyPayload, "步骤内容")}
+                    style={({ pressed }) => [
+                      styles.subtleInlineAction,
+                      pressed ? { backgroundColor: colors.surface1 } : null,
+                    ]}
+                  >
+                    <Icon name="Copy" size={11} color={colors.foregroundMuted} />
+                    <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                      复制
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
           </View>
         );
       })}
-      {hasMoreSteps ? (
+
+      {hasMoreSteps && !allExpanded ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={showAllSteps ? "仅显示最近 10 条步骤" : `展开其余 ${remainingCount} 条步骤`}
           onPress={() => setShowAllSteps((value) => !value)}
-          style={[styles.subToggle, { borderColor: colors.border, backgroundColor: colors.surface0 }]}
+          style={({ pressed }) => [
+            styles.moreStepsButton,
+            pressed ? { backgroundColor: colors.surface1 } : null,
+          ]}
         >
           <Icon
             name={showAllSteps ? "ChevronUp" : "ChevronDown"}
-            size={13}
+            size={11}
             color={colors.foregroundMuted}
           />
-          <Text style={[styles.subToggleText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+          <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
             {showAllSteps
               ? `收起为最近 ${INITIAL_VISIBLE_STEPS} 条`
-              : `显示其余 ${remainingCount} 条（共 ${activities.length} 条）`}
+              : `显示其余 ${remainingCount} 条`}
           </Text>
         </Pressable>
       ) : null}
@@ -236,275 +472,366 @@ function ActivityStepList(props: {
   );
 }
 
-function SidekickCard(props: {
+interface RowSummaryLine {
+  icon?: string;
+  iconColor?: string;
+  text: string;
+  textColor: string;
+  maxLines: number;
+  copyPayload?: string;
+  copyLabel?: string;
+  secondaryError?: string;
+}
+
+function buildRowSummaryLine(
+  row: ActivityRow,
+  expanded: boolean,
+  colors: PluginHostProps["theme"]["colors"],
+): RowSummaryLine | null {
+  const latest = latestActivity(row.recent);
+  const latestFailed = latestFailedActivity(row.recent);
+  const failureReason = row.lastError ?? latestFailed?.error ?? latest?.error;
+
+  if (row.runState === "waiting_permission") {
+    return {
+      icon: "ShieldAlert",
+      iconColor: colors.statusWarning,
+      text: `等待授权 · ${row.pendingPermissions} 项`,
+      textColor: colors.statusWarning,
+      maxLines: 1,
+    };
+  }
+
+  if (row.runState === "failed") {
+    const reason = failureReason ?? "执行失败（无详细错误输出）";
+    return {
+      icon: "AlertCircle",
+      iconColor: colors.statusDanger,
+      text: reason,
+      textColor: colors.statusDanger,
+      maxLines: expanded ? 0 : 2,
+      copyPayload: reason,
+      copyLabel: "失败原因",
+    };
+  }
+
+  if (row.runState === "running") {
+    if (latest !== undefined) {
+      const compact = formatCompactActivitySummary(latest);
+      const isFailedStep = latest.outcome === "failed";
+      const secondaryError = isFailedStep
+        ? latest.error ?? "工具返回失败（无详细错误输出）"
+        : undefined;
+      return {
+        icon: isFailedStep ? "AlertCircle" : categoryIconName(latest.category),
+        iconColor: isFailedStep
+          ? colors.statusDanger
+          : latest.outcome === "started"
+            ? colors.accent
+            : colors.foregroundMuted,
+        text: compact,
+        textColor: colors.foregroundMuted,
+        maxLines: expanded ? 0 : 1,
+        copyPayload: secondaryError !== undefined ? `${latest.summary}\n原因：${secondaryError}` : latest.summary,
+        copyLabel: "当前步骤",
+        ...(secondaryError !== undefined ? { secondaryError } : {}),
+      };
+    }
+    if (row.latestMessage !== undefined) {
+      return {
+        text: row.latestMessage,
+        textColor: colors.foregroundMuted,
+        maxLines: expanded ? 0 : 1,
+        copyPayload: row.latestMessage,
+        copyLabel: "回复内容",
+      };
+    }
+    return {
+      text: "等待首个步骤…",
+      textColor: colors.foregroundMuted,
+      maxLines: 1,
+    };
+  }
+
+  if (!expanded && latestFailed !== undefined) {
+    const text = `失败（${activityDisplayLabel(latestFailed)}）：${latestFailed.error ?? latestFailed.summary}`;
+    return {
+      icon: "AlertCircle",
+      iconColor: colors.statusDanger,
+      text,
+      textColor: colors.statusDanger,
+      maxLines: 2,
+      copyPayload: text,
+      copyLabel: "失败原因",
+    };
+  }
+
+  if (row.latestMessage !== undefined) {
+    return {
+      text: row.latestMessage,
+      textColor: colors.foregroundMuted,
+      maxLines: expanded ? 0 : 2,
+      copyPayload: row.latestMessage,
+      copyLabel: "回复内容",
+    };
+  }
+
+  return null;
+}
+
+function SessionRow(props: {
   row: ActivityRow;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
   baseFont: number;
   smallFont: number;
+  microFont: number;
+  inlineTicketRef?: string;
+  workspace?: WorkspaceSummary | null;
   expanded: boolean;
   onToggleExpand(agentId: string): void;
   onPreview(row: ActivityRow): void;
   onOpen(agentId: string, hostId: string): void;
+  onOpenWorkspace?(workspaceId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
 }) {
-  const { row, nowMs, colors, baseFont, smallFont, expanded, onCopy } = props;
-  const [liveExpanded, setLiveExpanded] = useState(false);
-  const [failedPreviewExpanded, setFailedPreviewExpanded] = useState(false);
-  const [messageExpanded, setMessageExpanded] = useState(false);
-  const badgeColor = stateAccentColor(row.runState, colors);
-  const borderColor = cardBorderColor(row.runState, colors);
-  const latest = latestActivity(row.recent);
-  const latestFailed = latestFailedActivity(row.recent);
-  const failureReason = row.lastError ?? latestFailed?.error ?? latest?.error;
-  const liveText = formatRunStateText(row, nowMs);
-  const liveErrorText =
-    row.runState === "failed" && failureReason !== undefined
-      ? failureReason
-      : latest?.outcome === "failed"
-        ? latest.error ?? "工具返回失败（无详细错误输出）"
-        : undefined;
-  const liveIsLong =
-    liveText.length > LONG_TEXT_THRESHOLD ||
-    (liveErrorText !== undefined && liveErrorText.length > LONG_TEXT_THRESHOLD);
-  const failedPreviewText =
-    latestFailed !== undefined
-      ? `失败步骤（${activityDisplayLabel(latestFailed)}）：${latestFailed.error ?? latestFailed.summary}`
-      : undefined;
-  const failedPreviewIsLong =
-    failedPreviewText !== undefined && failedPreviewText.length > LONG_TEXT_THRESHOLD;
-  const countsText = formatCountsText(row.counts);
-  const durationText = formatDuration(
+  const {
+    row,
+    nowMs,
+    colors,
+    baseFont,
+    smallFont,
+    microFont,
+    inlineTicketRef,
+    workspace,
+    expanded,
+    onCopy,
+  } = props;
+  const [allStepsExpanded, setAllStepsExpanded] = useState(false);
+  const [expandAllGeneration, setExpandAllGeneration] = useState(0);
+
+  useEffect(() => {
+    if (!expanded) {
+      setAllStepsExpanded(false);
+    }
+  }, [expanded]);
+
+  const toggleAllSteps = useCallback(() => {
+    setAllStepsExpanded((value) => !value);
+    setExpandAllGeneration((value) => value + 1);
+  }, []);
+
+  const durationText = formatCompactDuration(
     row.startedAt,
     nowMs,
     row.runState === "ended" || row.runState === "failed" ? row.lastActivityAt : undefined,
   );
+  const statusColor = stateAccentColor(row.runState, colors);
+  const rightMetaText =
+    row.runState === "failed"
+      ? durationText.length > 0
+        ? `失败 · ${durationText}`
+        : "失败"
+      : durationText;
+
+  // 收起态省略 thinking 档位，优先保证完整工单号与模型名不截断；展开后显示全部元信息。
   const metaParts = [
-    `${row.role}（${roleLabel(row.role)}）`,
+    ...(inlineTicketRef !== undefined ? [inlineTicketRef] : []),
     row.modelLabel,
-    ...(row.thinkingOptionId ? [row.thinkingOptionId] : []),
-    durationText,
+    ...(expanded && row.thinkingOptionId ? [row.thinkingOptionId] : []),
   ];
+  const countsText = formatCountsText(row.counts);
+  const summaryLine = buildRowSummaryLine(row, expanded, colors);
+
+  // 通过负外边距放置左侧细色条，保持所有条目的状态圆点严格纵向对齐。
+  const exceptionBarStyle =
+    row.runState === "waiting_permission"
+      ? { borderLeftWidth: 2, borderLeftColor: colors.statusWarning, marginLeft: -10, paddingLeft: 8 }
+      : row.runState === "failed"
+        ? { borderLeftWidth: 2, borderLeftColor: colors.statusDanger, marginLeft: -10, paddingLeft: 8 }
+        : null;
 
   return (
-    <View style={[styles.card, { backgroundColor: colors.surface1, borderColor }]}>
-      <View style={styles.cardTitleRow}>
+    <View style={[styles.sessionRow, exceptionBarStyle]}>
+      <View style={styles.sessionTitleRow}>
+        <StatusDot runState={row.runState} colors={colors} />
         <Text
           selectable
-          style={[styles.cardTitle, { color: colors.foreground, fontSize: baseFont }]}
-          numberOfLines={expanded ? undefined : 2}
+          style={[styles.sessionTitle, { color: colors.foreground, fontSize: baseFont }]}
+          numberOfLines={expanded ? undefined : 1}
         >
           {formatAgentTitle(row)}
         </Text>
-        <Text style={[styles.stateBadge, { color: badgeColor, fontSize: smallFont }]}>
-          {formatRunStateBadge(row)}
+        {rightMetaText.length > 0 ? (
+          <Text
+            style={[
+              styles.rightMeta,
+              {
+                color:
+                  row.runState === "failed"
+                    ? statusColor
+                    : colors.foregroundMuted,
+                fontSize: microFont,
+              },
+            ]}
+          >
+            {rightMetaText}
+          </Text>
+        ) : null}
+      </View>
+
+      <View style={[styles.metaRow, styles.indented]}>
+        <View style={[styles.roleChip, { backgroundColor: colors.surface1 }]}>
+          <Text style={[styles.roleChipText, { color: colors.foreground, fontSize: microFont }]}>
+            {roleLabel(row.role)}
+          </Text>
+        </View>
+        <Text
+          selectable
+          style={[styles.metaLine, { color: colors.foregroundMuted, fontSize: microFont }]}
+          numberOfLines={1}
+        >
+          {metaParts.join(" · ")}
         </Text>
       </View>
 
-      <Text
-        selectable
-        style={[styles.metaText, { color: colors.foregroundMuted, fontSize: smallFont }]}
-        numberOfLines={expanded ? undefined : 2}
-      >
-        {metaParts.join(" · ")}
-      </Text>
+      {workspace !== undefined && workspace !== null ? (
+        <WorkspaceInlineLine
+          workspace={workspace}
+          hostId={row.hostId}
+          colors={colors}
+          smallFont={microFont}
+          indented
+          onOpenWorkspace={props.onOpenWorkspace}
+        />
+      ) : null}
 
-      {row.runState === "running" || row.runState === "waiting_permission" || row.runState === "failed" ? (
-        <View style={[styles.liveBox, { backgroundColor: colors.surface0, borderColor: colors.border }]}>
-          <Text
-            selectable
-            style={[styles.liveText, { color: colors.foreground, fontSize: smallFont }]}
-            numberOfLines={liveIsLong && !liveExpanded ? 3 : undefined}
-          >
-            {liveText}
-          </Text>
-          {liveErrorText !== undefined ? (
+      {summaryLine !== null ? (
+        <View style={[styles.summaryBlock, styles.indented]}>
+          <View style={styles.summaryLineRow}>
+            {summaryLine.icon !== undefined ? (
+              <View style={styles.summaryIconSlot}>
+                <Icon
+                  name={summaryLine.icon}
+                  size={12}
+                  color={summaryLine.iconColor ?? colors.foregroundMuted}
+                />
+              </View>
+            ) : null}
             <Text
               selectable
-              style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}
-              numberOfLines={liveIsLong && !liveExpanded ? 3 : undefined}
+              style={[styles.summaryLineText, { color: summaryLine.textColor, fontSize: smallFont }]}
+              numberOfLines={summaryLine.maxLines > 0 ? summaryLine.maxLines : undefined}
             >
-              原因：{liveErrorText}
+              {summaryLine.text}
+            </Text>
+          </View>
+          {summaryLine.secondaryError !== undefined ? (
+            <Text
+              selectable
+              style={[
+                styles.stepErrorText,
+                summaryLine.icon !== undefined ? styles.summarySubIndent : null,
+                { color: colors.statusDanger, fontSize: microFont },
+              ]}
+              numberOfLines={expanded ? undefined : 1}
+            >
+              原因：{summaryLine.secondaryError}
             </Text>
           ) : null}
-          <View style={styles.inlineControls}>
-            {liveIsLong ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={liveExpanded ? "收起当前步骤全文" : "展开当前步骤全文"}
-                onPress={() => setLiveExpanded((value) => !value)}
-                style={styles.inlineLink}
-              >
-                <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
-                  {liveExpanded ? "收起" : "展开全文"}
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="复制当前状态内容"
-              onPress={() =>
-                onCopy(
-                  liveErrorText !== undefined ? `${liveText}\n原因：${liveErrorText}` : liveText,
-                  "状态内容",
-                )
-              }
-              style={styles.inlineLink}
-            >
-              <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-                复制
-              </Text>
-            </Pressable>
-          </View>
         </View>
       ) : null}
 
-      {row.runState === "ended" && !expanded && failedPreviewText !== undefined ? (
-        <View style={[styles.liveBox, { backgroundColor: colors.surface0, borderColor: colors.statusDanger }]}>
-          <Text
-            selectable
-            style={[styles.stepError, { color: colors.statusDanger, fontSize: smallFont }]}
-            numberOfLines={failedPreviewIsLong && !failedPreviewExpanded ? 2 : undefined}
-          >
-            {failedPreviewText}
-          </Text>
-          <View style={styles.inlineControls}>
-            {failedPreviewIsLong ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={failedPreviewExpanded ? "收起失败步骤详情" : "展开失败步骤详情"}
-                onPress={() => setFailedPreviewExpanded((value) => !value)}
-                style={styles.inlineLink}
-              >
-                <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
-                  {failedPreviewExpanded ? "收起" : "展开全文"}
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="复制失败步骤原因"
-              onPress={() => onCopy(failedPreviewText, "失败原因")}
-              style={styles.inlineLink}
-            >
-              <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-                复制
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
-
-      {row.latestMessage !== undefined ? (
-        <View style={styles.messageBlock}>
-          <Text
-            selectable
-            style={[styles.messageExcerpt, { color: colors.foregroundMuted, fontSize: smallFont }]}
-            numberOfLines={row.latestMessage.length > LONG_TEXT_THRESHOLD && !messageExpanded ? 3 : undefined}
-          >
-            {row.latestMessage}
-          </Text>
-          <View style={styles.inlineControls}>
-            {row.latestMessage.length > LONG_TEXT_THRESHOLD ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={messageExpanded ? "收起回复全文" : "展开回复全文"}
-                onPress={() => setMessageExpanded((value) => !value)}
-                style={styles.inlineLink}
-              >
-                <Text style={[styles.expandHint, { color: colors.accent, fontSize: smallFont }]}>
-                  {messageExpanded ? "收起" : "展开全文"}
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="复制回复内容"
-              onPress={() => onCopy(row.latestMessage ?? "", "回复内容")}
-              style={styles.inlineLink}
-            >
-              <Text style={[styles.expandHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-                复制
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
-
-      <View style={styles.cardFooter}>
-        <View style={styles.cardFooterLeft}>
-          {countsText.length > 0 ? (
-            <Text
-              style={[
-                styles.countsText,
-                {
-                  color: row.counts.failed > 0 ? colors.statusDanger : colors.foregroundMuted,
-                  fontSize: smallFont,
-                },
-              ]}
-            >
-              {countsText}
-            </Text>
-          ) : (
-            <Text style={[styles.countsText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-              {formatObservationText(row)}
-            </Text>
-          )}
+      <View style={[styles.footerRow, styles.indented]}>
+        <View style={styles.footerLeft}>
           {row.recent.length > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={expanded ? "收起步骤详情" : "展开步骤详情"}
               onPress={() => props.onToggleExpand(row.sessionRef)}
-              style={styles.inlineLink}
+              style={({ pressed }) => [
+                styles.stepsTrigger,
+                pressed ? { backgroundColor: colors.surface1 } : null,
+              ]}
             >
-              <Text style={[styles.inlineLinkText, { color: colors.accent, fontSize: smallFont }]}>
-                {expanded ? "收起 ▴" : `步骤 (${row.recent.length}) ▾`}
+              <Icon
+                name={expanded ? "ChevronDown" : "ChevronRight"}
+                size={12}
+                color={colors.foregroundMuted}
+              />
+              <Text style={[styles.stepsTriggerText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                {row.recent.length} 步
               </Text>
             </Pressable>
           ) : null}
+          <Text
+            style={[
+              styles.countsText,
+              {
+                color: row.counts.failed > 0 ? colors.statusDanger : colors.foregroundMuted,
+                fontSize: microFont,
+              },
+            ]}
+            numberOfLines={1}
+          >
+            {countsText.length > 0 ? countsText : formatObservationText(row)}
+          </Text>
         </View>
 
-        <View style={styles.actionGroup}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`在侧边栏预览 ${formatAgentTitle(row)}`}
+        <View style={styles.footerActions}>
+          {expanded && row.recent.length > 0 ? (
+            <TooltipIconButton
+              icon={allStepsExpanded ? "ChevronsUp" : "ChevronsDown"}
+              iconColor={allStepsExpanded ? colors.accent : colors.foregroundMuted}
+              tooltip={allStepsExpanded ? "收起全部指令" : "展开全部指令"}
+              colors={colors}
+              fontSize={microFont}
+              onPress={toggleAllSteps}
+            />
+          ) : null}
+          {expanded && summaryLine?.copyPayload !== undefined && summaryLine.copyPayload.length > 0 ? (
+            <TooltipIconButton
+              icon="Copy"
+              iconColor={colors.foregroundMuted}
+              tooltip={`复制${summaryLine.copyLabel ?? "内容"}`}
+              colors={colors}
+              fontSize={microFont}
+              onPress={() => onCopy(summaryLine.copyPayload ?? "", summaryLine.copyLabel)}
+            />
+          ) : null}
+          <TooltipIconButton
+            icon="Eye"
+            iconColor={colors.foregroundMuted}
+            tooltip="侧边栏预览"
+            colors={colors}
+            fontSize={microFont}
             onPress={() => props.onPreview(row)}
-            style={({ pressed }) => [
-              styles.actionButton,
-              {
-                backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            <Text style={[styles.actionButtonText, { color: colors.foreground, fontSize: smallFont }]}>
-              预览
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={formatRowActionText(row)}
-            onPress={() => props.onOpen(row.sessionRef, row.hostId)}
-            style={({ pressed }) => [
-              styles.actionButton,
-              {
-                backgroundColor: pressed ? colors.surface2 : colors.surface0,
-                borderColor: row.runState === "waiting_permission" ? colors.statusWarning : colors.border,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.actionButtonText,
-                {
-                  color: row.runState === "waiting_permission" ? colors.statusWarning : colors.foreground,
-                  fontSize: smallFont,
-                },
+          />
+          {row.runState === "waiting_permission" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={formatRowActionText(row)}
+              onPress={() => props.onOpen(row.sessionRef, row.hostId)}
+              style={({ pressed }) => [
+                styles.urgentAction,
+                pressed ? { backgroundColor: colors.surface1 } : null,
               ]}
             >
-              {formatRowActionText(row)}
-            </Text>
-          </Pressable>
+              <Text style={[styles.urgentActionText, { color: colors.statusWarning, fontSize: microFont }]}>
+                {formatRowActionText(row)}
+              </Text>
+              <Icon name="ArrowUpRight" size={12} color={colors.statusWarning} />
+            </Pressable>
+          ) : (
+            <TooltipIconButton
+              icon="ArrowUpRight"
+              iconColor={colors.foregroundMuted}
+              tooltip="在新标签打开"
+              colors={colors}
+              fontSize={microFont}
+              onPress={() => props.onOpen(row.sessionRef, row.hostId)}
+            />
+          )}
         </View>
       </View>
 
@@ -514,6 +841,9 @@ function SidekickCard(props: {
           nowMs={nowMs}
           colors={colors}
           smallFont={smallFont}
+          microFont={microFont}
+          allExpanded={allStepsExpanded}
+          expandAllGeneration={expandAllGeneration}
           onCopy={onCopy}
         />
       ) : null}
@@ -523,11 +853,13 @@ function SidekickCard(props: {
 
 function TicketGroupSection(props: {
   group: TicketGroup;
+  currentWorkspaceId: string;
   hostId: string;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
   baseFont: number;
   smallFont: number;
+  microFont: number;
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?(): void;
@@ -538,12 +870,10 @@ function TicketGroupSection(props: {
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
 }) {
-  const { group, hostId, colors, baseFont, smallFont } = props;
+  const { group, currentWorkspaceId, hostId, colors, baseFont, smallFont, microFont } = props;
   const [showInactiveInActiveGroup, setShowInactiveInActiveGroup] = useState(false);
   const workspace = group.workspace;
-  const showWorkspaceRow =
-    workspace !== null &&
-    (workspace.branch !== null || workspace.diffStat !== null || workspace.kind === "worktree");
+  const showWorkspace = shouldShowGroupWorkspace(workspace, currentWorkspaceId);
   const isCollapsed = props.collapsible === true && props.collapsed === true;
   const activeRows = group.rows.filter((row) => isActiveRunState(row.runState));
   const inactiveRows = group.rows.filter((row) => !isActiveRunState(row.runState));
@@ -551,142 +881,103 @@ function TicketGroupSection(props: {
   const visibleRows = hasMixedActiveAndInactive && !showInactiveInActiveGroup ? activeRows : group.rows;
   const failedCount = group.rows.filter((row) => row.runState === "failed").length;
 
-  const headerContent = (
-    <View style={styles.ticketTitleRow}>
+  // 单会话工单（无论活跃或历史）直接扁平渲染，避免多点一层工单折叠壳。
+  if (group.rows.length === 1 && visibleRows[0] !== undefined) {
+    return (
+      <SessionRow
+        row={visibleRows[0]}
+        nowMs={props.nowMs}
+        colors={colors}
+        baseFont={baseFont}
+        smallFont={smallFont}
+        microFont={microFont}
+        inlineTicketRef={group.ticketRef}
+        workspace={showWorkspace ? workspace : null}
+        expanded={props.expandedStepIds.has(visibleRows[0].sessionRef)}
+        onToggleExpand={props.onToggleStepExpand}
+        onPreview={props.onPreview}
+        onOpen={props.onOpenAgent}
+        onOpenWorkspace={props.onOpenWorkspace}
+        onCopy={props.onCopy}
+      />
+    );
+  }
+
+  const headerLine = (
+    <View style={styles.groupHeaderRow}>
       <Icon
         name={props.collapsible ? (isCollapsed ? "ChevronRight" : "ChevronDown") : "FolderGit2"}
-        size={14}
-        color={props.collapsible ? colors.foregroundMuted : colors.accent}
+        size={13}
+        color={colors.foregroundMuted}
       />
       <Text
         selectable={!props.collapsible}
-        style={[styles.ticketId, { color: colors.foreground, fontSize: baseFont }]}
+        style={[styles.groupTitle, { color: colors.foreground, fontSize: smallFont }]}
         numberOfLines={1}
       >
         {group.ticketRef}
       </Text>
       {failedCount > 0 ? (
-        <Text style={[styles.stateBadge, { color: colors.statusDanger, fontSize: smallFont }]}>
+        <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: microFont }]}>
           {failedCount} 失败
         </Text>
       ) : null}
-      <Text style={[styles.ticketCount, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-        {group.rows.length} 会话
+      <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: microFont }]}>
+        {group.rows.length}
       </Text>
     </View>
   );
 
   return (
-    <View style={styles.ticketSection}>
-      <View style={styles.ticketHeader}>
-        {props.collapsible ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`${isCollapsed ? "展开" : "收起"}工单 ${group.ticketRef}`}
-            onPress={props.onToggleCollapse}
-            style={({ pressed }) => [
-              styles.collapsibleHeader,
-              {
-                backgroundColor: pressed ? colors.surface2 : colors.surface1,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            {headerContent}
-            {showWorkspaceRow && workspace !== null ? (
-              <View style={styles.compactWorkspaceRow}>
-                {workspace.branch !== null ? (
-                  <Text
-                    style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
-                    numberOfLines={1}
-                  >
-                    {workspace.branch}
-                  </Text>
-                ) : null}
-                {workspace.diffStat !== null ? (
-                  <View style={styles.diffGroup}>
-                    <Text style={[styles.diffText, { color: colors.statusSuccess, fontSize: smallFont }]}>
-                      +{workspace.diffStat.additions}
-                    </Text>
-                    <Text style={[styles.diffText, { color: colors.statusDanger, fontSize: smallFont }]}>
-                      -{workspace.diffStat.deletions}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-          </Pressable>
-        ) : (
-          <>
-            {headerContent}
-            {showWorkspaceRow && workspace !== null ? (
-              <View style={styles.workspaceRow}>
-                <View style={styles.workspaceMeta}>
-                  {workspace.branch !== null ? (
-                    <Text
-                      selectable
-                      style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
-                      numberOfLines={1}
-                    >
-                      {workspace.branch}
-                    </Text>
-                  ) : null}
-                  {workspace.diffStat !== null ? (
-                    <View style={styles.diffGroup}>
-                      <Text style={[styles.diffText, { color: colors.statusSuccess, fontSize: smallFont }]}>
-                        +{workspace.diffStat.additions}
-                      </Text>
-                      <Text style={[styles.diffText, { color: colors.statusDanger, fontSize: smallFont }]}>
-                        -{workspace.diffStat.deletions}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-                {workspace.kind === "worktree" && props.onOpenWorkspace !== undefined ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`打开工作区 ${workspace.name}`}
-                    onPress={() => props.onOpenWorkspace?.(workspace.id, hostId)}
-                    style={styles.inlineLink}
-                  >
-                    <Text style={[styles.inlineLinkText, { color: colors.accent, fontSize: smallFont }]}>
-                      打开工作区
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : null}
-          </>
-        )}
-      </View>
+    <View style={styles.groupSection}>
+      {props.collapsible ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${isCollapsed ? "展开" : "收起"}工单 ${group.ticketRef}`}
+          onPress={props.onToggleCollapse}
+          style={({ pressed }) => [
+            styles.collapsibleGroupTrigger,
+            pressed ? { backgroundColor: colors.surface1 } : null,
+          ]}
+        >
+          {headerLine}
+          {showWorkspace && workspace !== null ? (
+            <WorkspaceInlineLine
+              workspace={workspace}
+              hostId={hostId}
+              colors={colors}
+              smallFont={microFont}
+              indented
+            />
+          ) : null}
+        </Pressable>
+      ) : (
+        <View style={styles.groupHeaderBlock}>
+          {headerLine}
+          {showWorkspace && workspace !== null ? (
+            <WorkspaceInlineLine
+              workspace={workspace}
+              hostId={hostId}
+              colors={colors}
+              smallFont={microFont}
+              indented
+              onOpenWorkspace={props.onOpenWorkspace}
+            />
+          ) : null}
+        </View>
+      )}
 
       {!isCollapsed ? (
-        <View style={styles.cardList}>
-          {props.collapsible && workspace?.kind === "worktree" && props.onOpenWorkspace !== undefined ? (
-            <View style={styles.workspaceRow}>
-              <Text style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-                工作区：{workspace.name}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`打开工作区 ${workspace.name}`}
-                onPress={() => props.onOpenWorkspace?.(workspace.id, hostId)}
-                style={styles.inlineLink}
-              >
-                <Text style={[styles.inlineLinkText, { color: colors.accent, fontSize: smallFont }]}>
-                  打开工作区
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
+        <View style={[styles.groupRows, props.collapsible ? styles.collapsibleGroupBody : null]}>
           {visibleRows.map((row) => (
-            <SidekickCard
+            <SessionRow
               key={row.sessionRef}
               row={row}
               nowMs={props.nowMs}
               colors={colors}
               baseFont={baseFont}
               smallFont={smallFont}
+              microFont={microFont}
               expanded={props.expandedStepIds.has(row.sessionRef)}
               onToggleExpand={props.onToggleStepExpand}
               onPreview={props.onPreview}
@@ -698,17 +989,21 @@ function TicketGroupSection(props: {
             <Pressable
               accessibilityRole="button"
               onPress={() => setShowInactiveInActiveGroup((value) => !value)}
-              style={[styles.subToggle, { borderColor: colors.border, backgroundColor: colors.surface1 }]}
+              style={({ pressed }) => [
+                styles.moreStepsButton,
+                styles.indented,
+                pressed ? { backgroundColor: colors.surface1 } : null,
+              ]}
             >
               <Icon
                 name={showInactiveInActiveGroup ? "ChevronDown" : "ChevronRight"}
-                size={13}
+                size={11}
                 color={colors.foregroundMuted}
               />
-              <Text style={[styles.subToggleText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+              <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
                 {showInactiveInActiveGroup
-                  ? `收起本工单历史会话（${inactiveRows.length}）`
-                  : `查看本工单已结束/失败会话（${inactiveRows.length}）`}
+                  ? `收起历史会话（${inactiveRows.length}）`
+                  : `其余会话（${inactiveRows.length}）`}
               </Text>
             </Pressable>
           ) : null}
@@ -720,11 +1015,13 @@ function TicketGroupSection(props: {
 
 function OtherLeadExpandedBody(props: {
   lead: OtherLeadSummary;
+  currentWorkspaceId: string;
   hostId: string;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
   baseFont: number;
   smallFont: number;
+  microFont: number;
   expandedStepIds: ReadonlySet<string>;
   onToggleStepExpand(agentId: string): void;
   onPreview(row: ActivityRow): void;
@@ -748,22 +1045,24 @@ function OtherLeadExpandedBody(props: {
 
   if (groups.length === 0) {
     return (
-      <Text style={[styles.subtitle, { color: props.colors.foregroundMuted, fontSize: props.smallFont }]}>
-        正在加载该会话的协作工单…
+      <Text style={[styles.mutedHint, styles.indented, { color: props.colors.foregroundMuted, fontSize: props.microFont }]}>
+        正在加载…
       </Text>
     );
   }
   return (
-    <View style={styles.submenuBody}>
+    <View style={styles.otherLeadItems}>
       {groups.map((group) => (
         <TicketGroupSection
           key={group.ticketRef}
           group={group}
+          currentWorkspaceId={props.currentWorkspaceId}
           hostId={props.hostId}
           nowMs={props.nowMs}
           colors={props.colors}
           baseFont={props.baseFont}
           smallFont={props.smallFont}
+          microFont={props.microFont}
           collapsible
           collapsed={!expandedTickets.has(group.ticketRef) && !isActiveRunState(group.runState)}
           onToggleCollapse={() => toggleTicket(group.ticketRef)}
@@ -779,42 +1078,38 @@ function OtherLeadExpandedBody(props: {
   );
 }
 
-function SubmenuToggle(props: {
+function SectionDisclosure(props: {
   label: string;
-  badge?: string;
-  badgeColor?: string;
+  trailingText?: string;
+  trailingColor?: string;
   open: boolean;
   onPress(): void;
   colors: PluginHostProps["theme"]["colors"];
-  baseFont: number;
-  smallFont: number;
+  microFont: number;
 }) {
-  const { colors, open, label, badge, badgeColor, baseFont, smallFont } = props;
+  const { colors, open, label, trailingText, trailingColor, microFont } = props;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={props.onPress}
       style={({ pressed }) => [
-        styles.submenuHeader,
-        {
-          backgroundColor: pressed ? colors.surface2 : colors.surface1,
-          borderColor: colors.border,
-        },
+        styles.sectionDisclosure,
+        pressed ? { backgroundColor: colors.surface1 } : null,
       ]}
     >
-      <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
-      <Text style={[styles.submenuTitle, { color: colors.foreground, fontSize: baseFont }]} numberOfLines={1}>
+      <Icon name={open ? "ChevronDown" : "ChevronRight"} size={12} color={colors.foregroundMuted} />
+      <Text style={[styles.sectionDisclosureTitle, { color: colors.foregroundMuted, fontSize: microFont }]} numberOfLines={1}>
         {label}
       </Text>
-      {badge !== undefined ? (
+      {trailingText !== undefined ? (
         <Text
           style={[
-            styles.stateBadge,
-            { color: badgeColor ?? colors.foregroundMuted, fontSize: smallFont },
+            styles.rightMeta,
+            { color: trailingColor ?? colors.foregroundMuted, fontSize: microFont },
           ]}
         >
-          {badge}
+          {trailingText}
         </Text>
       ) : null}
     </Pressable>
@@ -827,65 +1122,55 @@ function ActivityPreview(props: {
   colors: PluginHostProps["theme"]["colors"];
   baseFont: number;
   smallFont: number;
+  microFont: number;
   onBack(): void;
   onOpen(agentId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
 }) {
-  const { row, nowMs, colors, baseFont, smallFont, onBack, onOpen, onCopy } = props;
+  const { row, nowMs, colors, baseFont, smallFont, microFont, onBack, onOpen, onCopy } = props;
   const canEmbedChat = typeof AgentChat === "function";
 
   return (
     <View style={[styles.previewRoot, { backgroundColor: colors.surface0 }]}>
-      <View style={[styles.previewBar, { borderBottomColor: colors.border, backgroundColor: colors.surface1 }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="返回协作列表"
+      <View style={[styles.previewBar, { borderBottomColor: colors.border, backgroundColor: colors.surface0 }]}>
+        <TooltipIconButton
+          icon="ChevronLeft"
+          iconSize={15}
+          iconColor={colors.foreground}
+          tooltip="返回协作列表"
+          tooltipAlign="left"
+          tooltipPosition="bottom"
+          colors={colors}
+          fontSize={microFont}
           onPress={onBack}
-          style={({ pressed }) => [
-            styles.backButton,
-            {
-              borderColor: colors.border,
-              backgroundColor: pressed ? colors.surface2 : colors.surface0,
-            },
-          ]}
-        >
-          <Icon name="ChevronLeft" size={14} color={colors.foreground} />
-          <Text style={[styles.actionButtonText, { color: colors.foreground, fontSize: smallFont }]}>
-            返回
-          </Text>
-        </Pressable>
+        />
 
         <View style={styles.previewTitleGroup}>
           <Text
-            style={[styles.cardTitle, { color: colors.foreground, fontSize: baseFont }]}
+            style={[styles.sessionTitle, { color: colors.foreground, fontSize: baseFont }]}
             numberOfLines={1}
           >
             {formatAgentTitle(row)}
           </Text>
           <Text
-            style={[styles.metaText, { color: colors.foregroundMuted, fontSize: smallFont }]}
+            style={[styles.metaLine, { color: colors.foregroundMuted, fontSize: microFont }]}
             numberOfLines={1}
           >
-            {row.ticketRef} · {row.role} · {row.modelLabel}
+            {roleLabel(row.role)} · {row.ticketRef} · {row.modelLabel}
           </Text>
         </View>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={formatRowActionText(row)}
+        <TooltipIconButton
+          icon="ArrowUpRight"
+          iconSize={14}
+          iconColor={row.runState === "waiting_permission" ? colors.statusWarning : colors.foregroundMuted}
+          tooltip={row.runState === "waiting_permission" ? "前往处理" : "在新标签打开"}
+          tooltipAlign="right"
+          tooltipPosition="bottom"
+          colors={colors}
+          fontSize={microFont}
           onPress={() => onOpen(row.sessionRef, row.hostId)}
-          style={({ pressed }) => [
-            styles.actionButton,
-            {
-              borderColor: colors.border,
-              backgroundColor: pressed ? colors.surface2 : colors.surface0,
-            },
-          ]}
-        >
-          <Text style={[styles.actionButtonText, { color: colors.foreground, fontSize: smallFont }]}>
-            {formatRowActionText(row)}
-          </Text>
-        </Pressable>
+        />
       </View>
 
       {canEmbedChat ? (
@@ -895,11 +1180,11 @@ function ActivityPreview(props: {
       ) : (
         <ScrollView style={styles.page} contentContainerStyle={styles.fallbackContent}>
           {row.latestMessage !== undefined ? (
-            <View style={[styles.card, { backgroundColor: colors.surface1, borderColor: colors.border }]}>
-              <Text style={[styles.stepTag, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+            <View style={styles.fallbackMessage}>
+              <Text style={[styles.mutedHint, { color: colors.foregroundMuted, fontSize: microFont }]}>
                 最近回复
               </Text>
-              <Text selectable style={[styles.stepSummary, { color: colors.foreground, fontSize: smallFont }]}>
+              <Text selectable style={[styles.summaryLineText, { color: colors.foreground, fontSize: smallFont }]}>
                 {row.latestMessage}
               </Text>
             </View>
@@ -909,6 +1194,9 @@ function ActivityPreview(props: {
             nowMs={nowMs}
             colors={colors}
             smallFont={smallFont}
+            microFont={microFont}
+            allExpanded={false}
+            expandAllGeneration={0}
             onCopy={onCopy}
           />
         </ScrollView>
@@ -920,9 +1208,10 @@ function ActivityPreview(props: {
 export function ActivityView(props: ActivityViewProps) {
   const colors = props.theme.colors;
   const baseFont = props.theme.fontSize?.sm ?? 13;
-  const smallFont = Math.max(11, (props.theme.fontSize?.sm ?? 13) - 1);
+  const smallFont = Math.max(11, baseFont - 1);
+  const microFont = Math.max(10, baseFont - 2);
   const titleFont = props.theme.fontSize?.base ?? 14;
-  const padding = props.layout.compact ? 10 : 12;
+  const horizontalPadding = props.layout.compact ? 12 : 16;
   const copy = useCopyAction();
 
   const { snapshot, summary, groups } = useActivitySnapshot({
@@ -947,7 +1236,7 @@ export function ActivityView(props: ActivityViewProps) {
     () => new Set(),
   );
 
-  // 切换主会话时自动收起历史与其他会话子菜单，保持当前会话视图清爽。
+  // 切换主会话时自动收起历史与其他会话折叠区，保持当前会话视图清爽。
   useEffect(() => {
     setHistoryOpen(false);
     setExpandedHistoryTickets(new Set());
@@ -960,10 +1249,6 @@ export function ActivityView(props: ActivityViewProps) {
     [groups],
   );
 
-  const historicalSessionCount = useMemo(
-    () => historicalGroups.reduce((total, group) => total + group.rows.length, 0),
-    [historicalGroups],
-  );
   const historicalFailedCount = useMemo(
     () =>
       historicalGroups.reduce(
@@ -971,10 +1256,6 @@ export function ActivityView(props: ActivityViewProps) {
         0,
       ),
     [historicalGroups],
-  );
-  const otherLeadsTotalSessions = useMemo(
-    () => otherLeads.reduce((total, lead) => total + lead.sessionCount, 0),
-    [otherLeads],
   );
   const otherLeadsActiveCount = useMemo(
     () => otherLeads.reduce((total, lead) => total + lead.running + lead.waitingPermission, 0),
@@ -1021,6 +1302,7 @@ export function ActivityView(props: ActivityViewProps) {
         colors={colors}
         baseFont={baseFont}
         smallFont={smallFont}
+        microFont={microFont}
         onBack={() => setPreviewRow(null)}
         onOpen={props.openAgent}
         onCopy={copy}
@@ -1033,86 +1315,47 @@ export function ActivityView(props: ActivityViewProps) {
   return (
     <ScrollView
       style={[styles.page, { backgroundColor: colors.surface0 }]}
-      contentContainerStyle={[styles.content, { padding }]}
+      contentContainerStyle={styles.content}
     >
-      <View style={styles.listHeader}>
+      <View style={[styles.panelHeader, { paddingHorizontal: horizontalPadding }]}>
         <View style={styles.listTitleRow}>
           <Text style={[styles.title, { color: colors.foreground, fontSize: titleFont }]}>
             Fusion 协作
           </Text>
-          <Text style={[styles.subtitle, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-            {formatSummaryText(summary)}
-          </Text>
+          <HeaderStatusBadge summary={summary} colors={colors} smallFont={microFont} />
         </View>
         {leadHeading ? (
           <Text
-            style={[styles.subtitle, { color: colors.foregroundMuted, fontSize: smallFont }]}
+            style={[styles.leadSubtitle, { color: colors.foregroundMuted, fontSize: microFont }]}
             numberOfLines={1}
           >
-            当前会话：{leadHeading}
+            {leadHeading}
           </Text>
         ) : null}
         {snapshot.connection === "interrupted" ? (
-          <Text style={[styles.subtitle, { color: colors.statusWarning, fontSize: smallFont }]}>
+          <Text style={[styles.mutedHint, { color: colors.statusWarning, fontSize: microFont }]}>
             连接已中断，当前展示最后一次同步快照
           </Text>
         ) : null}
       </View>
 
-      {activeGroups.length > 0 ? (
-        activeGroups.map((group) => (
-          <TicketGroupSection
-            key={group.ticketRef}
-            group={group}
-            hostId={props.host.id}
-            nowMs={nowMs}
-            colors={colors}
-            baseFont={baseFont}
-            smallFont={smallFont}
-            expandedStepIds={expandedStepIds}
-            onToggleStepExpand={toggleStepExpand}
-            onPreview={setPreviewRow}
-            onOpenAgent={props.openAgent}
-            onOpenWorkspace={props.openWorkspace}
-            onCopy={copy}
-          />
-        ))
-      ) : (
-        <View style={[styles.emptyBox, { backgroundColor: colors.surface1, borderColor: colors.border }]}>
-          <Text style={[styles.subtitle, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-            {historicalGroups.length > 0
-              ? "当前会话暂无运行中的协作任务，历史工单已收起在下方子菜单。"
-              : "当前会话暂无通过模型协作委派的子会话。"}
-          </Text>
-        </View>
-      )}
+      <Hairline color={colors.border} />
 
-      {historicalGroups.length > 0 ? (
-        <View style={styles.submenuSection}>
-          <SubmenuToggle
-            label={`历史工单（${historicalGroups.length} 个工单 · ${historicalSessionCount} 会话）`}
-            badge={historicalFailedCount > 0 ? `${historicalFailedCount} 失败` : undefined}
-            badgeColor={colors.statusDanger}
-            open={historyOpen}
-            onPress={() => setHistoryOpen((value) => !value)}
-            colors={colors}
-            baseFont={baseFont}
-            smallFont={smallFont}
-          />
-          {historyOpen ? (
-            <View style={styles.submenuBody}>
-              {historicalGroups.map((group) => (
+      {activeGroups.length > 0 ? (
+        <View style={styles.activeList}>
+          {activeGroups.map((group, index) => (
+            <View key={group.ticketRef}>
+              {index > 0 ? <Hairline color={colors.border} inset={horizontalPadding} /> : null}
+              <View style={[styles.itemContainer, { paddingHorizontal: horizontalPadding }]}>
                 <TicketGroupSection
-                  key={group.ticketRef}
                   group={group}
+                  currentWorkspaceId={props.workspaceId}
                   hostId={props.host.id}
                   nowMs={nowMs}
                   colors={colors}
                   baseFont={baseFont}
                   smallFont={smallFont}
-                  collapsible
-                  collapsed={!expandedHistoryTickets.has(group.ticketRef)}
-                  onToggleCollapse={() => toggleHistoryTicket(group.ticketRef)}
+                  microFont={microFont}
                   expandedStepIds={expandedStepIds}
                   onToggleStepExpand={toggleStepExpand}
                   onPreview={setPreviewRow}
@@ -1120,97 +1363,55 @@ export function ActivityView(props: ActivityViewProps) {
                   onOpenWorkspace={props.openWorkspace}
                   onCopy={copy}
                 />
-              ))}
+              </View>
             </View>
-          ) : null}
+          ))}
         </View>
-      ) : null}
+      ) : (
+        <View style={[styles.emptyState, { paddingHorizontal: horizontalPadding }]}>
+          <Text style={[styles.mutedHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+            {historicalGroups.length > 0
+              ? "当前暂无运行中的协作任务"
+              : "当前会话暂无协作委派子会话"}
+          </Text>
+        </View>
+      )}
 
-      {otherLeads.length > 0 ? (
-        <View style={styles.submenuSection}>
-          <SubmenuToggle
-            label={`工作区其他会话（${otherLeads.length} 个会话 · ${otherLeadsTotalSessions} 子会话）`}
-            badge={otherLeadsActiveCount > 0 ? `${otherLeadsActiveCount} 活跃` : undefined}
-            badgeColor={colors.accent}
-            open={otherLeadsOpen}
-            onPress={() => setOtherLeadsOpen((value) => !value)}
-            colors={colors}
-            baseFont={baseFont}
-            smallFont={smallFont}
-          />
-          {otherLeadsOpen ? (
-            <View style={styles.submenuBody}>
-              {otherLeads.map((lead) => {
-                const expanded = expandedOtherLeads.has(lead.leadAgentId);
-                const leadBadgeParts: string[] = [];
-                if (lead.waitingPermission > 0) leadBadgeParts.push(`${lead.waitingPermission} 待授权`);
-                if (lead.running > 0) leadBadgeParts.push(`${lead.running} 运行中`);
-                if (lead.failed > 0 && leadBadgeParts.length === 0) leadBadgeParts.push(`${lead.failed} 失败`);
-                const leadBadge =
-                  leadBadgeParts.length > 0
-                    ? leadBadgeParts.join(" · ")
-                    : `${lead.ticketCount} 工单`;
-                return (
-                  <View key={lead.leadAgentId} style={styles.otherLeadBlock}>
-                    <View
-                      style={[
-                        styles.otherLeadRow,
-                        { backgroundColor: colors.surface1, borderColor: colors.border },
-                      ]}
-                    >
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`${expanded ? "收起" : "展开"} ${lead.title}`}
-                        onPress={() => toggleOtherLead(lead.leadAgentId)}
-                        style={styles.otherLeadTrigger}
-                      >
-                        <Icon
-                          name={expanded ? "ChevronDown" : "ChevronRight"}
-                          size={13}
-                          color={colors.foregroundMuted}
-                        />
-                        <Text
-                          style={[styles.cardTitle, { color: colors.foreground, fontSize: smallFont }]}
-                          numberOfLines={1}
-                        >
-                          {lead.title}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.stateBadge,
-                            {
-                              color:
-                                lead.waitingPermission > 0
-                                  ? colors.statusWarning
-                                  : lead.running > 0
-                                    ? colors.accent
-                                    : colors.foregroundMuted,
-                              fontSize: smallFont,
-                            },
-                          ]}
-                        >
-                          {leadBadge}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`切换到主会话 ${lead.title}`}
-                        onPress={() => props.openAgent(lead.leadAgentId, props.host.id)}
-                        style={styles.inlineLink}
-                      >
-                        <Text style={[styles.inlineLinkText, { color: colors.accent, fontSize: smallFont }]}>
-                          切换
-                        </Text>
-                      </Pressable>
-                    </View>
-                    {expanded ? (
-                      <OtherLeadExpandedBody
-                        lead={lead}
+      {historicalGroups.length > 0 ? (
+        <View>
+          <Hairline color={colors.border} />
+          <View style={[styles.disclosureSection, { paddingHorizontal: horizontalPadding }]}>
+            <SectionDisclosure
+              label="历史工单"
+              trailingText={
+                historicalFailedCount > 0
+                  ? `${historicalFailedCount} 失败 · ${historicalGroups.length}`
+                  : String(historicalGroups.length)
+              }
+              trailingColor={historicalFailedCount > 0 ? colors.statusDanger : colors.foregroundMuted}
+              open={historyOpen}
+              onPress={() => setHistoryOpen((value) => !value)}
+              colors={colors}
+              microFont={microFont}
+            />
+            {historyOpen ? (
+              <View style={styles.disclosureBody}>
+                {historicalGroups.map((group, index) => (
+                  <View key={group.ticketRef}>
+                    {index > 0 ? <Hairline color={colors.border} /> : null}
+                    <View style={styles.historicalItemWrap}>
+                      <TicketGroupSection
+                        group={group}
+                        currentWorkspaceId={props.workspaceId}
                         hostId={props.host.id}
                         nowMs={nowMs}
                         colors={colors}
                         baseFont={baseFont}
                         smallFont={smallFont}
+                        microFont={microFont}
+                        collapsible
+                        collapsed={!expandedHistoryTickets.has(group.ticketRef)}
+                        onToggleCollapse={() => toggleHistoryTicket(group.ticketRef)}
                         expandedStepIds={expandedStepIds}
                         onToggleStepExpand={toggleStepExpand}
                         onPreview={setPreviewRow}
@@ -1218,63 +1419,490 @@ export function ActivityView(props: ActivityViewProps) {
                         onOpenWorkspace={props.openWorkspace}
                         onCopy={copy}
                       />
-                    ) : null}
+                    </View>
                   </View>
-                );
-              })}
-            </View>
-          ) : null}
+                ))}
+              </View>
+            ) : null}
+          </View>
         </View>
       ) : null}
 
-      <Text style={[styles.footnote, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-        本会话 {groups.length} 个工单 · {snapshot.rows.length} 个子会话 · 更新于{" "}
-        {formatRelativeTime(snapshot.observedAt, nowMs)}
-      </Text>
+      {otherLeads.length > 0 ? (
+        <View>
+          <Hairline color={colors.border} />
+          <View style={[styles.disclosureSection, { paddingHorizontal: horizontalPadding }]}>
+            <SectionDisclosure
+              label="工作区其他会话"
+              trailingText={
+                otherLeadsActiveCount > 0
+                  ? `${otherLeadsActiveCount} 活跃`
+                  : String(otherLeads.length)
+              }
+              trailingColor={otherLeadsActiveCount > 0 ? colors.accent : colors.foregroundMuted}
+              open={otherLeadsOpen}
+              onPress={() => setOtherLeadsOpen((value) => !value)}
+              colors={colors}
+              microFont={microFont}
+            />
+            {otherLeadsOpen ? (
+              <View style={styles.disclosureBody}>
+                {otherLeads.map((lead) => {
+                  const expanded = expandedOtherLeads.has(lead.leadAgentId);
+                  const leadBadgeParts: string[] = [];
+                  if (lead.waitingPermission > 0) leadBadgeParts.push(`${lead.waitingPermission} 待授权`);
+                  if (lead.running > 0) leadBadgeParts.push(`${lead.running} 运行中`);
+                  if (lead.failed > 0 && leadBadgeParts.length === 0) leadBadgeParts.push(`${lead.failed} 失败`);
+                  const leadBadge =
+                    leadBadgeParts.length > 0
+                      ? leadBadgeParts.join(" · ")
+                      : `${lead.ticketCount}`;
+                  return (
+                    <View key={lead.leadAgentId} style={styles.otherLeadBlock}>
+                      <View style={styles.otherLeadRow}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${expanded ? "收起" : "展开"} ${lead.title}`}
+                          onPress={() => toggleOtherLead(lead.leadAgentId)}
+                          style={({ pressed }) => [
+                            styles.otherLeadTrigger,
+                            pressed ? { backgroundColor: colors.surface1 } : null,
+                          ]}
+                        >
+                          <Icon
+                            name={expanded ? "ChevronDown" : "ChevronRight"}
+                            size={12}
+                            color={colors.foregroundMuted}
+                          />
+                          <Text
+                            style={[styles.groupTitle, { color: colors.foreground, fontSize: smallFont }]}
+                            numberOfLines={1}
+                          >
+                            {lead.title}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.rightMeta,
+                              {
+                                color:
+                                  lead.waitingPermission > 0
+                                    ? colors.statusWarning
+                                    : lead.running > 0
+                                      ? colors.accent
+                                      : colors.foregroundMuted,
+                                fontSize: microFont,
+                              },
+                            ]}
+                          >
+                            {leadBadge}
+                          </Text>
+                        </Pressable>
+                        <TooltipIconButton
+                          icon="ArrowUpRight"
+                          iconSize={12}
+                          iconColor={colors.foregroundMuted}
+                          tooltip="切换到该主会话"
+                          colors={colors}
+                          fontSize={microFont}
+                          onPress={() => props.openAgent(lead.leadAgentId, props.host.id)}
+                        />
+                      </View>
+                      {expanded ? (
+                        <OtherLeadExpandedBody
+                          lead={lead}
+                          currentWorkspaceId={props.workspaceId}
+                          hostId={props.host.id}
+                          nowMs={nowMs}
+                          colors={colors}
+                          baseFont={baseFont}
+                          smallFont={smallFont}
+                          microFont={microFont}
+                          expandedStepIds={expandedStepIds}
+                          onToggleStepExpand={toggleStepExpand}
+                          onPreview={setPreviewRow}
+                          onOpenAgent={props.openAgent}
+                          onOpenWorkspace={props.openWorkspace}
+                          onCopy={copy}
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={[styles.footnoteWrap, { paddingHorizontal: horizontalPadding }]}>
+        <Text style={[styles.footnote, { color: colors.foregroundMuted, fontSize: microFont }]}>
+          {groups.length} 工单 · {snapshot.rows.length} 会话 · 更新于{" "}
+          {formatRelativeTime(snapshot.observedAt, nowMs)}
+        </Text>
+      </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  content: { gap: 12 },
-  fallbackContent: { padding: 12, gap: 10 },
-  listHeader: { gap: 4 },
+  content: { paddingBottom: 20 },
+  fallbackContent: { padding: 14, gap: 12 },
+  fallbackMessage: { gap: 4 },
+  hairline: {
+    height: StyleSheet.hairlineWidth,
+    opacity: 0.65,
+  },
+  panelHeader: {
+    paddingTop: 14,
+    paddingBottom: 12,
+    gap: 4,
+  },
   listTitleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
   },
-  title: { fontWeight: "700" },
-  subtitle: { lineHeight: 17 },
-  footnote: { lineHeight: 16, paddingTop: 2 },
-  emptyBox: {
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
-  },
-  submenuSection: { gap: 8 },
-  submenuHeader: {
+  title: { fontWeight: "600" },
+  headerStatusRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    flexShrink: 0,
   },
-  submenuTitle: { flex: 1, fontWeight: "600" },
-  submenuBody: { gap: 10, paddingLeft: 6 },
-  otherLeadBlock: { gap: 6 },
-  otherLeadRow: {
+  tinyDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  headerStatusText: {
+    fontWeight: "500",
+  },
+  leadSubtitle: {
+    lineHeight: 16,
+    opacity: 0.72,
+  },
+  mutedHint: {
+    lineHeight: 17,
+    opacity: 0.75,
+  },
+  activeList: {},
+  itemContainer: {
+    paddingVertical: 14,
+  },
+  emptyState: {
+    paddingVertical: 22,
+  },
+  disclosureSection: {
+    paddingTop: 8,
+    paddingBottom: 8,
+  },
+  sectionDisclosure: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    marginHorizontal: -4,
+    borderRadius: 6,
+  },
+  sectionDisclosureTitle: {
+    flex: 1,
+    fontWeight: "500",
+    opacity: 0.85,
+  },
+  disclosureBody: {
+    paddingTop: 4,
+  },
+  historicalItemWrap: {
+    paddingVertical: 10,
+  },
+  groupSection: { gap: 10 },
+  groupHeaderBlock: { gap: 4 },
+  groupHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  groupTitle: { flex: 1, fontWeight: "600" },
+  groupCount: { fontWeight: "400", opacity: 0.7, flexShrink: 0 },
+  collapsibleGroupTrigger: {
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    marginHorizontal: -4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  collapsibleGroupBody: {
+    paddingLeft: 10,
+    paddingTop: 4,
+  },
+  groupRows: { gap: 14 },
+  sessionRow: { gap: 5 },
+  sessionTitleRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderWidth: 1,
-    borderRadius: 8,
+  },
+  dotSlot: {
+    width: 14,
+    height: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  dotHalo: {
+    position: "absolute",
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    opacity: 0.22,
+  },
+  dotCore: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  sessionTitle: { flex: 1, fontWeight: "600", lineHeight: 19 },
+  rightMeta: { fontWeight: "500", flexShrink: 0, opacity: 0.75 },
+  indented: { paddingLeft: 22 },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minWidth: 0,
+  },
+  roleChip: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    flexShrink: 0,
+  },
+  roleChipText: {
+    fontWeight: "500",
+    lineHeight: 14,
+    opacity: 0.85,
+  },
+  metaLine: {
+    flex: 1,
+    lineHeight: 15,
+    opacity: 0.78,
+  },
+  workspaceLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  workspaceMeta: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    minWidth: 0,
+  },
+  branchText: { flexShrink: 1, lineHeight: 15, opacity: 0.8 },
+  diffGroup: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 },
+  diffText: { fontWeight: "500" },
+  summaryBlock: {
+    gap: 3,
+    paddingTop: 2,
+  },
+  summaryLineRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+  },
+  summaryIconSlot: {
+    paddingTop: 2,
+    flexShrink: 0,
+    opacity: 0.85,
+  },
+  summaryLineText: {
+    flex: 1,
+    lineHeight: 17,
+    opacity: 0.88,
+  },
+  summarySubIndent: { paddingLeft: 18 },
+  footerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingTop: 2,
+  },
+  footerLeft: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minWidth: 0,
+  },
+  stepsTrigger: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+    marginLeft: -4,
+    borderRadius: 4,
+    flexShrink: 0,
+  },
+  stepsTriggerText: {
+    fontWeight: "500",
+    opacity: 0.88,
+  },
+  countsText: {
+    flexShrink: 1,
+    lineHeight: 15,
+    opacity: 0.68,
+  },
+  footerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    flexShrink: 0,
+  },
+  iconButton: {
+    padding: 5,
+    borderRadius: 5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  compactIconButton: {
+    padding: 2,
+    borderRadius: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tooltipAnchor: {
+    position: "relative",
+    zIndex: 1,
+  },
+  tooltipAnchorActive: {
+    zIndex: 50,
+  },
+  tooltipBubble: {
+    position: "absolute",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
     paddingHorizontal: 8,
-    paddingVertical: 7,
+    paddingVertical: 4,
+    zIndex: 50,
+  },
+  tooltipTop: {
+    bottom: "100%",
+    marginBottom: 6,
+  },
+  tooltipBottom: {
+    top: "100%",
+    marginTop: 6,
+  },
+  tooltipRight: {
+    right: 0,
+  },
+  tooltipLeft: {
+    left: 0,
+  },
+  tooltipText: {
+    fontWeight: "500",
+    lineHeight: 14,
+  },
+  urgentAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 5,
+  },
+  urgentActionText: {
+    fontWeight: "600",
+  },
+  stepTimeline: {
+    borderLeftWidth: 1,
+    marginLeft: 6,
+    paddingLeft: 14,
+    marginTop: 8,
+    gap: 4,
+  },
+  stepItem: { gap: 4 },
+  stepCompactRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 3,
+    paddingHorizontal: 4,
+    marginHorizontal: -4,
+    borderRadius: 5,
+  },
+  stepDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    flexShrink: 0,
+  },
+  stepVerb: {
+    fontWeight: "500",
+    opacity: 0.82,
+    flexShrink: 0,
+    maxWidth: 112,
+  },
+  stepCompactSummary: {
+    flex: 1,
+    opacity: 0.72,
+  },
+  stepTime: {
+    opacity: 0.58,
+    flexShrink: 0,
+  },
+  stepDetailBody: {
+    paddingLeft: 11,
+    paddingBottom: 4,
+    gap: 3,
+  },
+  stepFullText: {
+    lineHeight: 16,
+    opacity: 0.85,
+  },
+  stepErrorText: {
+    lineHeight: 16,
+    fontWeight: "500",
+  },
+  stepDetailActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingTop: 1,
+  },
+  subtleInlineAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+    marginLeft: -4,
+    borderRadius: 4,
+  },
+  subtleActionText: {
+    fontWeight: "500",
+    opacity: 0.75,
+  },
+  moreStepsButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    marginLeft: -4,
+    borderRadius: 4,
+    alignSelf: "flex-start",
+  },
+  otherLeadBlock: { gap: 6, paddingVertical: 4 },
+  otherLeadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   otherLeadTrigger: {
     flex: 1,
@@ -1282,136 +1910,22 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
     minWidth: 0,
-  },
-  ticketSection: { gap: 6 },
-  ticketHeader: { gap: 4 },
-  collapsibleHeader: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    gap: 4,
-  },
-  ticketTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  ticketId: { flex: 1, fontWeight: "700" },
-  ticketCount: { fontWeight: "500" },
-  compactWorkspaceRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingLeft: 20,
-  },
-  workspaceRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    paddingLeft: 20,
-  },
-  workspaceMeta: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    minWidth: 0,
-  },
-  branchText: { flexShrink: 1 },
-  diffGroup: { flexDirection: "row", alignItems: "center", gap: 4 },
-  diffText: { fontWeight: "600" },
-  cardList: { gap: 8 },
-  card: {
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
-    gap: 6,
-  },
-  cardTitleRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  cardTitle: { flex: 1, fontWeight: "600", lineHeight: 18 },
-  stateBadge: { fontWeight: "600", flexShrink: 0 },
-  metaText: { lineHeight: 16 },
-  liveBox: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    gap: 3,
-  },
-  liveText: { lineHeight: 16, fontWeight: "500" },
-  messageBlock: { gap: 2 },
-  messageExcerpt: { lineHeight: 16 },
-  inlineControls: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingTop: 1,
-  },
-  expandHint: { fontWeight: "500", lineHeight: 15 },
-  cardFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    paddingTop: 2,
-  },
-  cardFooterLeft: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 8,
-    minWidth: 0,
-  },
-  countsText: { lineHeight: 16 },
-  inlineLink: { paddingVertical: 2 },
-  inlineLinkText: { fontWeight: "600" },
-  actionGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    flexShrink: 0,
-  },
-  actionButton: {
-    borderWidth: 1,
-    borderRadius: 7,
-    paddingHorizontal: 8,
     paddingVertical: 4,
+    paddingHorizontal: 4,
+    marginHorizontal: -4,
+    borderRadius: 6,
   },
-  actionButtonText: { fontWeight: "600" },
-  subToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
+  otherLeadItems: {
+    paddingLeft: 10,
+    gap: 10,
   },
-  subToggleText: { fontWeight: "500" },
-  stepList: {
-    borderTopWidth: 1,
-    paddingTop: 6,
-    gap: 6,
+  footnoteWrap: {
+    paddingTop: 12,
   },
-  stepRow: { gap: 2 },
-  stepHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
+  footnote: {
+    lineHeight: 15,
+    opacity: 0.55,
   },
-  stepTag: { fontWeight: "600", flexShrink: 1 },
-  stepMeta: { lineHeight: 15 },
-  stepSummary: { lineHeight: 16 },
-  stepError: { lineHeight: 16, fontWeight: "500" },
   previewRoot: { flex: 1 },
   previewBar: {
     flexDirection: "row",
@@ -1419,16 +1933,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    borderBottomWidth: 1,
-  },
-  backButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    borderWidth: 1,
-    borderRadius: 7,
-    paddingHorizontal: 7,
-    paddingVertical: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   previewTitleGroup: { flex: 1, minWidth: 0, gap: 1 },
   chatContainer: { flex: 1, minHeight: 0 },

@@ -463,10 +463,53 @@ export function latestFailedActivity(recent: readonly Activity[]): Activity | un
   return latest;
 }
 
+function shortenPathDisplay(raw: string): string {
+  const trimmed = raw.trim();
+  const isAbsolute = trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!isAbsolute) return trimmed;
+  const separator = trimmed.includes("\\") && !trimmed.includes("/") ? "\\" : "/";
+  const segments = trimmed.split(/[\\/]+/).filter(Boolean);
+  if (segments.length <= 3) return trimmed;
+  return `…${separator}${segments.slice(-3).join(separator)}`;
+}
+
+export function formatCompactActivitySummary(
+  activity: Pick<Activity, "category" | "summary" | "toolName">,
+): string {
+  const summary = activity.summary.trim();
+  if (summary.length === 0) return activity.toolName;
+  if (activity.category === "read" || activity.category === "edit") {
+    return shortenPathDisplay(summary);
+  }
+  if (activity.category === "execute") {
+    // 紧凑展示去掉前导目录切换与纯路径变量赋值，完整命令留在展开态与复制中。
+    const stripped = summary
+      .replace(/^(?:cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*)+/, "")
+      .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"\/[^"]*"|'\/[^']*'|\/[^\s;]+)\s*(?:&&|;)\s*)+/, "");
+    return stripped.length > 0 ? stripped : summary;
+  }
+  return summary;
+}
+
+export function shouldShowGroupWorkspace(
+  workspace: WorkspaceSummary | null,
+  currentWorkspaceId: string,
+): boolean {
+  if (workspace === null) return false;
+  if (currentWorkspaceId.length > 0 && workspace.id === currentWorkspaceId) return false;
+  return (
+    workspace.branch !== null ||
+    workspace.diffStat !== null ||
+    workspace.kind === "worktree"
+  );
+}
+
 export function summarizeMessageText(raw: string): string | undefined {
+  // 同时过滤已闭合与流式未闭合的 thinking 片段，避免思考草稿泄露到侧边栏摘要。
   const withoutThinking = raw
-    .replace(/<thinking>[\s\S]*?<\/thinking>\s*/g, "")
-    .replace(/^[\s\S]*?<\/thinking>\s*/, "");
+    .replace(/<thinking[\s\S]*?<\/thinking>\s*/gi, "")
+    .replace(/^[\s\S]*?<\/thinking>\s*/i, "")
+    .replace(/<thinking[\s\S]*$/i, "");
   const compact = compactText(withoutThinking, MAX_MESSAGE_EXCERPT_CHARS);
   return compact.length > 0 ? compact : undefined;
 }
@@ -710,6 +753,19 @@ export function formatRelativeTime(at: string, nowMs: number): string {
   return `${Math.floor(hours / 24)} 天前`;
 }
 
+export function formatCompactRelativeTime(at: string, nowMs: number): string {
+  const atMs = Date.parse(at);
+  if (!Number.isFinite(atMs)) return "";
+  const diffMs = Math.max(0, nowMs - atMs);
+  const seconds = Math.floor(diffMs / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 export function formatDuration(startedAt: string, nowMs: number, endedAt?: string): string {
   const startMs = Date.parse(startedAt);
   const endMs = endedAt === undefined ? nowMs : Date.parse(endedAt);
@@ -721,6 +777,27 @@ export function formatDuration(startedAt: string, nowMs: number, endedAt?: strin
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`;
   return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+}
+
+export function formatCompactDuration(startedAt: string, nowMs: number, endedAt?: string): string {
+  const startMs = Date.parse(startedAt);
+  const endMs = endedAt === undefined ? nowMs : Date.parse(endedAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return "";
+  const totalSeconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  if (minutes < 60) {
+    const seconds = totalSeconds % 60;
+    return seconds > 0 ? `${minutes}m${seconds}s` : `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    const remMinutes = minutes % 60;
+    return remMinutes > 0 ? `${hours}h${remMinutes}m` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d${remHours}h` : `${days}d`;
 }
 
 export function latestActivity(recent: readonly Activity[]): Activity | undefined {

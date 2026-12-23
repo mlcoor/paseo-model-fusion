@@ -12,6 +12,9 @@ import {
   emptyActivityCounts,
   extractToolError,
   formatAgentTitle,
+  formatCompactActivitySummary,
+  formatCompactDuration,
+  formatCompactRelativeTime,
   formatCountsText,
   formatDuration,
   formatModelLabel,
@@ -30,6 +33,7 @@ import {
   partitionTicketGroups,
   resolveRunState,
   selectDelegatedSidekicks,
+  shouldShowGroupWorkspace,
   sortRows,
   summarizeMessageText,
   summarizeOtherLeads,
@@ -358,6 +362,69 @@ describe("activity model helpers", () => {
       summarizeMessageText("<thinking>internal draft</thinking>\n复核完成，发现 1 处竞态问题。"),
       "复核完成，发现 1 处竞态问题。",
     );
+    assert.equal(
+      summarizeMessageText("<thinkingKey insight:\nCurrentPhoneCallSessionList is only cleaned in Endcall"),
+      undefined,
+    );
+    assert.equal(
+      summarizeMessageText("已完成初审。\n<thinking>正在补充细节"),
+      "已完成初审。",
+    );
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "read",
+        toolName: "read_file",
+        summary: "/home/zenghp/git.357689.xyz/bfdx/bf8000-server/server/bfkcp/kcpmanage.go:100-220",
+      }),
+      "…/server/bfkcp/kcpmanage.go:100-220",
+    );
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "read",
+        toolName: "read_file",
+        summary: "pkg/sip/sipsession.go:120-160",
+      }),
+      "pkg/sip/sipsession.go:120-160",
+    );
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "execute",
+        toolName: "bash",
+        summary: "cd /home/zenghp/git.357689.xyz/bfdx/bf8000-server && sed -n '3419,3480p' server/sip.go",
+      }),
+      "sed -n '3419,3480p' server/sip.go",
+    );
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "execute",
+        toolName: "bash",
+        summary: "cd server/bfkcp; grep -rn \"TalkCreatorPriority\" .",
+      }),
+      "grep -rn \"TalkCreatorPriority\" .",
+    );
+    assert.equal(
+      formatCompactActivitySummary({
+        category: "execute",
+        toolName: "bash",
+        summary: "P=/home/zenghp/git.357689.xyz/bfdx/pjsip/bf8100; rg -n \"WaitAck\" \"$P\"",
+      }),
+      "rg -n \"WaitAck\" \"$P\"",
+    );
+    assert.equal(shouldShowGroupWorkspace(null, "ws-main"), false);
+    assert.equal(
+      shouldShowGroupWorkspace(
+        { id: "ws-main", name: "main", kind: "checkout", branch: "fix/sip", diffStat: { additions: 10, deletions: 2 } },
+        "ws-main",
+      ),
+      false,
+    );
+    assert.equal(
+      shouldShowGroupWorkspace(
+        { id: "ws-wt-1", name: "wt", kind: "worktree", branch: "feat/x", diffStat: { additions: 10, deletions: 2 } },
+        "ws-main",
+      ),
+      true,
+    );
 
     const longBody = `工单：router-pwf-impl ${"说明内容".repeat(120)}`;
     const messageCall: ToolCallTimelineItem = {
@@ -599,7 +666,16 @@ describe("activity model helpers", () => {
     );
     assert.equal(formatObservationText(makeRow({ observation: "live" })), "实时");
     assert.equal(formatDuration("2026-12-21T11:58:30.000Z", nowMs), "1 分 30 秒");
+    assert.equal(formatCompactDuration("2026-12-21T11:59:12.000Z", nowMs), "48s");
+    assert.equal(formatCompactDuration("2026-12-21T11:58:30.000Z", nowMs), "1m30s");
+    assert.equal(formatCompactDuration("2026-12-21T11:55:00.000Z", nowMs), "5m");
+    assert.equal(formatCompactDuration("2026-12-21T09:45:00.000Z", nowMs), "2h15m");
+    assert.equal(formatCompactDuration("invalid", nowMs), "");
     assert.equal(formatRelativeTime("invalid", nowMs), "时间未知");
+    assert.equal(formatCompactRelativeTime("2026-12-21T11:59:47.000Z", nowMs), "13s");
+    assert.equal(formatCompactRelativeTime("2026-12-21T11:56:00.000Z", nowMs), "4m");
+    assert.equal(formatCompactRelativeTime("2026-12-21T10:00:00.000Z", nowMs), "2h");
+    assert.equal(formatCompactRelativeTime("invalid", nowMs), "");
 
     const rows = sortRows([
       makeRow({ sessionRef: "ended", runState: "ended", lastActivityAt: "2026-12-21T11:59:00.000Z" }),
