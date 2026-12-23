@@ -1,3 +1,4 @@
+import { cleanupResultSchema, type CleanupResult } from "../shared/cleanup.ts";
 import { z } from "zod";
 import {
   ROUTER_ROLES,
@@ -48,6 +49,7 @@ export interface TicketRecord {
   reviewRounds: number;
   baseBranch?: string;
   branchName?: string;
+  cleanupPending?: CleanupResult;
   cleanupRepoDir?: string;
   cleanupWorkspaceId?: string;
   createdAt: string;
@@ -110,6 +112,7 @@ const ticketRecordSchema = z.strictObject({
   reviewRounds: z.number().int().min(0),
   baseBranch: z.string().min(1).optional(),
   branchName: z.string().min(1).optional(),
+  cleanupPending: cleanupResultSchema.optional(),
   cleanupRepoDir: z.string().min(1).optional(),
   cleanupWorkspaceId: z.string().min(1).optional(),
   createdAt: z.string().min(1),

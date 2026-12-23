@@ -9,10 +9,9 @@ import { routerSettings } from "./server/settings";
 import { createFileStateStore } from "./server/state-store";
 import { createRouterTools, createRouterExclusive } from "./server/tools";
 import { createPaseoAccessor, createRouterWatchdog } from "./server/watchdog";
-import { cleanupRpc, fusionStateRpc } from "./shared/cleanup.ts";
+import { cleanupRpc } from "./shared/cleanup.ts";
 import {
   buildCleanupPlan,
-  buildCleanupPreview,
   runManualCleanup,
   runManualCleanupBatch,
 } from "./server/manual-cleanup.ts";
@@ -31,6 +30,7 @@ export default function contribute(server: PluginServerContext) {
   const paseoAccessor = createPaseoAccessor();
   const watchdog = createRouterWatchdog({
     stateStore,
+    fusionStore,
     settings,
     paseo: paseoAccessor,
     notifications: server.notifications,
@@ -56,15 +56,8 @@ export default function contribute(server: PluginServerContext) {
     paseoAccessor.set(context.paseo);
     return runExclusive(async () => {
       await watchdog.ensureReconciled(context.paseo);
-      return buildCleanupPlan(manualCleanupDeps(context.paseo), input.leadAgentId);
+      return buildCleanupPlan(manualCleanupDeps(context.paseo), input.leadAgentId, input.ticketIds);
     });
-  });
-  server.handle(cleanupRpc.preview, async (input, context) => {
-    paseoAccessor.set(context.paseo);
-    const ticket = await stateStore.getTicket(input.ticketId);
-    if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
-    if (ticket.parentAgentId !== input.leadAgentId) throw new Error("仅所属主控可清理");
-    return buildCleanupPreview(manualCleanupDeps(context.paseo), ticket);
   });
   server.handle(cleanupRpc.runTicket, (input, context) => {
     paseoAccessor.set(context.paseo);
@@ -74,24 +67,12 @@ export default function contribute(server: PluginServerContext) {
     paseoAccessor.set(context.paseo);
     return runManualCleanupBatch(manualCleanupDeps(context.paseo), input);
   });
-  server.handle(fusionStateRpc, async (input, context) => {
-    paseoAccessor.set(context.paseo);
-    const tickets = (await stateStore.listTickets())
-      .filter((ticket) => ticket.parentAgentId === input.leadAgentId)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-      .map((ticket) => ({
-        ticketId: ticket.ticketId,
-        title: ticket.title,
-        status: ticket.status,
-        parentAgentId: ticket.parentAgentId ?? null,
-        workspaceId: ticket.workspaceId ?? null,
-        baseBranch: ticket.baseBranch ?? null,
-        branchName: ticket.branchName ?? null,
-        cleanedAt: ticket.cleanedAt ?? null,
-        sessionRoles: Object.values(ticket.sessions).map((session) => session.role),
-        updatedAt: ticket.updatedAt,
-      }));
-    return { tickets };
+  server.handle(cleanupRpc.pending, async ({ leadAgentId }) => {
+    const tickets = await stateStore.listTickets();
+    const results = tickets.flatMap((ticket) =>
+      ticket.parentAgentId === leadAgentId && ticket.cleanupPending ? [ticket.cleanupPending] : [],
+    );
+    return { results };
   });
   const disposeHooks = registerRouterHooks(server, {
     settings,

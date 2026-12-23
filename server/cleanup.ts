@@ -210,27 +210,6 @@ export async function inspectWorktreeForCleanup(
   return { branch, commonRepoDir, status };
 }
 
-export async function assertRepoBranchMerged(
-  repoDir: string,
-  branch: string,
-  targetBranch: string,
-  runner: GitRunner = execCommand,
-): Promise<void> {
-  if (targetBranch.startsWith("-")) {
-    throw new Error(`非法目标分支 ref：${targetBranch}`);
-  }
-  const result = await runGit(runner, [
-    "-C",
-    repoDir,
-    "merge-base",
-    "--is-ancestor",
-    `refs/heads/${branch}`,
-    targetBranch,
-  ]);
-  if (result.ok) return;
-  throw new Error(`分支 ${branch} 尚未合入 ${targetBranch}（${result.message}）`);
-}
-
 export function assertSessionCleanupSafe(
   ticketId: string,
   ownerId: string,

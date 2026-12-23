@@ -1,6 +1,7 @@
 import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import { ROLE_CATALOG, ROUTER_LABELS } from "../../shared/instructions.ts";
 import { ROUTER_ROLES, type RouterRole } from "../../shared/settings.ts";
+import { buildActivityEditDetail, type ActivityEditDetail } from "./edit-detail.ts";
 
 export const FUSION_ACTIVITY_PANEL_ID = "fusion-activity";
 
@@ -35,6 +36,7 @@ export interface Activity {
   label?: string;
   summary: string;
   error?: string;
+  edit?: ActivityEditDetail;
 }
 
 export interface ActivityCounts {

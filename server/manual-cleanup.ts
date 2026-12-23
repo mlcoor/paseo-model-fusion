@@ -1,6 +1,6 @@
 import { execCommand, type AgentToolContext } from "@getpaseo/plugin/server";
 import {
-  assertRepoBranchMerged,
+  assertBranchMerged,
   assertSessionCleanupSafe,
   deleteMergedBranch,
   findWorktreeByDirectory,
@@ -15,7 +15,6 @@ import type { FusionService } from "./fusion.ts";
 import type { RouterStateStore } from "./state-store.ts";
 import type { TicketRecord, TicketSession } from "./types.ts";
 import {
-  CLEANUP_SKIP_LABELS,
   type CleanupPlan,
   type CleanupResult,
   type CleanupSkipReason,
@@ -30,7 +29,6 @@ export interface ManualCleanupDependencies {
   paseo: RouterPaseo;
   ensureReconciled: (paseo: RouterPaseo) => Promise<void>;
   exclusive: <T>(operation: () => Promise<T>) => Promise<T>;
-  workspaceExists?: (workspaceId: string) => Promise<boolean>;
 }
 
 interface CleanupContext {
@@ -107,9 +105,9 @@ async function loadActiveContext(
     const workspaceId = ticket.workspaceId ?? ticket.cleanupWorkspaceId;
     if (workspaceId === undefined) throw new Error("缺少工作区");
     const handle = deps.paseo.workspaces.ref(workspaceId);
-    const refreshed = await handle.refresh().catch(() => null);
+    const refreshed = await handle.refresh();
     const candidate =
-      refreshed?.workspaceDirectory ?? handle.directory ?? refreshed?.projectRootPath ?? undefined;
+      refreshed?.workspaceDirectory ?? handle.directory ?? undefined;
     if (candidate !== undefined && candidate.length > 0) directory = candidate;
   }
   return {
@@ -153,7 +151,7 @@ function hasImplWorktree(ticket: TicketRecord): boolean {
 }
 
 function isWorktreeTicket(ticket: TicketRecord): boolean {
-  if (ticket.branchName !== undefined || ticket.cleanupRepoDir !== undefined) return true;
+  if (ticket.cleanupRepoDir !== undefined) return true;
   return hasImplWorktree(ticket);
 }
 
@@ -172,7 +170,7 @@ async function inspectBranchOnly(
     return { kind: "skip", reason: "unknown_target", detail: "缺少可核验的仓库目录" };
   }
   try {
-    await assertRepoBranchMerged(ticket.cleanupRepoDir, ticket.branchName, baseBranch);
+    await assertBranchMerged(ticket.cleanupRepoDir, ticket.branchName, baseBranch);
     const status = await readWorkingTreeStatus(ticket.cleanupRepoDir);
     if (status !== "") {
       return {
@@ -222,7 +220,7 @@ async function inspectTarget(context: CleanupContext): Promise<WorktreeTarget | 
     };
   }
   const targetBaseBranch = context.baseBranch ?? ticket.baseBranch;
-  if (targetBaseBranch === undefined) {
+  if (!targetBaseBranch || targetBaseBranch === "HEAD") {
     return { kind: "skip", reason: "unknown_target", detail: "缺少记录的基线分支" };
   }
   if (context.directory === undefined) {
@@ -230,6 +228,12 @@ async function inspectTarget(context: CleanupContext): Promise<WorktreeTarget | 
   }
   try {
     const inspection = await inspectWorktreeForCleanup(context.directory, targetBaseBranch);
+    if (ticket.branchName && ticket.branchName !== inspection.branch) {
+      return { kind: "skip", reason: "unknown_target", detail: "当前分支与工单记录不符" };
+    }
+    if (targetBaseBranch === inspection.branch || targetBaseBranch === `refs/heads/${inspection.branch}`) {
+      return { kind: "skip", reason: "unknown_target", detail: "不能清理基线分支" };
+    }
     return {
       kind: "worktree",
       branch: inspection.branch,
@@ -381,12 +385,19 @@ export async function buildCleanupPreview(
 export async function buildCleanupPlan(
   deps: ManualCleanupDependencies,
   leadAgentId: string,
+  ticketIds: string[],
 ): Promise<CleanupPlan> {
   const tickets = (await deps.stateStore.listTickets())
-    .filter((ticket) => ticket.parentAgentId === leadAgentId)
+    .filter((ticket) => ticket.parentAgentId === leadAgentId && ticketIds.includes(ticket.ticketId))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const previews: CleanupTicketPreview[] = [];
-  for (const ticket of tickets) previews.push(await buildCleanupPreview(deps, ticket));
+  for (const ticket of tickets) {
+    try {
+      previews.push(await buildCleanupPreview(deps, ticket));
+    } catch (error) {
+      previews.push({ ...previewBase(ticket, ticketMode(ticket)), skipReason: "unknown_target", skipDetail: errorMessage(error) });
+    }
+  }
   return { generatedAt: new Date().toISOString(), tickets: previews };
 }
 
@@ -398,9 +409,7 @@ async function remainingResources(
   if (ticket.cleanedAt === undefined && isWorktreeTicket(ticket)) {
     const workspaceId = ticket.workspaceId ?? ticket.cleanupWorkspaceId;
     if (workspaceId !== undefined) {
-      const exists = deps.workspaceExists
-        ? await deps.workspaceExists(workspaceId)
-        : await workspaceStillExists(deps.paseo, workspaceId);
+      const exists = await workspaceStillExists(deps.paseo, workspaceId);
       if (exists) remaining.push(`工作区 ${workspaceId}`);
     }
     if (ticket.branchName !== undefined && ticket.cleanupRepoDir !== undefined) {
@@ -492,6 +501,13 @@ async function executeWorktreeCleanup(
     };
   }
   const warnings: string[] = [];
+  // 归档后宿主可能不再返回工作区，先保存实际分支及重试所需的仓库路径。
+  ticket = await deps.stateStore.update((state) => {
+    const current = state.tickets[ticket.ticketId];
+    current.branchName = inspected.branch;
+    current.cleanupRepoDir = inspected.commonRepoDir;
+    return current;
+  });
   for (const session of shared.sessions) {
     await deps.paseo.agents.ref(session.agentId).archive();
   }
@@ -625,26 +641,51 @@ async function executeTicketCleanup(
   return executeWorktreeCleanup(deps, ticket, context);
 }
 
-export async function runManualCleanup(
+async function runOne(
   deps: ManualCleanupDependencies,
-  input: { ticketId: string; leadAgentId: string },
+  leadAgentId: string,
+  ticketId: string,
+  batch: boolean,
 ): Promise<CleanupResult> {
-  return runExclusiveCleanup(deps, async () => {
+  return deps.exclusive(async () => {
     await deps.ensureReconciled(deps.paseo);
-    const ticket = await deps.stateStore.getTicket(input.ticketId);
-    if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
-    if (ticket.parentAgentId !== input.leadAgentId) {
-      throw new Error(`仅所属主控可清理工单 ${input.ticketId}`);
+    const ticket = await deps.stateStore.getTicket(ticketId);
+    if (!ticket || ticket.parentAgentId !== leadAgentId) throw new Error("无法确认工单归属");
+    const preview = await buildCleanupPreview(deps, ticket);
+    const reason = preview.skipReason ?? (batch ? preview.batchSkipReason : null);
+    if (!preview.removable || reason) {
+      return { ticketId, removed: false, skipReason: reason, skipDetail: preview.skipDetail,
+        remaining: ticket.cleanupPending?.remaining ?? [], warnings: [] };
     }
-    return executeTicketCleanup(deps, ticket);
+    const pending: CleanupResult = {
+      ticketId, removed: false, skipReason: "resource_busy", skipDetail: "清理尚未完成",
+      remaining: ticket.cleanupPending?.remaining ?? [preview.branch ?? "会话与协作记录"], warnings: [],
+    };
+    await saveCleanupProgress(deps.stateStore, pending);
+    let result: CleanupResult;
+    try {
+      result = await executeTicketCleanup(deps, ticket);
+    } catch (error) {
+      result = { ...pending, skipDetail: errorMessage(error) };
+    }
+    await saveCleanupProgress(deps.stateStore, result);
+    return result;
   });
 }
 
-function runExclusiveCleanup<T>(
+export async function saveCleanupProgress(store: RouterStateStore, result: CleanupResult): Promise<void> {
+  await store.update((state) => {
+    const ticket = state.tickets[result.ticketId];
+    if (result.removed) delete ticket.cleanupPending;
+    else ticket.cleanupPending = result;
+  });
+}
+
+export function runManualCleanup(
   deps: ManualCleanupDependencies,
-  operation: () => Promise<T>,
-): Promise<T> {
-  return deps.exclusive(operation);
+  input: { ticketId: string; leadAgentId: string },
+): Promise<CleanupResult> {
+  return runOne(deps, input.leadAgentId, input.ticketId, false);
 }
 
 export async function runManualCleanupBatch(
@@ -652,98 +693,13 @@ export async function runManualCleanupBatch(
   input: { ticketIds: string[]; leadAgentId: string },
 ): Promise<{ results: CleanupResult[] }> {
   const results: CleanupResult[] = [];
-  for (const ticketId of input.ticketIds) {
+  for (const ticketId of new Set(input.ticketIds)) {
     try {
-      const ticket = await deps.stateStore.getTicket(ticketId);
-      if (ticket === undefined) {
-        results.push({
-          ticketId,
-          removed: false,
-          skipReason: "unknown_target",
-          skipDetail: "工单不存在",
-          remaining: [],
-          warnings: [],
-        });
-        continue;
-      }
-      if (ticket.parentAgentId !== input.leadAgentId) {
-        results.push({
-          ticketId,
-          removed: false,
-          skipReason: "unknown_target",
-          skipDetail: "仅所属主控可清理",
-          remaining: [],
-          warnings: [],
-        });
-        continue;
-      }
-      if (batchOnlySkip(ticket) !== undefined) {
-        results.push({
-          ticketId,
-          removed: false,
-          skipReason: "single_only",
-          skipDetail: null,
-          remaining: await remainingResources(deps, ticket),
-          warnings: [],
-        });
-        continue;
-      }
-      results.push(await runExclusiveCleanup(deps, async () => {
-        await deps.ensureReconciled(deps.paseo);
-        const fresh = await deps.stateStore.getTicket(ticketId);
-        if (fresh === undefined) {
-          return {
-            ticketId,
-            removed: false,
-            skipReason: "unknown_target" as const,
-            skipDetail: "工单不存在",
-            remaining: [],
-            warnings: [],
-          };
-        }
-        if (fresh.parentAgentId !== input.leadAgentId) {
-          return {
-            ticketId,
-            removed: false,
-            skipReason: "unknown_target" as const,
-            skipDetail: "仅所属主控可清理",
-            remaining: [],
-            warnings: [],
-          };
-        }
-        if (batchOnlySkip(fresh) !== undefined) {
-          return {
-            ticketId,
-            removed: false,
-            skipReason: "single_only" as const,
-            skipDetail: null,
-            remaining: await remainingResources(deps, fresh),
-            warnings: [],
-          };
-        }
-        return executeTicketCleanup(deps, fresh);
-      }));
+      results.push(await runOne(deps, input.leadAgentId, ticketId, true));
     } catch (error) {
-      results.push({
-        ticketId,
-        removed: false,
-        skipReason: "unknown_target",
-        skipDetail: errorMessage(error),
-        remaining: [],
-        warnings: [],
-      });
+      results.push({ ticketId, removed: false, skipReason: "unknown_target",
+        skipDetail: errorMessage(error), remaining: [], warnings: [] });
     }
   }
   return { results };
-}
-
-export function cleanupResultMessage(result: CleanupResult): string {
-  if (result.removed) return "已清理";
-  if (result.skipReason !== null) {
-    return result.skipDetail === null
-      ? CLEANUP_SKIP_LABELS[result.skipReason]
-      : `${CLEANUP_SKIP_LABELS[result.skipReason]}：${result.skipDetail}`;
-  }
-  if (result.remaining.length > 0) return `剩余资源：${result.remaining.join("、")}`;
-  return "清理失败";
 }
