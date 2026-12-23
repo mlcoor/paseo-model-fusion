@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import type { PluginHostProps } from "@getpaseo/plugin/client";
+import type { PluginHostProps, PluginTab } from "@getpaseo/plugin/client";
 import { AgentChat, copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
   activityDisplayLabel,
@@ -26,6 +26,15 @@ import {
   type TicketGroup,
   type WorkspaceSummary,
 } from "./model.ts";
+import {
+  getLeadHistoryState,
+  parseActivityPanelState,
+  toggleExpandedOtherLead,
+  toggleHistoryOpen,
+  toggleHistoryTicket as togglePanelHistoryTicket,
+  toggleOtherLeadsOpen,
+  type ActivityPanelState,
+} from "./panel-state.ts";
 import { useActivitySnapshot, useWorkspaceOtherLeads } from "./useActivitySnapshot";
 
 export interface ActivityViewProps extends PluginHostProps {
@@ -34,6 +43,7 @@ export interface ActivityViewProps extends PluginHostProps {
   leadAgentTitle?: string | null;
   openAgent(agentId: string, hostId: string): void;
   openWorkspace?(workspaceId: string, hostId: string): void;
+  tab?: PluginTab;
 }
 
 const INITIAL_VISIBLE_STEPS = 10;
@@ -481,6 +491,7 @@ interface RowSummaryLine {
   copyPayload?: string;
   copyLabel?: string;
   secondaryError?: string;
+  kind?: "latestMessage";
 }
 
 function buildRowSummaryLine(
@@ -541,9 +552,10 @@ function buildRowSummaryLine(
       return {
         text: row.latestMessage,
         textColor: colors.foregroundMuted,
-        maxLines: expanded ? 0 : 1,
+        maxLines: 2,
         copyPayload: row.latestMessage,
         copyLabel: "回复内容",
+        kind: "latestMessage",
       };
     }
     return {
@@ -570,9 +582,10 @@ function buildRowSummaryLine(
     return {
       text: row.latestMessage,
       textColor: colors.foregroundMuted,
-      maxLines: expanded ? 0 : 2,
+      maxLines: 2,
       copyPayload: row.latestMessage,
       copyLabel: "回复内容",
+      kind: "latestMessage",
     };
   }
 
@@ -609,6 +622,7 @@ function SessionRow(props: {
   } = props;
   const [allStepsExpanded, setAllStepsExpanded] = useState(false);
   const [expandAllGeneration, setExpandAllGeneration] = useState(0);
+  const [messageExpanded, setMessageExpanded] = useState(false);
 
   useEffect(() => {
     if (!expanded) {
@@ -642,6 +656,14 @@ function SessionRow(props: {
   ];
   const countsText = formatCountsText(row.counts);
   const summaryLine = buildRowSummaryLine(row, expanded, colors);
+  const latestMessage = row.latestMessage;
+  const isLatestMessageSummary =
+    summaryLine?.kind === "latestMessage" && latestMessage !== undefined;
+  const canExpandMessage =
+    isLatestMessageSummary &&
+    latestMessage !== undefined &&
+    (latestMessage.length > 80 || latestMessage.includes("\n"));
+  const summaryMaxLines = isLatestMessageSummary && messageExpanded ? 0 : (summaryLine?.maxLines ?? 0);
 
   // 通过负外边距放置左侧细色条，保持所有条目的状态圆点严格纵向对齐。
   const exceptionBarStyle =
@@ -721,11 +743,31 @@ function SessionRow(props: {
             <Text
               selectable
               style={[styles.summaryLineText, { color: summaryLine.textColor, fontSize: smallFont }]}
-              numberOfLines={summaryLine.maxLines > 0 ? summaryLine.maxLines : undefined}
+              numberOfLines={summaryMaxLines > 0 ? summaryMaxLines : undefined}
             >
               {summaryLine.text}
             </Text>
           </View>
+          {canExpandMessage ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={messageExpanded ? "收起正文" : "展开全文"}
+              onPress={() => setMessageExpanded((value) => !value)}
+              style={({ pressed }) => [
+                styles.subtleInlineAction,
+                pressed ? { backgroundColor: colors.surface1 } : null,
+              ]}
+            >
+              <Icon
+                name={messageExpanded ? "ChevronUp" : "ChevronDown"}
+                size={11}
+                color={colors.foregroundMuted}
+              />
+              <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                {messageExpanded ? "收起正文" : "展开全文"}
+              </Text>
+            </Pressable>
+          ) : null}
           {summaryLine.secondaryError !== undefined ? (
             <Text
               selectable
@@ -1227,22 +1269,41 @@ export function ActivityView(props: ActivityViewProps) {
   const nowMs = useNow(1000);
   const [previewRow, setPreviewRow] = useState<ActivityRow | null>(null);
   const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [expandedHistoryTickets, setExpandedHistoryTickets] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [panelState, setPanelState] = useState<ActivityPanelState>(() =>
+    parseActivityPanelState(props.tab?.state),
   );
-  const [otherLeadsOpen, setOtherLeadsOpen] = useState(false);
-  const [expandedOtherLeads, setExpandedOtherLeads] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const panelStateRef = useRef(panelState);
+  panelStateRef.current = panelState;
+  const setTabState = props.tab?.setState;
+  const rawTabState = props.tab?.state;
+  const parsedTabState = useMemo(() => parseActivityPanelState(rawTabState), [rawTabState]);
+  const parsedTabStateKey = useMemo(() => JSON.stringify(parsedTabState), [parsedTabState]);
+  const previousTabStateKeyRef = useRef(parsedTabStateKey);
+
+  useEffect(() => {
+    if (parsedTabStateKey === previousTabStateKeyRef.current) return;
+    previousTabStateKeyRef.current = parsedTabStateKey;
+    if (JSON.stringify(panelStateRef.current) === parsedTabStateKey) return;
+    panelStateRef.current = parsedTabState;
+    setPanelState(parsedTabState);
+  }, [parsedTabState, parsedTabStateKey]);
+
+  const updatePanelState = useCallback(
+    (update: (current: ActivityPanelState) => ActivityPanelState) => {
+      const next = update(panelStateRef.current);
+      if (next === panelStateRef.current) return;
+      panelStateRef.current = next;
+      setPanelState(next);
+      setTabState?.(next);
+    },
+    [setTabState],
   );
 
-  // 切换主会话时自动收起历史与其他会话折叠区，保持当前会话视图清爽。
-  useEffect(() => {
-    setHistoryOpen(false);
-    setExpandedHistoryTickets(new Set());
-    setOtherLeadsOpen(false);
-    setExpandedOtherLeads(new Set());
-  }, [props.leadAgentId]);
+  const leadHistory = getLeadHistoryState(panelState, props.leadAgentId);
+  const historyOpen = leadHistory.historyOpen;
+  const expandedHistoryTickets = leadHistory.expandedHistoryTickets;
+  const otherLeadsOpen = panelState.otherLeadsOpen;
+  const expandedOtherLeads = panelState.expandedOtherLeads;
 
   const { active: activeGroups, historical: historicalGroups } = useMemo(
     () => partitionTicketGroups(groups),
@@ -1276,23 +1337,31 @@ export function ActivityView(props: ActivityViewProps) {
     });
   }, []);
 
-  const toggleHistoryTicket = useCallback((ticketRef: string) => {
-    setExpandedHistoryTickets((current) => {
-      const next = new Set(current);
-      if (next.has(ticketRef)) next.delete(ticketRef);
-      else next.add(ticketRef);
-      return next;
-    });
-  }, []);
+  const toggleHistory = useCallback(() => {
+    if (props.leadAgentId === null) return;
+    const leadAgentId = props.leadAgentId;
+    updatePanelState((current) => toggleHistoryOpen(current, leadAgentId));
+  }, [props.leadAgentId, updatePanelState]);
 
-  const toggleOtherLead = useCallback((leadId: string) => {
-    setExpandedOtherLeads((current) => {
-      const next = new Set(current);
-      if (next.has(leadId)) next.delete(leadId);
-      else next.add(leadId);
-      return next;
-    });
-  }, []);
+  const toggleHistoryTicket = useCallback(
+    (ticketRef: string) => {
+      if (props.leadAgentId === null) return;
+      const leadAgentId = props.leadAgentId;
+      updatePanelState((current) => togglePanelHistoryTicket(current, leadAgentId, ticketRef));
+    },
+    [props.leadAgentId, updatePanelState],
+  );
+
+  const toggleOtherLeads = useCallback(() => {
+    updatePanelState(toggleOtherLeadsOpen);
+  }, [updatePanelState]);
+
+  const toggleOtherLead = useCallback(
+    (leadId: string) => {
+      updatePanelState((current) => toggleExpandedOtherLead(current, leadId));
+    },
+    [updatePanelState],
+  );
 
   if (livePreviewRow !== null) {
     return (
@@ -1390,7 +1459,7 @@ export function ActivityView(props: ActivityViewProps) {
               }
               trailingColor={historicalFailedCount > 0 ? colors.statusDanger : colors.foregroundMuted}
               open={historyOpen}
-              onPress={() => setHistoryOpen((value) => !value)}
+              onPress={toggleHistory}
               colors={colors}
               microFont={microFont}
             />
@@ -1410,7 +1479,7 @@ export function ActivityView(props: ActivityViewProps) {
                         smallFont={smallFont}
                         microFont={microFont}
                         collapsible
-                        collapsed={!expandedHistoryTickets.has(group.ticketRef)}
+                        collapsed={!expandedHistoryTickets.includes(group.ticketRef)}
                         onToggleCollapse={() => toggleHistoryTicket(group.ticketRef)}
                         expandedStepIds={expandedStepIds}
                         onToggleStepExpand={toggleStepExpand}
@@ -1441,14 +1510,14 @@ export function ActivityView(props: ActivityViewProps) {
               }
               trailingColor={otherLeadsActiveCount > 0 ? colors.accent : colors.foregroundMuted}
               open={otherLeadsOpen}
-              onPress={() => setOtherLeadsOpen((value) => !value)}
+              onPress={toggleOtherLeads}
               colors={colors}
               microFont={microFont}
             />
             {otherLeadsOpen ? (
               <View style={styles.disclosureBody}>
                 {otherLeads.map((lead) => {
-                  const expanded = expandedOtherLeads.has(lead.leadAgentId);
+                  const expanded = expandedOtherLeads.includes(lead.leadAgentId);
                   const leadBadgeParts: string[] = [];
                   if (lead.waitingPermission > 0) leadBadgeParts.push(`${lead.waitingPermission} 待授权`);
                   if (lead.running > 0) leadBadgeParts.push(`${lead.running} 运行中`);
