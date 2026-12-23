@@ -2,7 +2,7 @@ import type {
   PluginClientContext,
   PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
-import { useComposer, useSettings } from "@getpaseo/plugin/client";
+import { useComposer, useSettings, useTranslation } from "@getpaseo/plugin/client";
 import { guidanceSource, pendingGuidanceReminder } from "./shared/guidance-sync";
 import { Toggle, useToast } from "@getpaseo/plugin/client/ui";
 import { settingsRpc } from "@getpaseo/plugin";
@@ -13,6 +13,7 @@ import {
   fusionActivityPanelParams,
 } from "./client/activity/entries";
 import { FUSION_ACTIVITY_PANEL_ID } from "./client/activity/model";
+import { fusionMessages } from "./client/i18n/messages";
 import {
   ROUTER_LABELS,
   ROUTER_SLASH_COMMAND_NAME,
@@ -32,6 +33,7 @@ function SettingsScreen(props: PluginSurfaceProps) {
 function RouterComposerControls() {
   const composer = useComposer();
   const toast = useToast();
+  const { t } = useTranslation(fusionMessages);
   const settings = useSettings(routerSettings);
   const metadata = composer.agent.metadata;
   if (metadata[ROUTER_LABELS.delegated] !== undefined) return null;
@@ -39,7 +41,7 @@ function RouterComposerControls() {
   const enabled = resolveGuidance(defaults, metadata) === "on";
   return (
     <Toggle
-      title="Fusion 协作"
+      title={t("contribution.toggleTitle")}
       icon="Route"
       value={enabled}
       onValueChange={async ({ value }) => {
@@ -50,7 +52,7 @@ function RouterComposerControls() {
         try {
           composer.addAttachment(reminder);
         } catch {
-          toast.show("已切换协作指引。同步提醒添加失败，可在下一条消息中说明已切档。", { variant: "warning" });
+          toast.show(t("contribution.guidanceSwitchAttachmentFailed"), { variant: "warning" });
         }
       }}
     />
@@ -58,17 +60,22 @@ function RouterComposerControls() {
 }
 
 export default function contribute(client: PluginClientContext) {
-  const removeGuidanceSource = client.addAttachmentSource(guidanceSource);
+  const removeGuidanceSource = client.addAttachmentSource({
+    ...guidanceSource,
+    title: fusionMessages.message("contribution.guidanceSyncTitle"),
+    pickerTitle: fusionMessages.message("contribution.guidanceSyncTitle"),
+    searchPlaceholder: fusionMessages.message("contribution.guidanceSearchPlaceholder"),
+  });
   const removeSettingsScreen = client.addSettingsScreen({
     id: "fusion-settings",
-    title: "模型协作",
+    title: fusionMessages.message("contribution.settingsTitle"),
     icon: "Route",
     Component: SettingsScreen,
   });
   const removeSlashCommand = client.addSlashCommand({
     name: ROUTER_SLASH_COMMAND_NAME,
-    description: "注入模型协作编排指引并执行任务",
-    argumentHint: "[任务说明]",
+    description: fusionMessages.message("contribution.slashDescription"),
+    argumentHint: fusionMessages.message("contribution.slashArgumentHint"),
     context: "agent",
     async onSubmit({ args, paseo, rpc, agent }) {
       let settings = DEFAULT_ROUTER_SETTINGS;
@@ -93,12 +100,12 @@ export default function contribute(client: PluginClientContext) {
   });
   const removeComposerPillItem = client.addComposerPillItem({
     id: "fusion-activity-pill",
-    title: "Fusion 协作",
+    title: fusionMessages.message("contribution.panelTitle"),
     Component: FusionComposerPill,
   });
   const removeActivityPanel = client.addWorkspacePanel({
     id: FUSION_ACTIVITY_PANEL_ID,
-    title: "Fusion 协作",
+    title: fusionMessages.message("contribution.panelTitle"),
     icon: "Users",
     locations: ["explorer"],
     minWidth: 420,
@@ -107,10 +114,10 @@ export default function contribute(client: PluginClientContext) {
   });
   const removeOpenPanelCommand = client.addCommandCenterItem({
     id: "open-fusion-activity",
-    title: "打开 Fusion 协作侧边栏",
+    title: fusionMessages.message("contribution.commandOpenActivity"),
     icon: "Users",
     context: "agent",
-    keywords: ["fusion", "router", "ticket", "sidekick", "协作", "工单", "侧边栏"],
+    keywords: ["fusion", "router", "ticket", "sidekick", "sidebar", "协作", "工单", "侧边栏"],
     onSelect({ agent, workspaceLayout }) {
       workspaceLayout.open(
         { panelId: FUSION_ACTIVITY_PANEL_ID, params: { agentId: agent.id } },

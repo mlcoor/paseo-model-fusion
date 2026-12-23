@@ -1,5 +1,6 @@
 import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import { ROLE_CATALOG, ROUTER_LABELS } from "../../shared/instructions.ts";
+import { isZhLocale, type AppLocale } from "../../shared/locale.ts";
 import { ROUTER_ROLES, type RouterRole } from "../../shared/settings.ts";
 import { type ActivityEditDetail } from "./edit-detail.ts";
 
@@ -135,7 +136,7 @@ export function resolveParentAgentId(
   return null;
 }
 
-const CATEGORY_LABELS: Readonly<Record<ActivityCategory, string>> = {
+const CATEGORY_LABELS_ZH: Readonly<Record<ActivityCategory, string>> = {
   read: "读取",
   search: "搜索",
   edit: "编辑",
@@ -143,6 +144,23 @@ const CATEGORY_LABELS: Readonly<Record<ActivityCategory, string>> = {
   verify: "验证",
   message: "消息",
   other: "工具",
+};
+
+const CATEGORY_LABELS_EN: Readonly<Record<ActivityCategory, string>> = {
+  read: "Read",
+  search: "Search",
+  edit: "Edit",
+  execute: "Run",
+  verify: "Verify",
+  message: "Message",
+  other: "Tool",
+};
+
+const ROLE_LABELS_EN: Readonly<Record<RouterRole, string>> = {
+  research: "Research",
+  plan: "Plan",
+  impl: "Impl",
+  review: "Review",
 };
 
 const RUN_STATE_ORDER: Readonly<Record<ActivityRunState, number>> = {
@@ -156,30 +174,38 @@ const MAX_TOOL_SUMMARY_CHARS = 4000;
 const MAX_ERROR_CHARS = 2000;
 const MAX_MESSAGE_EXCERPT_CHARS = 4000;
 
-export function categoryLabel(category: ActivityCategory): string {
-  return CATEGORY_LABELS[category];
+export function categoryLabel(category: ActivityCategory, locale: AppLocale = "zh-CN"): string {
+  return isZhLocale(locale) ? CATEGORY_LABELS_ZH[category] : CATEGORY_LABELS_EN[category];
 }
 
-export function roleLabel(role: RouterRole): string {
-  return ROLE_CATALOG[role].label;
+export function roleLabel(role: RouterRole, locale: AppLocale = "zh-CN"): string {
+  return isZhLocale(locale) ? ROLE_CATALOG[role].label : ROLE_LABELS_EN[role];
 }
 
-export function formatTicketRef(ticketId: string): string {
+export function formatTicketRef(ticketId: string, locale: AppLocale = "zh-CN"): string {
   const trimmed = ticketId.trim();
-  return trimmed.length > 0 ? trimmed : "未标注工单";
+  return trimmed.length > 0 ? trimmed : isZhLocale(locale) ? "未标注工单" : "Unlabeled ticket";
 }
 
-export function formatAgentTitle(row: Pick<ActivityRow, "title" | "role">): string {
+export function formatAgentTitle(
+  row: Pick<ActivityRow, "title" | "role">,
+  locale: AppLocale = "zh-CN",
+): string {
   const trimmed = row.title?.trim() ?? "";
-  return trimmed.length > 0 ? trimmed : `${roleLabel(row.role)}子会话`;
+  if (trimmed.length > 0) return trimmed;
+  return isZhLocale(locale) ? `${roleLabel(row.role, locale)}子会话` : `${roleLabel(row.role, locale)} subsession`;
 }
 
-export function formatModelLabel(model: string | null | undefined): string {
-  if (typeof model !== "string") return "未标注模型";
+export function formatModelLabel(
+  model: string | null | undefined,
+  locale: AppLocale = "zh-CN",
+): string {
+  const fallback = isZhLocale(locale) ? "未标注模型" : "Unknown model";
+  if (typeof model !== "string") return fallback;
   const trimmed = model.trim();
-  if (trimmed.length === 0) return "未标注模型";
+  if (trimmed.length === 0) return fallback;
   const lastSegment = trimmed.split("/").filter(Boolean).pop() ?? trimmed;
-  return lastSegment.length > 0 ? lastSegment : "未标注模型";
+  return lastSegment.length > 0 ? lastSegment : fallback;
 }
 
 function stringField(
@@ -288,7 +314,7 @@ export function describeToolCallLabel(
     default:
       break;
   }
-  if (category !== "other") return CATEGORY_LABELS[category];
+  if (category !== "other") return CATEGORY_LABELS_ZH[category];
   const leafName = toolLeafName(item);
   const fusionLabel = FUSION_TOOL_LABELS[leafName];
   if (fusionLabel !== undefined) {
@@ -300,16 +326,52 @@ export function describeToolCallLabel(
   }
   if (item.mcp !== undefined) return `${item.mcp.server}:${item.mcp.tool}`;
   const name = item.name.trim();
-  return name.length > 0 ? name : CATEGORY_LABELS.other;
+  return name.length > 0 ? name : CATEGORY_LABELS_ZH.other;
 }
 
-export function activityDisplayLabel(activity: Pick<Activity, "category" | "label" | "toolName">): string {
+const KNOWN_STEP_LABELS_EN: Readonly<Record<string, string>> = {
+  读取: "Read",
+  搜索: "Search",
+  编辑: "Edit",
+  执行: "Run",
+  验证: "Verify",
+  消息: "Message",
+  工具: "Tool",
+  会话消息: "Session message",
+  子代理: "Subagent",
+  计划: "Plan",
+  派发消息: "Delegation prompt",
+  文本说明: "Text",
+  成果回报: "Report",
+  提交异议: "Objection",
+  请示主控: "Ask lead",
+  指导搭档: "Steer",
+  派发任务: "Delegate",
+  续聊搭档: "Resume",
+  查询状态: "Status",
+  回收工单: "Cleanup",
+};
+
+export function activityDisplayLabel(
+  activity: Pick<Activity, "category" | "label" | "toolName">,
+  locale: AppLocale = "zh-CN",
+): string {
   const explicit = activity.label?.trim();
-  if (explicit && explicit.length > 0) return explicit;
+  if (explicit && explicit.length > 0) {
+    if (isZhLocale(locale)) return explicit;
+    if (KNOWN_STEP_LABELS_EN[explicit] !== undefined) return KNOWN_STEP_LABELS_EN[explicit];
+    if (explicit.startsWith("消息（") && explicit.endsWith("）")) {
+      return `Message (${explicit.slice(3, -1)})`;
+    }
+    if (explicit.startsWith("子代理（") && explicit.endsWith("）")) {
+      return `Subagent (${explicit.slice(4, -1)})`;
+    }
+    return explicit;
+  }
   if (activity.category === "other" && activity.toolName.trim().length > 0) {
     return activity.toolName.trim();
   }
-  return CATEGORY_LABELS[activity.category];
+  return categoryLabel(activity.category, locale);
 }
 
 export function mapToolStatus(status: string | undefined): ActivityOutcome {
@@ -917,13 +979,15 @@ export function countActivities(activities: readonly Pick<Activity, "category" |
   return counts;
 }
 
-export function formatCountsText(counts: ActivityCounts): string {
+export function formatCountsText(counts: ActivityCounts, locale: AppLocale = "zh-CN"): string {
   const parts: string[] = [];
   for (const category of ACTIVITY_CATEGORIES) {
     const value = counts[category];
-    if (value > 0) parts.push(`${CATEGORY_LABELS[category]} ${value}`);
+    if (value > 0) parts.push(`${categoryLabel(category, locale)} ${value}`);
   }
-  if (counts.failed > 0) parts.push(`失败 ${counts.failed}`);
+  if (counts.failed > 0) {
+    parts.push(isZhLocale(locale) ? `失败 ${counts.failed}` : `Failed ${counts.failed}`);
+  }
   return parts.join(" · ");
 }
 
@@ -959,7 +1023,9 @@ export function summarizeOtherLeads(input: {
   workspaceLeads: readonly { id: string; title: string | null; lastActivityAt: string }[];
   sidekicks: readonly DelegatedAgentLike[];
   excludeLeadAgentId: string | null;
+  locale?: AppLocale;
 }): OtherLeadSummary[] {
+  const locale = input.locale ?? "zh-CN";
   const leadById = new Map<string, { id: string; title: string | null; lastActivityAt: string }>();
   for (const lead of input.workspaceLeads) {
     if (lead.id === input.excludeLeadAgentId) continue;
@@ -992,7 +1058,7 @@ export function summarizeOtherLeads(input: {
       else if (child.attentionReason === "error" || child.status === "error") failed += 1;
       else if (child.status === "running" || child.status === "initializing") running += 1;
     }
-    const title = lead.title?.trim() || "未命名主会话";
+    const title = lead.title?.trim() || (isZhLocale(locale) ? "未命名主会话" : "Untitled session");
     summaries.push({
       leadAgentId,
       title,
@@ -1085,17 +1151,18 @@ export function summarizeRows(rows: readonly ActivityRow[]): ActivitySummary {
   return { running, waitingPermission, failed, ended };
 }
 
-export function formatRelativeTime(at: string, nowMs: number): string {
+export function formatRelativeTime(at: string, nowMs: number, locale: AppLocale = "zh-CN"): string {
   const atMs = Date.parse(at);
-  if (!Number.isFinite(atMs)) return "时间未知";
+  if (!Number.isFinite(atMs)) return isZhLocale(locale) ? "时间未知" : "unknown time";
   const diffMs = Math.max(0, nowMs - atMs);
   const seconds = Math.floor(diffMs / 1000);
-  if (seconds < 60) return `${seconds} 秒前`;
+  if (seconds < 60) return isZhLocale(locale) ? `${seconds} 秒前` : `${seconds}s ago`;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 60) return isZhLocale(locale) ? `${minutes} 分钟前` : `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  return `${Math.floor(hours / 24)} 天前`;
+  if (hours < 24) return isZhLocale(locale) ? `${hours} 小时前` : `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return isZhLocale(locale) ? `${days} 天前` : `${days}d ago`;
 }
 
 export function formatCompactRelativeTime(at: string, nowMs: number): string {
@@ -1111,17 +1178,30 @@ export function formatCompactRelativeTime(at: string, nowMs: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
-export function formatDuration(startedAt: string, nowMs: number, endedAt?: string): string {
+export function formatDuration(
+  startedAt: string,
+  nowMs: number,
+  endedAt?: string,
+  locale: AppLocale = "zh-CN",
+): string {
   const startMs = Date.parse(startedAt);
   const endMs = endedAt === undefined ? nowMs : Date.parse(endedAt);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return "耗时未知";
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    return isZhLocale(locale) ? "耗时未知" : "unknown duration";
+  }
   const totalSeconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
-  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  if (totalSeconds < 60) return isZhLocale(locale) ? `${totalSeconds} 秒` : `${totalSeconds}s`;
   const minutes = Math.floor(totalSeconds / 60);
-  if (minutes < 60) return `${minutes} 分 ${totalSeconds % 60} 秒`;
+  if (minutes < 60) {
+    return isZhLocale(locale) ? `${minutes} 分 ${totalSeconds % 60} 秒` : `${minutes}m ${totalSeconds % 60}s`;
+  }
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`;
-  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+  if (hours < 24) {
+    return isZhLocale(locale) ? `${hours} 小时 ${minutes % 60} 分` : `${hours}h ${minutes % 60}m`;
+  }
+  return isZhLocale(locale)
+    ? `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
+    : `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
 export function formatCompactDuration(startedAt: string, nowMs: number, endedAt?: string): string {
@@ -1153,58 +1233,100 @@ export function latestActivity(recent: readonly Activity[]): Activity | undefine
   return latest;
 }
 
-export function formatRunStateBadge(row: ActivityRow): string {
-  if (row.runState === "waiting_permission") return `待授权 ${row.pendingPermissions}`;
-  if (row.runState === "failed") return "失败";
-  if (row.runState === "running") return "运行中";
-  return "已结束";
+export function formatRunStateBadge(row: ActivityRow, locale: AppLocale = "zh-CN"): string {
+  if (row.runState === "waiting_permission") {
+    return isZhLocale(locale)
+      ? `待授权 ${row.pendingPermissions}`
+      : `Approval ${row.pendingPermissions}`;
+  }
+  if (row.runState === "failed") return isZhLocale(locale) ? "失败" : "Failed";
+  if (row.runState === "running") return isZhLocale(locale) ? "运行中" : "Running";
+  return isZhLocale(locale) ? "已结束" : "Ended";
 }
 
-export function formatRunStateText(row: ActivityRow, nowMs: number): string {
+export function formatRunStateText(
+  row: ActivityRow,
+  nowMs: number,
+  locale: AppLocale = "zh-CN",
+): string {
   if (row.runState === "waiting_permission") {
-    return `等待授权 · ${row.pendingPermissions} 项`;
+    return isZhLocale(locale)
+      ? `等待授权 · ${row.pendingPermissions} 项`
+      : `Awaiting approval · ${row.pendingPermissions}`;
   }
-  if (row.runState === "failed") return "执行失败";
-  if (row.runState === "ended") return "已结束";
+  if (row.runState === "failed") return isZhLocale(locale) ? "执行失败" : "Execution failed";
+  if (row.runState === "ended") return isZhLocale(locale) ? "已结束" : "Ended";
   const latest = latestActivity(row.recent);
-  if (latest === undefined) return "运行中，暂无可见步骤";
-  const label = activityDisplayLabel(latest);
+  if (latest === undefined) {
+    return isZhLocale(locale) ? "运行中，暂无可见步骤" : "Running, no visible steps yet";
+  }
+  const label = activityDisplayLabel(latest, locale);
   const target = latest.summary.length > 0 ? ` · ${latest.summary}` : "";
   if (latest.outcome === "started") {
-    return `正在${label}${target}`;
+    return isZhLocale(locale) ? `正在${label}${target}` : `Running ${label}${target}`;
   }
-  return `最近：${label}${target} · ${formatRelativeTime(latest.at, nowMs)}`;
+  return isZhLocale(locale)
+    ? `最近：${label}${target} · ${formatRelativeTime(latest.at, nowMs, locale)}`
+    : `Latest: ${label}${target} · ${formatRelativeTime(latest.at, nowMs, locale)}`;
 }
 
-export function formatObservationText(row: ActivityRow): string {
+export function formatObservationText(row: ActivityRow, locale: AppLocale = "zh-CN"): string {
   const parts: string[] = [];
-  if (row.observation === "stale") parts.push("观测中断");
-  if (row.observation === "partial") parts.push("历史不完整");
-  if (row.granularity === "snapshot") parts.push("快照粒度");
-  if (parts.length === 0) parts.push("实时");
+  if (row.observation === "stale") parts.push(isZhLocale(locale) ? "观测中断" : "Disconnected");
+  if (row.observation === "partial") parts.push(isZhLocale(locale) ? "历史不完整" : "Partial history");
+  if (row.granularity === "snapshot") parts.push(isZhLocale(locale) ? "快照粒度" : "Snapshot");
+  if (parts.length === 0) parts.push(isZhLocale(locale) ? "实时" : "Live");
   return parts.join(" · ");
 }
 
-export function formatRowActionText(row: ActivityRow): string {
-  if (row.runState === "waiting_permission") return "前往处理";
-  return "打开";
+export function formatRowActionText(row: ActivityRow, locale: AppLocale = "zh-CN"): string {
+  if (row.runState === "waiting_permission") return isZhLocale(locale) ? "前往处理" : "Review";
+  return isZhLocale(locale) ? "打开" : "Open";
 }
 
-export function formatSummaryText(summary: ActivitySummary): string {
+export function formatSummaryText(summary: ActivitySummary, locale: AppLocale = "zh-CN"): string {
   const parts: string[] = [];
-  if (summary.waitingPermission > 0) parts.push(`${summary.waitingPermission} 待授权`);
-  if (summary.running > 0) parts.push(`${summary.running} 运行中`);
-  if (summary.failed > 0) parts.push(`${summary.failed} 失败`);
-  if (summary.ended > 0) parts.push(`${summary.ended} 已结束`);
-  return parts.length > 0 ? parts.join(" · ") : "暂无协作工单";
+  if (summary.waitingPermission > 0) {
+    parts.push(
+      isZhLocale(locale)
+        ? `${summary.waitingPermission} 待授权`
+        : `${summary.waitingPermission} awaiting approval`,
+    );
+  }
+  if (summary.running > 0) {
+    parts.push(isZhLocale(locale) ? `${summary.running} 运行中` : `${summary.running} running`);
+  }
+  if (summary.failed > 0) {
+    parts.push(isZhLocale(locale) ? `${summary.failed} 失败` : `${summary.failed} failed`);
+  }
+  if (summary.ended > 0) {
+    parts.push(isZhLocale(locale) ? `${summary.ended} 已结束` : `${summary.ended} ended`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : isZhLocale(locale) ? "暂无协作工单" : "No collaboration tickets";
 }
 
-export function formatPillLabel(summary: ActivitySummary, ticketCount: number): string {
+export function formatPillLabel(
+  summary: ActivitySummary,
+  ticketCount: number,
+  locale: AppLocale = "zh-CN",
+): string {
   const active: string[] = [];
-  if (summary.waitingPermission > 0) active.push(`${summary.waitingPermission} 待授权`);
-  if (summary.running > 0) active.push(`${summary.running} 运行中`);
-  if (summary.failed > 0 && active.length === 0) active.push(`${summary.failed} 失败`);
+  if (summary.waitingPermission > 0) {
+    active.push(
+      isZhLocale(locale)
+        ? `${summary.waitingPermission} 待授权`
+        : `${summary.waitingPermission} approval`,
+    );
+  }
+  if (summary.running > 0) {
+    active.push(isZhLocale(locale) ? `${summary.running} 运行中` : `${summary.running} running`);
+  }
+  if (summary.failed > 0 && active.length === 0) {
+    active.push(isZhLocale(locale) ? `${summary.failed} 失败` : `${summary.failed} failed`);
+  }
   if (active.length > 0) return active.join(" · ");
-  if (ticketCount > 0) return `${ticketCount} 工单`;
-  return "协作";
+  if (ticketCount > 0) {
+    return isZhLocale(locale) ? `${ticketCount} 工单` : `${ticketCount} tickets`;
+  }
+  return isZhLocale(locale) ? "协作" : "Fusion";
 }

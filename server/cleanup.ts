@@ -182,14 +182,94 @@ export async function readWorktreeEntries(
   return parseWorktreeListPorcelain(result.stdout);
 }
 
+export async function deleteBranch(
+  repoDir: string,
+  branch: string,
+  force: boolean,
+  runner: GitRunner = execCommand,
+): Promise<BranchDeleteResult> {
+  if (force) {
+    const exists = await runGit(runner, [
+      "-C",
+      repoDir,
+      "show-ref",
+      "--verify",
+      "--quiet",
+      `refs/heads/${branch}`,
+    ]);
+    if (!exists.ok) return { deleted: true };
+  }
+  const flag = force ? "-D" : "-d";
+  const result = await runGit(runner, ["-C", repoDir, "branch", flag, "--", branch]);
+  if (result.ok) return { deleted: true };
+  return { deleted: false, warning: `分支 ${branch} 未删除：${result.message}` };
+}
+
 export async function deleteMergedBranch(
   repoDir: string,
   branch: string,
   runner: GitRunner = execCommand,
 ): Promise<BranchDeleteResult> {
-  const result = await runGit(runner, ["-C", repoDir, "branch", "-d", "--", branch]);
-  if (result.ok) return { deleted: true };
-  return { deleted: false, warning: `分支 ${branch} 未删除：${result.message}` };
+  return deleteBranch(repoDir, branch, false, runner);
+}
+
+async function assertIndependentWorktree(
+  commonRepoDir: string,
+  directory: string,
+  runner: GitRunner,
+): Promise<void> {
+  if (resolve(directory) === resolve(commonRepoDir)) {
+    throw new Error(`拒绝回收主仓库根目录：${directory}，仅允许回收独立 worktree`);
+  }
+  const entries = await readWorktreeEntries(commonRepoDir, runner);
+  if (findWorktreeByDirectory(entries, directory) === undefined) {
+    throw new Error(`目录不在 worktree 列表中：${directory}`);
+  }
+}
+
+export async function cleanWorktreeForForceArchive(
+  commonRepoDir: string,
+  directory: string,
+  runner: GitRunner = execCommand,
+): Promise<void> {
+  await assertIndependentWorktree(commonRepoDir, directory, runner);
+  const resetResult = await runGit(runner, ["-C", directory, "reset", "--hard"]);
+  if (!resetResult.ok) throw new Error(`重置 worktree 改动失败：${resetResult.message}`);
+  const cleanResult = await runGit(runner, ["-C", directory, "clean", "-ffd"]);
+  if (!cleanResult.ok) throw new Error(`清理 worktree 未跟踪文件失败：${cleanResult.message}`);
+}
+
+export async function forceRemoveWorktree(
+  commonRepoDir: string,
+  directory: string,
+  runner: GitRunner = execCommand,
+): Promise<void> {
+  if (resolve(directory) === resolve(commonRepoDir)) {
+    throw new Error(`拒绝回收主仓库根目录：${directory}，仅允许回收独立 worktree`);
+  }
+  const entries = await readWorktreeEntries(commonRepoDir, runner);
+  if (findWorktreeByDirectory(entries, directory) === undefined) return;
+  const first = await runGit(runner, [
+    "-C",
+    commonRepoDir,
+    "worktree",
+    "remove",
+    "--force",
+    "--",
+    directory,
+  ]);
+  if (first.ok) return;
+  const retry = await runGit(runner, [
+    "-C",
+    commonRepoDir,
+    "worktree",
+    "remove",
+    "--force",
+    "--force",
+    "--",
+    directory,
+  ]);
+  if (!retry.ok) throw new Error(`强制移除 worktree 失败：${retry.message}`);
 }
 
 export async function inspectWorktreeForCleanup(
@@ -207,6 +287,29 @@ export async function inspectWorktreeForCleanup(
   if (status !== "") {
     throw new Error(`工作区不干净，存在未提交或未跟踪文件：\n${status}`);
   }
+  return { branch, commonRepoDir, status };
+}
+
+export async function inspectWorktreeForForceCleanup(
+  directory: string,
+  fallbackBranch: string | undefined,
+  runner: GitRunner = execCommand,
+): Promise<CleanupInspection> {
+  const commonRepoDir = await readCommonRepoDir(directory, runner);
+  if (resolve(directory) === resolve(commonRepoDir)) {
+    throw new Error(`拒绝回收主仓库根目录：${directory}，仅允许回收独立 worktree`);
+  }
+  let branch: string;
+  try {
+    branch = await readCurrentBranch(directory, runner);
+  } catch (error) {
+    if (fallbackBranch !== undefined && fallbackBranch.trim() !== "") {
+      branch = fallbackBranch.trim();
+    } else {
+      throw error;
+    }
+  }
+  const status = await readWorkingTreeStatus(directory, runner);
   return { branch, commonRepoDir, status };
 }
 

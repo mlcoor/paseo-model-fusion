@@ -18,7 +18,7 @@ Dispatch and resume calls persist ticket and active-run state and return immedia
 
 A daemon watchdog reconciles active runs on startup and polls on a fixed interval to detect silence timeouts, turn-duration limits, and consecutive failures, sending alerts to the parent orchestrator with per-alert cooldowns. When multiple profiles are configured for a role, the plugin checks cached provider readiness and usage snapshots and falls back to the next candidate when a provider is disabled, unready, at or below the quota threshold, or returns an explicit quota or availability error during agent creation.
 
-Merging does not trigger cleanup. In the history section, a single trash icon runs cleanup immediately after safety checks; batch cleanup requires confirmation and skips failed or suspended tickets. Pending resources can be retried after reopening the panel. The lead calls `fusion_cleanup` only on explicit request. It verifies there are no active runs or busy agents in the ticket workspace, confirms the branch is merged into the target branch and the worktree is clean, archives the workspace, and deletes the merged branch with `git branch -d`. For shared-workspace tickets without an implementation worktree, `fusion_cleanup` archives only the idle sessions belonging to that ticket.
+Merging does not trigger cleanup. In the history section, a single trash icon runs safe cleanup first; when skipped due to a dirty worktree or an unmerged branch, a secondary confirmation dialog allows explicitly force-cleaning that single ticket (discarding worktree changes and force-deleting the branch, while still blocking main repository roots, base branches, and active or permission-waiting sessions). Batch cleanup requires confirmation and always stays in safe mode, skipping failed, suspended, dirty, or unmerged tickets. Pending resources can be retried after reopening the panel. The lead calls `fusion_cleanup` only on explicit request, always in safe mode: it verifies there are no active runs or busy agents in the ticket workspace, confirms the branch is merged into the target branch and the worktree is clean, archives the workspace, and deletes the merged branch with `git branch -d`. For shared-workspace tickets without an implementation worktree, `fusion_cleanup` archives only the idle sessions belonging to that ticket. Client UI surfaces support both English (`en`) and Simplified Chinese (`zh-CN`), following Paseo's app language.
 
 ## Setup
 
@@ -49,7 +49,7 @@ No separate accounts or API keys are required beyond the providers already confi
 
 - **Agent tools**: `fusion_delegate`, `fusion_resume`, `fusion_status`, `fusion_cleanup`, and `fusion_steer` for leads; `fusion_report` for delegates; `fusion_ask_lead` for non-review delegates.
 - **Server hooks**: `agent.open.before`, `agent.turn.before`, `agent.turn.after`, `agent.close.after`, `agent.archive.after`.
-- **Client UI**: Host settings screen (`Settings > Plugins > Model Fusion`), composer toggle (`Fusion 协作`), `/paseo-model-fusion` slash command, and a workspace Explorer sidebar panel (`Fusion 协作`) toggled from a composer pill or Command Center item.
+- **Client UI**: Host settings screen (`Settings > Plugins > Model Fusion`), composer toggle (`Model Fusion` / `Fusion 协作`), `/paseo-model-fusion` slash command, and a workspace Explorer sidebar panel (`Model Fusion` / `Fusion 协作`) toggled from a composer pill or Command Center item, localized in English (`en`) and Simplified Chinese (`zh-CN`).
 
 ### Host settings
 

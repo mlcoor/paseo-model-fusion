@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaseoAgentTimelineEvent } from "@getpaseo/client";
-import { useAgents, useHosts, usePaseo, useWorkspaces } from "@getpaseo/plugin/client";
+import { useAgents, useHosts, usePaseo, useTranslation, useWorkspaces } from "@getpaseo/plugin/client";
+import { resolveAppLocale, type AppLocale } from "../../shared/locale.ts";
+import { fusionMessages } from "../i18n/messages";
 import {
   formatModelLabel,
   groupRowsByTicket,
@@ -113,14 +115,14 @@ function buildSnapshot(
   return { rows, connection: connected ? "live" : "interrupted" };
 }
 
-function toTrackerAgent(sidekick: ResolvedSidekick) {
+function toTrackerAgent(sidekick: ResolvedSidekick, locale: AppLocale) {
   return {
     hostId: sidekick.hostId,
     agentId: sidekick.agentId,
     ticketId: sidekick.ticketId,
     title: sidekick.title,
     role: sidekick.role,
-    modelLabel: formatModelLabel(sidekick.model),
+    modelLabel: formatModelLabel(sidekick.model, locale),
     thinkingOptionId: sidekick.thinkingOptionId,
     workspaceId: sidekick.workspaceId,
     startedAt: sidekick.createdAt,
@@ -134,6 +136,8 @@ function toTrackerAgent(sidekick: ResolvedSidekick) {
 export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySnapshotState {
   const hosts = useHosts();
   const paseo = usePaseo();
+  const { locale } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const { hostId, leadAgentId } = input;
   // useAgents 只返回引用；按投影字段分组，让标题、状态、模型等变更都能触发更新。
   const agentGroups = useAgents({
@@ -273,8 +277,11 @@ export function useActivitySnapshot(input: UseActivitySnapshotInput): ActivitySn
   }, [key, refresh, sourceFor]);
 
   useEffect(() => {
-    entryRef.current?.tracker.update({ agents: sidekicks.map(toTrackerAgent), connected });
-  }, [key, connected, sidekicks, sourceFor]);
+    entryRef.current?.tracker.update({
+      agents: sidekicks.map((sidekick) => toTrackerAgent(sidekick, appLocale)),
+      connected,
+    });
+  }, [appLocale, key, connected, sidekicks, sourceFor]);
 
   useEffect(() => {
     refresh();
@@ -311,6 +318,8 @@ export function useWorkspaceOtherLeads(input: {
   activeLeadAgentId: string | null;
 }): readonly OtherLeadSummary[] {
   const { hostId, workspaceId, activeLeadAgentId } = input;
+  const { locale } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   // 仅从客户端快照投影其他主会话的计数，折叠时不建立任何时间线订阅。
   const groups = useAgents({
     hosts: [hostId],
@@ -362,6 +371,7 @@ export function useWorkspaceOtherLeads(input: {
       workspaceLeads,
       sidekicks,
       excludeLeadAgentId: activeLeadAgentId,
+      locale: appLocale,
     });
-  }, [activeLeadAgentId, groups]);
+  }, [activeLeadAgentId, appLocale, groups]);
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginHostProps, PluginTab } from "@getpaseo/plugin/client";
+import { useTranslation } from "@getpaseo/plugin/client";
 import { AgentChat, copyText, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
   activityDisplayLabel,
@@ -49,10 +50,13 @@ import {
 import { useActivitySnapshot, useWorkspaceOtherLeads } from "./useActivitySnapshot";
 import { useCleanup } from "./useCleanup";
 import {
-  CLEANUP_SKIP_LABELS,
+  cleanupSkipLabel,
+  isForceableCleanupSkipReason,
   type CleanupResult,
   type CleanupTicketPreview,
 } from "../../shared/cleanup.ts";
+import { isZhLocale, resolveAppLocale, type AppLocale } from "../../shared/locale.ts";
+import { fusionMessages, type FusionTranslator } from "../i18n/messages";
 
 export interface ActivityViewProps extends PluginHostProps {
   workspaceId: string;
@@ -111,15 +115,20 @@ function stateAccentColor(
 
 function useCopyAction(): (text: string, label?: string) => void {
   const toast = useToast();
+  const { t } = useTranslation(fusionMessages);
   return useCallback(
     (text: string, label?: string) => {
       if (text.length === 0) return;
       void copyText(text).then(
-        () => toast.show(label ? `已复制${label}` : "已复制", { variant: "success" }),
-        () => toast.error("复制失败"),
+        () =>
+          toast.show(
+            label ? t("activity.copiedWithLabel", { label }) : t("activity.copied"),
+            { variant: "success" },
+          ),
+        () => toast.error(t("activity.copyFailed")),
       );
     },
-    [toast],
+    [t, toast],
   );
 }
 
@@ -149,16 +158,17 @@ function HeaderStatusBadge(props: {
   typography: ActivityTypography;
 }) {
   const { summary, colors, typography } = props;
+  const { t } = useTranslation(fusionMessages);
   if (summary.waitingPermission > 0) {
     return (
       <View style={styles.headerStatusRow}>
         <View style={[styles.tinyDot, { backgroundColor: colors.statusWarning }]} />
         <Text style={[styles.headerStatusText, { color: colors.statusWarning, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-          {summary.waitingPermission} 待授权
+          {t("activity.headerWaitingPermission", { count: summary.waitingPermission })}
         </Text>
         {summary.running > 0 ? (
           <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-            · {summary.running} 运行中
+            {t("activity.headerRunningSuffix", { count: summary.running })}
           </Text>
         ) : null}
       </View>
@@ -169,7 +179,7 @@ function HeaderStatusBadge(props: {
       <View style={styles.headerStatusRow}>
         <View style={[styles.tinyDot, { backgroundColor: colors.accent }]} />
         <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-          {summary.running} 运行中
+          {t("activity.headerRunning", { count: summary.running })}
         </Text>
       </View>
     );
@@ -179,7 +189,7 @@ function HeaderStatusBadge(props: {
       <View style={styles.headerStatusRow}>
         <View style={[styles.tinyDot, { backgroundColor: colors.statusDanger }]} />
         <Text style={[styles.headerStatusText, { color: colors.statusDanger, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-          {summary.failed} 失败
+          {t("activity.headerFailed", { count: summary.failed })}
         </Text>
       </View>
     );
@@ -187,7 +197,7 @@ function HeaderStatusBadge(props: {
   if (summary.ended > 0) {
     return (
       <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-        {summary.ended} 已结束
+        {t("activity.headerEnded", { count: summary.ended })}
       </Text>
     );
   }
@@ -282,11 +292,11 @@ function WorkspaceInlineLine(props: {
   colors: PluginHostProps["theme"]["colors"];
   typography: ActivityTypography;
   indented?: boolean;
-  onOpenWorkspace?(workspaceId: string, hostId: string): void;
   onOpenWorkspaceByBranch?: (workspaceId: string, hostId: string) => void;
   trailingAction?: ReactNode;
 }) {
   const { workspace, hostId, colors, typography, indented, onOpenWorkspaceByBranch } = props;
+  const { t } = useTranslation(fusionMessages);
   return (
     <View style={[styles.workspaceLine, indented ? styles.indented : null]}>
       <View style={styles.workspaceMeta}>
@@ -294,7 +304,9 @@ function WorkspaceInlineLine(props: {
         {onOpenWorkspaceByBranch !== undefined ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`打开分支 ${workspace.branch ?? workspace.name} 的工作区`}
+            accessibilityLabel={t("activity.openBranchWorkspace", {
+              branch: workspace.branch ?? workspace.name,
+            })}
             onPress={() => onOpenWorkspaceByBranch(workspace.id, hostId)}
             style={({ pressed }) => (pressed ? { backgroundColor: colors.surface1 } : null)}
           >
@@ -326,11 +338,7 @@ function WorkspaceInlineLine(props: {
           </View>
         ) : null}
       </View>
-      {props.trailingAction ?? (workspace.kind === "worktree" && props.onOpenWorkspace ? (
-        <TooltipIconButton icon="ArrowUpRight" iconSize={12} iconColor={colors.foregroundMuted}
-          tooltip={`打开工作区 ${workspace.name}`} colors={colors} fontSize={typography.sm}
-          onPress={() => props.onOpenWorkspace?.(workspace.id, hostId)} />
-      ) : null)}
+      {props.trailingAction ?? null}
     </View>
   );
 }
@@ -353,6 +361,8 @@ function ActivityStepList(props: {
     expandAllGeneration,
     onCopy,
   } = props;
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const [toggledKeys, setToggledKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [showAllSteps, setShowAllSteps] = useState(allExpanded);
 
@@ -383,7 +393,7 @@ function ActivityStepList(props: {
           },
         ]}
       >
-        暂无工具步骤
+        {t("activity.noSteps")}
       </Text>
     );
   }
@@ -407,7 +417,7 @@ function ActivityStepList(props: {
         const compactSummary = formatCompactActivitySummary(activity);
         const fullBody = activity.summary.length > 0 ? activity.summary : activity.toolName;
         const errorText = isFailed
-          ? activity.error ?? "工具返回失败（无详细错误输出）"
+          ? activity.error ?? t("activity.toolFailedNoDetail")
           : undefined;
         const editDetail = activity.edit;
         // 全部展开或失败步骤默认展开，单条点击仍可局部覆盖。
@@ -415,10 +425,12 @@ function ActivityStepList(props: {
         const stepOpen = toggledKeys.has(activity.key) ? !defaultOpen : defaultOpen;
         const copyPayload = (() => {
           if (editDetail !== undefined) {
-            const editCopy = formatActivityEditCopy(editDetail);
+            const editCopy = formatActivityEditCopy(editDetail, appLocale);
             if (editCopy.length > 0) return editCopy;
           }
-          return errorText !== undefined ? `${fullBody}\n原因：${errorText}` : fullBody;
+          return errorText !== undefined
+            ? `${fullBody}\n${t("activity.reasonPrefix", { reason: errorText })}`
+            : fullBody;
         })();
         const relTime = formatCompactRelativeTime(activity.at, nowMs);
 
@@ -426,7 +438,7 @@ function ActivityStepList(props: {
           <View key={activity.key} style={styles.stepItem}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={stepOpen ? "收起步骤详情" : "展开步骤详情"}
+              accessibilityLabel={stepOpen ? t("activity.collapseStep") : t("activity.expandStep")}
               onPress={() => toggleKey(activity.key)}
               style={({ pressed }) => [
                 styles.stepCompactRow,
@@ -450,7 +462,7 @@ function ActivityStepList(props: {
                 ]}
                 numberOfLines={1}
               >
-                {activityDisplayLabel(activity)}
+                {activityDisplayLabel(activity, appLocale)}
               </Text>
               <Text
                 style={[
@@ -502,7 +514,7 @@ function ActivityStepList(props: {
                     ]}
                   >
                     {editDetail !== undefined
-                      ? `${fullBody}\n${activityEditMissingHint(editDetail)}`
+                      ? `${fullBody}\n${activityEditMissingHint(editDetail, appLocale)}`
                       : fullBody}
                   </Text>
                 )}
@@ -521,14 +533,14 @@ function ActivityStepList(props: {
                       },
                     ]}
                   >
-                    原因：{errorText}
+                    {t("activity.reasonPrefix", { reason: errorText })}
                   </Text>
                 ) : null}
                 <View style={styles.stepDetailActions}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="复制步骤内容"
-                    onPress={() => onCopy(copyPayload, "步骤内容")}
+                    accessibilityLabel={t("activity.copyStepAria")}
+                    onPress={() => onCopy(copyPayload, t("activity.copyStepLabel"))}
                     style={({ pressed }) => [
                       styles.subtleInlineAction,
                       pressed ? { backgroundColor: colors.surface1 } : null,
@@ -545,7 +557,7 @@ function ActivityStepList(props: {
                         },
                       ]}
                     >
-                      复制
+                      {t("activity.copyAction")}
                     </Text>
                   </Pressable>
                 </View>
@@ -558,7 +570,11 @@ function ActivityStepList(props: {
       {hasMoreSteps && !allExpanded ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={showAllSteps ? "仅显示最近 10 条步骤" : `展开其余 ${remainingCount} 条步骤`}
+          accessibilityLabel={
+            showAllSteps
+              ? t("activity.collapseRecentStepsAria", { count: INITIAL_VISIBLE_STEPS })
+              : t("activity.showRemainingStepsAria", { count: remainingCount })
+          }
           onPress={() => setShowAllSteps((value) => !value)}
           style={({ pressed }) => [
             styles.moreStepsButton,
@@ -581,8 +597,8 @@ function ActivityStepList(props: {
             ]}
           >
             {showAllSteps
-              ? `收起为最近 ${INITIAL_VISIBLE_STEPS} 条`
-              : `显示其余 ${remainingCount} 条`}
+              ? t("activity.collapseRecentSteps", { count: INITIAL_VISIBLE_STEPS })
+              : t("activity.showRemainingSteps", { count: remainingCount })}
           </Text>
         </Pressable>
       ) : null}
@@ -602,16 +618,24 @@ interface RowSummaryLine {
   kind?: "latestMessage";
 }
 
-function skipText(reason: CleanupTicketPreview["skipReason"], detail: string | null): string {
+function skipText(
+  reason: CleanupTicketPreview["skipReason"],
+  detail: string | null,
+  locale: AppLocale,
+): string {
   if (reason === null) return "";
-  return detail === null ? CLEANUP_SKIP_LABELS[reason] : `${CLEANUP_SKIP_LABELS[reason]}：${detail}`;
+  const label = cleanupSkipLabel(reason, locale);
+  if (detail === null) return label;
+  const separator = isZhLocale(locale) ? "：" : ": ";
+  return `${label}${separator}${detail}`;
 }
 
-function batchSkipText(preview: CleanupTicketPreview): string {
+function batchSkipText(preview: CleanupTicketPreview, locale: AppLocale): string {
   if (preview.batchSkipReason === null) return "";
-  return preview.batchSkipDetail === null
-    ? CLEANUP_SKIP_LABELS[preview.batchSkipReason]
-    : `${CLEANUP_SKIP_LABELS[preview.batchSkipReason]}：${preview.batchSkipDetail}`;
+  const label = cleanupSkipLabel(preview.batchSkipReason, locale);
+  if (preview.batchSkipDetail === null) return label;
+  const separator = isZhLocale(locale) ? "：" : ": ";
+  return `${label}${separator}${preview.batchSkipDetail}`;
 }
 
 interface CleanupRowState {
@@ -619,10 +643,20 @@ interface CleanupRowState {
   onCleanup(): void;
 }
 
-function resultSummary(result: CleanupResult): string {
-  if (result.removed) return "已清理";
-  const reason = skipText(result.skipReason, result.skipDetail) || result.warnings.join("、") || "清理失败";
-  return result.remaining.length ? `${reason} · 剩余：${result.remaining.join("、")}` : reason;
+function resultSummary(
+  result: CleanupResult,
+  locale: AppLocale,
+  t: FusionTranslator,
+): string {
+  if (result.removed) return t("cleanup.cleaned");
+  const separator = isZhLocale(locale) ? "、" : ", ";
+  const reason =
+    skipText(result.skipReason, result.skipDetail, locale) ||
+    result.warnings.join(separator) ||
+    t("cleanup.failedFallback");
+  return result.remaining.length > 0
+    ? t("cleanup.remainingSuffix", { reason, items: result.remaining.join(separator) })
+    : reason;
 }
 
 function CleanupConfirmModal(props: {
@@ -638,6 +672,8 @@ function CleanupConfirmModal(props: {
   onConfirm(): void;
 }) {
   const { open, title, previews, results, busy, colors, smallFont, microFont, onClose, onConfirm } = props;
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const resultById = new Map(results.map((result) => [result.ticketId, result]));
   const removable = previews.filter((preview) => preview.removable && preview.batchSkipReason === null);
   const skipped = previews.filter((preview) => !preview.removable || preview.batchSkipReason !== null);
@@ -648,16 +684,24 @@ function CleanupConfirmModal(props: {
         <ScrollView style={styles.cleanupModalScroll} contentContainerStyle={styles.cleanupModalContent}>
           {previews.length === 0 ? (
             <Text style={[styles.mutedHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
-              正在预检…
+              {t("cleanup.checking")}
             </Text>
           ) : (
             previews.map((preview) => {
               const result = resultById.get(preview.ticketId);
               const skip =
                 preview.skipReason !== null
-                  ? skipText(preview.skipReason, preview.skipDetail)
-                  : batchSkipText(preview);
-              const status = result !== undefined ? resultSummary(result) : skip;
+                  ? skipText(preview.skipReason, preview.skipDetail, appLocale)
+                  : batchSkipText(preview, appLocale);
+              const status = result !== undefined ? resultSummary(result, appLocale, t) : skip;
+              const baseSummary =
+                preview.branch !== null
+                  ? t("cleanup.previewBranch", { count: preview.sessionCount, branch: preview.branch })
+                  : t("cleanup.previewShared", { count: preview.sessionCount });
+              const baseSuffix =
+                preview.baseBranch !== null
+                  ? t("cleanup.previewBaseBranch", { baseBranch: preview.baseBranch })
+                  : "";
               return (
                 <View key={preview.ticketId} style={[styles.cleanupModalRow, { borderColor: colors.border }]}>
                   <Text style={[styles.cleanupModalTitle, { color: colors.foreground, fontSize: smallFont }]}>
@@ -669,8 +713,8 @@ function CleanupConfirmModal(props: {
                     </Text>
                   ) : (
                     <Text style={[styles.cleanupModalStatus, { color: colors.foregroundMuted, fontSize: microFont }]}>
-                      {preview.sessionCount} 个会话 · {preview.branch !== null ? `分支 ${preview.branch}` : "共享工作区子会话"}
-                      {preview.baseBranch !== null ? ` · 基线 ${preview.baseBranch}` : ""}
+                      {baseSummary}
+                      {baseSuffix}
                     </Text>
                   )}
                 </View>
@@ -681,7 +725,7 @@ function CleanupConfirmModal(props: {
         <View style={styles.cleanupModalActions}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭清理确认"
+            accessibilityLabel={t("cleanup.closeAria")}
             disabled={busy}
             onPress={onClose}
             style={({ pressed }) => [
@@ -693,12 +737,12 @@ function CleanupConfirmModal(props: {
             ]}
           >
             <Text style={[styles.cleanupButtonText, { color: colors.foreground, fontSize: smallFont }]}>
-              {results.length ? "关闭" : "取消"}
+              {results.length ? t("cleanup.close") : t("cleanup.cancel")}
             </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="确认清理"
+            accessibilityLabel={t("cleanup.confirmAria")}
             disabled={busy || results.length > 0 || removable.length === 0}
             onPress={onConfirm}
             style={({ pressed }) => [
@@ -711,16 +755,97 @@ function CleanupConfirmModal(props: {
             ]}
           >
             <Text style={[styles.cleanupButtonText, { color: colors.accentForeground, fontSize: smallFont }]}>
-              {busy ? "清理中…" : results.length ? "已执行" : `确认清理（${removable.length}）`}
+              {busy
+                ? t("cleanup.cleaning")
+                : results.length
+                  ? t("cleanup.executed")
+                  : t("cleanup.confirmCount", { count: removable.length })}
             </Text>
           </Pressable>
         </View>
         {skipped.length > 0 ? (
           <Text style={[styles.cleanupModalHint, { color: colors.foregroundMuted, fontSize: microFont }]}>
-            另有 {skipped.length} 张工单不满足条件，将跳过或需单票处理。
+            {t("cleanup.skippedHint", { count: skipped.length })}
           </Text>
         ) : null}
       </Modal.Content>
+    </Modal>
+  );
+}
+
+function ForceCleanupModal(props: {
+  target: CleanupResult | null;
+  busy: boolean;
+  colors: PluginHostProps["theme"]["colors"];
+  smallFont: number;
+  microFont: number;
+  onClose(): void;
+  onConfirm(): void;
+}) {
+  const { target, busy, colors, smallFont, microFont, onClose, onConfirm } = props;
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
+
+  return (
+    <Modal
+      title={t("cleanup.forceModalTitle")}
+      open={target !== null}
+      onOpenChange={(next) => (next ? undefined : onClose())}
+    >
+      {target !== null ? (
+        <Modal.Content>
+          <ScrollView style={styles.cleanupModalScroll} contentContainerStyle={styles.cleanupModalContent}>
+            <View style={[styles.cleanupModalRow, { borderColor: colors.border }]}>
+              <Text selectable style={[styles.cleanupModalTitle, { color: colors.foreground, fontSize: smallFont }]}>
+                {target.ticketId}
+              </Text>
+              <Text selectable style={[styles.cleanupModalStatus, { color: colors.statusWarning, fontSize: microFont }]}>
+                {skipText(target.skipReason, target.skipDetail, appLocale)}
+              </Text>
+            </View>
+            <Text style={[styles.cleanupModalHint, { color: colors.statusDanger, fontSize: microFont }]}>
+              {t("cleanup.forceWarning")}
+            </Text>
+          </ScrollView>
+          <View style={styles.cleanupModalActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("cleanup.closeAria")}
+              disabled={busy}
+              onPress={onClose}
+              style={({ pressed }) => [
+                styles.cleanupButton,
+                {
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                  borderColor: colors.border,
+                },
+              ]}
+            >
+              <Text style={[styles.cleanupButtonText, { color: colors.foreground, fontSize: smallFont }]}>
+                {t("cleanup.cancel")}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("cleanup.forceConfirmAria")}
+              disabled={busy}
+              onPress={onConfirm}
+              style={({ pressed }) => [
+                styles.cleanupButton,
+                {
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                  borderColor: colors.statusDanger,
+                  opacity: busy ? 0.5 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.cleanupButtonText, { color: colors.statusDanger, fontSize: smallFont }]}>
+                {busy ? t("cleanup.forceCleaning") : t("cleanup.forceConfirmButton")}
+              </Text>
+            </Pressable>
+          </View>
+        </Modal.Content>
+      ) : null}
     </Modal>
   );
 }
@@ -742,6 +867,8 @@ function EditDetailView(props: {
   typography: ActivityTypography;
 }) {
   const { detail, colors, typography } = props;
+  const { locale } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   return (
     <View style={styles.editDetail}>
       {detail.files.map((file, fileIndex) => (
@@ -769,7 +896,7 @@ function EditDetailView(props: {
               },
             ]}
           >
-            {formatFileChangeSummary(file)}
+            {formatFileChangeSummary(file, appLocale)}
           </Text>
           <View style={styles.editDiffLines}>
             {file.lines.map((line, lineIndex) => (
@@ -802,6 +929,8 @@ function EditDetailStats(props: {
   typography: ActivityTypography;
 }) {
   const { detail, colors, typography } = props;
+  const { locale } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   return (
     <Text
       selectable
@@ -814,8 +943,7 @@ function EditDetailStats(props: {
         },
       ]}
     >
-      {formatEditChangeSummary(detail)}
-
+      {formatEditChangeSummary(detail, appLocale)}
     </Text>
   );
 }
@@ -824,6 +952,8 @@ function buildRowSummaryLine(
   row: ActivityRow,
   expanded: boolean,
   colors: PluginHostProps["theme"]["colors"],
+  locale: AppLocale,
+  t: FusionTranslator,
 ): RowSummaryLine | null {
   const latest = latestActivity(row.recent);
   const latestFailed = latestFailedActivity(row.recent);
@@ -833,14 +963,14 @@ function buildRowSummaryLine(
     return {
       icon: "ShieldAlert",
       iconColor: colors.statusWarning,
-      text: `等待授权 · ${row.pendingPermissions} 项`,
+      text: t("activity.waitingPermissionSummary", { count: row.pendingPermissions }),
       textColor: colors.statusWarning,
       maxLines: 1,
     };
   }
 
   if (row.runState === "failed") {
-    const reason = failureReason ?? "执行失败（无详细错误输出）";
+    const reason = failureReason ?? t("activity.failedNoDetail");
     return {
       icon: "AlertCircle",
       iconColor: colors.statusDanger,
@@ -848,7 +978,7 @@ function buildRowSummaryLine(
       textColor: colors.statusDanger,
       maxLines: expanded ? 0 : 2,
       copyPayload: reason,
-      copyLabel: "失败原因",
+      copyLabel: t("activity.failedReasonLabel"),
     };
   }
 
@@ -857,7 +987,7 @@ function buildRowSummaryLine(
       const compact = formatCompactActivitySummary(latest);
       const isFailedStep = latest.outcome === "failed";
       const secondaryError = isFailedStep
-        ? latest.error ?? "工具返回失败（无详细错误输出）"
+        ? latest.error ?? t("activity.toolFailedNoDetail")
         : undefined;
       return {
         icon: isFailedStep ? "AlertCircle" : categoryIconName(latest.category),
@@ -869,8 +999,11 @@ function buildRowSummaryLine(
         text: compact,
         textColor: colors.foregroundMuted,
         maxLines: expanded ? 0 : 1,
-        copyPayload: secondaryError !== undefined ? `${latest.summary}\n原因：${secondaryError}` : latest.summary,
-        copyLabel: "当前步骤",
+        copyPayload:
+          secondaryError !== undefined
+            ? `${latest.summary}\n${t("activity.reasonPrefix", { reason: secondaryError })}`
+            : latest.summary,
+        copyLabel: t("activity.currentStepLabel"),
         ...(secondaryError !== undefined ? { secondaryError } : {}),
       };
     }
@@ -880,19 +1013,22 @@ function buildRowSummaryLine(
         textColor: colors.foregroundMuted,
         maxLines: 2,
         copyPayload: row.latestMessage,
-        copyLabel: "回复内容",
+        copyLabel: t("activity.replyContentLabel"),
         kind: "latestMessage",
       };
     }
     return {
-      text: "等待首个步骤…",
+      text: t("activity.waitingFirstStep"),
       textColor: colors.foregroundMuted,
       maxLines: 1,
     };
   }
 
   if (!expanded && latestFailed !== undefined) {
-    const text = `失败（${activityDisplayLabel(latestFailed)}）：${latestFailed.error ?? latestFailed.summary}`;
+    const text = t("activity.failedStepPrefix", {
+      label: activityDisplayLabel(latestFailed, locale),
+      detail: latestFailed.error ?? latestFailed.summary,
+    });
     return {
       icon: "AlertCircle",
       iconColor: colors.statusDanger,
@@ -900,7 +1036,7 @@ function buildRowSummaryLine(
       textColor: colors.statusDanger,
       maxLines: 2,
       copyPayload: text,
-      copyLabel: "失败原因",
+      copyLabel: t("activity.failedReasonLabel"),
     };
   }
 
@@ -910,7 +1046,7 @@ function buildRowSummaryLine(
       textColor: colors.foregroundMuted,
       maxLines: 2,
       copyPayload: row.latestMessage,
-      copyLabel: "回复内容",
+      copyLabel: t("activity.replyContentLabel"),
       kind: "latestMessage",
     };
   }
@@ -943,6 +1079,8 @@ function SessionRow(props: {
     expanded,
     onCopy,
   } = props;
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const [allStepsExpanded, setAllStepsExpanded] = useState(false);
   const [expandAllGeneration, setExpandAllGeneration] = useState(0);
   const [messageExpanded, setMessageExpanded] = useState(false);
@@ -967,8 +1105,8 @@ function SessionRow(props: {
   const rightMetaText =
     row.runState === "failed"
       ? durationText.length > 0
-        ? `失败 · ${durationText}`
-        : "失败"
+        ? t("activity.failedWithDuration", { duration: durationText })
+        : t("activity.failedStatus")
       : durationText;
 
   // 收起态省略 thinking 档位，优先保证完整工单号与模型名不截断；展开后显示全部元信息。
@@ -977,8 +1115,8 @@ function SessionRow(props: {
     row.modelLabel,
     ...(expanded && row.thinkingOptionId ? [row.thinkingOptionId] : []),
   ];
-  const countsText = formatCountsText(row.counts);
-  const summaryLine = buildRowSummaryLine(row, expanded, colors);
+  const countsText = formatCountsText(row.counts, appLocale);
+  const summaryLine = buildRowSummaryLine(row, expanded, colors, appLocale, t);
   const latestMessage = row.latestMessage;
   const isLatestMessageSummary =
     summaryLine?.kind === "latestMessage" && latestMessage !== undefined;
@@ -1012,7 +1150,7 @@ function SessionRow(props: {
           ]}
           numberOfLines={expanded ? undefined : 1}
         >
-          {formatAgentTitle(row)}
+          {formatAgentTitle(row, appLocale)}
         </Text>
         {rightMetaText.length > 0 ? (
           <Text
@@ -1046,7 +1184,7 @@ function SessionRow(props: {
               },
             ]}
           >
-            {roleLabel(row.role)}
+            {roleLabel(row.role, appLocale)}
           </Text>
         </View>
         <Text
@@ -1073,7 +1211,6 @@ function SessionRow(props: {
           typography={typography}
           indented
           onOpenWorkspaceByBranch={props.onOpenWorkspace}
-          onOpenWorkspace={props.onOpenWorkspace}
           trailingAction={props.cleanupAction}
         />
       ) : null}
@@ -1108,7 +1245,9 @@ function SessionRow(props: {
           {canExpandMessage ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={messageExpanded ? "收起正文" : "展开全文"}
+              accessibilityLabel={
+                messageExpanded ? t("activity.collapseMessage") : t("activity.expandMessage")
+              }
               onPress={() => setMessageExpanded((value) => !value)}
               style={({ pressed }) => [
                 styles.subtleInlineAction,
@@ -1130,7 +1269,7 @@ function SessionRow(props: {
                   },
                 ]}
               >
-                {messageExpanded ? "收起正文" : "展开全文"}
+                {messageExpanded ? t("activity.collapseMessage") : t("activity.expandMessage")}
               </Text>
             </Pressable>
           ) : null}
@@ -1148,7 +1287,7 @@ function SessionRow(props: {
               ]}
               numberOfLines={expanded ? undefined : 1}
             >
-              原因：{summaryLine.secondaryError}
+              {t("activity.reasonPrefix", { reason: summaryLine.secondaryError })}
             </Text>
           ) : null}
         </View>
@@ -1159,7 +1298,7 @@ function SessionRow(props: {
           {row.recent.length > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={expanded ? "收起步骤详情" : "展开步骤详情"}
+              accessibilityLabel={expanded ? t("activity.collapseStep") : t("activity.expandStep")}
               onPress={() => props.onToggleExpand(row.sessionRef)}
               style={({ pressed }) => [
                 styles.stepsTrigger,
@@ -1181,7 +1320,7 @@ function SessionRow(props: {
                   },
                 ]}
               >
-                {row.recent.length} 步
+                {t("activity.stepsCount", { count: row.recent.length })}
               </Text>
             </Pressable>
           ) : null}
@@ -1196,7 +1335,7 @@ function SessionRow(props: {
             ]}
             numberOfLines={1}
           >
-            {countsText.length > 0 ? countsText : formatObservationText(row)}
+            {countsText.length > 0 ? countsText : formatObservationText(row, appLocale)}
           </Text>
         </View>
 
@@ -1205,7 +1344,9 @@ function SessionRow(props: {
             <TooltipIconButton
               icon={allStepsExpanded ? "ChevronsUp" : "ChevronsDown"}
               iconColor={allStepsExpanded ? colors.accent : colors.foregroundMuted}
-              tooltip={allStepsExpanded ? "收起全部指令" : "展开全部指令"}
+              tooltip={
+                allStepsExpanded ? t("activity.collapseAllCommands") : t("activity.expandAllCommands")
+              }
               colors={colors}
               fontSize={typography.sm}
               onPress={toggleAllSteps}
@@ -1215,7 +1356,9 @@ function SessionRow(props: {
             <TooltipIconButton
               icon="Copy"
               iconColor={colors.foregroundMuted}
-              tooltip={`复制${summaryLine.copyLabel ?? "内容"}`}
+              tooltip={t("activity.copyNamed", {
+                label: summaryLine.copyLabel ?? t("activity.copyContentFallback"),
+              })}
               colors={colors}
               fontSize={typography.sm}
               onPress={() => onCopy(summaryLine.copyPayload ?? "", summaryLine.copyLabel)}
@@ -1224,7 +1367,7 @@ function SessionRow(props: {
           <TooltipIconButton
             icon="Eye"
             iconColor={colors.foregroundMuted}
-            tooltip="侧边栏预览"
+            tooltip={t("activity.previewTooltip")}
             colors={colors}
             fontSize={typography.sm}
             onPress={() => props.onPreview(row)}
@@ -1232,7 +1375,7 @@ function SessionRow(props: {
           {row.runState === "waiting_permission" ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={formatRowActionText(row)}
+              accessibilityLabel={formatRowActionText(row, appLocale)}
               onPress={() => props.onOpen(row.sessionRef, row.hostId)}
               style={({ pressed }) => [
                 styles.urgentAction,
@@ -1249,7 +1392,7 @@ function SessionRow(props: {
                   },
                 ]}
               >
-                {formatRowActionText(row)}
+                {formatRowActionText(row, appLocale)}
               </Text>
               <Icon name="ArrowUpRight" size={12} color={colors.statusWarning} />
             </Pressable>
@@ -1257,7 +1400,7 @@ function SessionRow(props: {
             <TooltipIconButton
               icon="ArrowUpRight"
               iconColor={colors.foregroundMuted}
-              tooltip="在新标签打开"
+              tooltip={t("activity.openInNewTab")}
               colors={colors}
               fontSize={typography.sm}
               onPress={() => props.onOpen(row.sessionRef, row.hostId)}
@@ -1300,6 +1443,7 @@ function TicketGroupSection(props: {
   cleanupState?: CleanupRowState;
 }) {
   const { group, currentWorkspaceId, hostId, colors, typography } = props;
+  const { t } = useTranslation(fusionMessages);
   const [showInactiveInActiveGroup, setShowInactiveInActiveGroup] = useState(false);
   const workspace = group.workspace;
   const showWorkspace = shouldShowGroupWorkspace(workspace, currentWorkspaceId);
@@ -1317,7 +1461,7 @@ function TicketGroupSection(props: {
         icon="Trash2"
         iconColor={colors.foregroundMuted}
         busy={props.cleanupState.busy}
-        tooltip="清理此工单资源"
+        tooltip={t("cleanup.singleTooltip")}
         colors={colors}
         fontSize={microFont}
         onPress={props.cleanupState.onCleanup}
@@ -1361,7 +1505,7 @@ function TicketGroupSection(props: {
       </Text>
       {failedCount > 0 ? (
         <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-          {failedCount} 失败
+          {t("activity.failedCount", { count: failedCount })}
         </Text>
       ) : null}
       <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
@@ -1376,7 +1520,11 @@ function TicketGroupSection(props: {
       <View style={styles.groupHeaderRow}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${isCollapsed ? "展开" : "收起"}工单 ${group.ticketRef}`}
+          accessibilityLabel={
+            isCollapsed
+              ? t("activity.expandTicket", { ticket: group.ticketRef })
+              : t("activity.collapseTicket", { ticket: group.ticketRef })
+          }
           onPress={props.onToggleCollapse}
           style={({ pressed }) => [
             styles.collapsibleGroupTrigger,
@@ -1397,7 +1545,7 @@ function TicketGroupSection(props: {
           </Text>
           {failedCount > 0 ? (
             <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: microFont }]}>
-              {failedCount} 失败
+              {t("activity.failedCount", { count: failedCount })}
             </Text>
           ) : null}
           <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: microFont }]}>
@@ -1434,7 +1582,6 @@ function TicketGroupSection(props: {
               typography={typography}
               indented
               onOpenWorkspaceByBranch={props.onOpenWorkspace}
-              onOpenWorkspace={props.onOpenWorkspace}
             />
           ) : null}
         </View>
@@ -1482,8 +1629,8 @@ function TicketGroupSection(props: {
                 ]}
               >
                 {showInactiveInActiveGroup
-                  ? `收起历史会话（${inactiveRows.length}）`
-                  : `其余会话（${inactiveRows.length}）`}
+                  ? t("activity.collapseInactiveSessions", { count: inactiveRows.length })
+                  : t("activity.otherSessions", { count: inactiveRows.length })}
               </Text>
             </Pressable>
           ) : null}
@@ -1511,6 +1658,7 @@ function OtherLeadExpandedBody(props: {
     leadAgentId: props.lead.leadAgentId,
     hostId: props.hostId,
   });
+  const { t } = useTranslation(fusionMessages);
   const [expandedTickets, setExpandedTickets] = useState<ReadonlySet<string>>(() => new Set());
   const toggleTicket = useCallback((ticketRef: string) => {
     setExpandedTickets((current) => {
@@ -1534,7 +1682,7 @@ function OtherLeadExpandedBody(props: {
           },
         ]}
       >
-        正在加载…
+        {t("activity.loading")}
       </Text>
     );
   }
@@ -1626,6 +1774,8 @@ function ActivityPreview(props: {
   onCopy(text: string, label?: string): void;
 }) {
   const { row, nowMs, colors, typography, onBack, onOpen, onCopy } = props;
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const canEmbedChat = typeof AgentChat === "function";
 
   return (
@@ -1635,7 +1785,7 @@ function ActivityPreview(props: {
           icon="ChevronLeft"
           iconSize={15}
           iconColor={colors.foreground}
-          tooltip="返回协作列表"
+          tooltip={t("activity.backToList")}
           tooltipAlign="left"
           tooltipPosition="bottom"
           colors={colors}
@@ -1655,7 +1805,7 @@ function ActivityPreview(props: {
             ]}
             numberOfLines={1}
           >
-            {formatAgentTitle(row)}
+            {formatAgentTitle(row, appLocale)}
           </Text>
           <Text
             style={[
@@ -1668,7 +1818,7 @@ function ActivityPreview(props: {
             ]}
             numberOfLines={1}
           >
-            {roleLabel(row.role)} · {row.ticketRef} · {row.modelLabel}
+            {roleLabel(row.role, appLocale)} · {row.ticketRef} · {row.modelLabel}
           </Text>
         </View>
 
@@ -1676,7 +1826,7 @@ function ActivityPreview(props: {
           icon="ArrowUpRight"
           iconSize={14}
           iconColor={row.runState === "waiting_permission" ? colors.statusWarning : colors.foregroundMuted}
-          tooltip={row.runState === "waiting_permission" ? "前往处理" : "在新标签打开"}
+          tooltip={row.runState === "waiting_permission" ? t("activity.goHandle") : t("activity.openInNewTab")}
           tooltipAlign="right"
           tooltipPosition="bottom"
           colors={colors}
@@ -1703,7 +1853,7 @@ function ActivityPreview(props: {
                   },
                 ]}
               >
-                最近回复
+                {t("activity.latestReply")}
               </Text>
               <Text
                 selectable
@@ -1737,6 +1887,8 @@ function ActivityPreview(props: {
 
 export function ActivityView(props: ActivityViewProps) {
   const colors = props.theme.colors;
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const typography = resolveActivityTypography(props.theme, props.layout.platform);
   const horizontalPadding = props.layout.compact ? 12 : 16;
   const copy = useCopyAction();
@@ -1751,7 +1903,7 @@ export function ActivityView(props: ActivityViewProps) {
     activeLeadAgentId: props.leadAgentId,
   });
   const microFont = typography.sm;
-  const cleanup = useCleanup(props.leadAgentId);
+  const cleanup = useCleanup(props.leadAgentId, appLocale, t("cleanup.missingLead"));
   const toast = useToast();
 
   const nowMs = useNow(1000);
@@ -1759,6 +1911,7 @@ export function ActivityView(props: ActivityViewProps) {
   const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
   const [cleanupTargets, setCleanupTargets] = useState<readonly CleanupTicketPreview[] | null>(null);
   const [cleanupResults, setCleanupResults] = useState<readonly CleanupResult[]>([]);
+  const [forceCleanupTarget, setForceCleanupTarget] = useState<CleanupResult | null>(null);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [panelState, setPanelState] = useState<ActivityPanelState>(() =>
     parseActivityPanelState(props.tab?.state),
@@ -1859,6 +2012,7 @@ export function ActivityView(props: ActivityViewProps) {
   useEffect(() => {
     setCleanupTargets(null);
     setCleanupResults([]);
+    setForceCleanupTarget(null);
   }, [props.leadAgentId]);
 
   const openBatchCleanup = useCallback(async () => {
@@ -1867,9 +2021,9 @@ export function ActivityView(props: ActivityViewProps) {
     setCleanupBusy(true);
     try {
       const ticketIds = historicalGroups.map((group) => group.ticketRef);
-      const plan = await cleanup.plan({ leadAgentId: props.leadAgentId, ticketIds });
+      const plan = await cleanup.plan(ticketIds);
       if (leadRef.current !== props.leadAgentId) return;
-      if (!plan.tickets.length) throw new Error("没有可核验的历史工单");
+      if (!plan.tickets.length) throw new Error(t("cleanup.noVerifiableHistory"));
       const failed = new Set(historicalGroups.filter((group) => group.runState === "failed").map((group) => group.ticketRef));
       setCleanupTargets(plan.tickets.map((ticket) => failed.has(ticket.ticketId)
         ? { ...ticket, batchSkipReason: "single_only" as const } : ticket));
@@ -1878,24 +2032,52 @@ export function ActivityView(props: ActivityViewProps) {
     } finally {
       setCleanupBusy(false);
     }
-  }, [cleanup, historicalGroups, props.leadAgentId, toast]);
+  }, [cleanup, historicalGroups, props.leadAgentId, t, toast]);
 
   const runSingleCleanup = useCallback(
     async (ticketId: string) => {
       setCleanupBusy(true);
       try {
-        const [result] = await cleanup.execute([ticketId], false);
-        toast.show(result.removed ? "已清理" : resultSummary(result), {
-          variant: result.removed ? "success" : "warning",
-        });
+        const result = await cleanup.runTicket(ticketId, false);
+        if (result.removed) {
+          toast.show(t("cleanup.cleaned"), { variant: "success" });
+          return;
+        }
+        if (isForceableCleanupSkipReason(result.skipReason)) {
+          setForceCleanupTarget(result);
+          return;
+        }
+        toast.show(resultSummary(result, appLocale, t), { variant: "warning" });
       } catch (error) {
         toast.error(error instanceof Error ? error.message : String(error));
       } finally {
         setCleanupBusy(false);
       }
     },
-    [cleanup, toast],
+    [appLocale, cleanup, t, toast],
   );
+
+  const closeForceCleanup = useCallback(() => {
+    if (cleanupBusy) return;
+    setForceCleanupTarget(null);
+  }, [cleanupBusy]);
+
+  const confirmForceCleanup = useCallback(async () => {
+    if (forceCleanupTarget === null) return;
+    setCleanupBusy(true);
+    try {
+      const result = await cleanup.runTicket(forceCleanupTarget.ticketId, true);
+      setForceCleanupTarget(null);
+      toast.show(
+        result.removed ? t("cleanup.forceCleaned") : resultSummary(result, appLocale, t),
+        { variant: result.removed ? "success" : "warning" },
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCleanupBusy(false);
+    }
+  }, [appLocale, cleanup, forceCleanupTarget, t, toast]);
 
   const closeCleanup = useCallback(() => {
     if (cleanupBusy) return;
@@ -1911,21 +2093,24 @@ export function ActivityView(props: ActivityViewProps) {
         (preview) => preview.removable && preview.batchSkipReason === null,
       );
       if (!removable.length || cleanupResults.length) return;
-      const results = await cleanup.execute(removable.map((preview) => preview.ticketId), true);
+      const results = await cleanup.runBatch(removable.map((preview) => preview.ticketId));
       setCleanupResults(results);
       const removed = results.filter((result) => result.removed).length;
       if (removed === results.length) {
         setCleanupTargets(null);
       }
-      toast.show(removable.length === 1 ? resultSummary(results[0]) : `已清理 ${removed} 张工单`, {
-        variant: removed > 0 ? "success" : "warning",
-      });
+      toast.show(
+        removable.length === 1
+          ? resultSummary(results[0], appLocale, t)
+          : t("cleanup.batchDone", { count: removed }),
+        { variant: removed > 0 ? "success" : "warning" },
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setCleanupBusy(false);
     }
-  }, [cleanup, cleanupTargets, cleanupResults, toast]);
+  }, [appLocale, cleanup, cleanupTargets, cleanupResults, t, toast]);
 
   const cleanupStates = useMemo(() => {
     const map = new Map<string, CleanupRowState>();
@@ -1972,7 +2157,7 @@ export function ActivityView(props: ActivityViewProps) {
               },
             ]}
           >
-            Fusion 协作
+            {t("activity.title")}
           </Text>
           <HeaderStatusBadge summary={summary} colors={colors} typography={typography} />
         </View>
@@ -1993,7 +2178,7 @@ export function ActivityView(props: ActivityViewProps) {
         ) : null}
         {snapshot.connection === "interrupted" ? (
           <Text style={[styles.mutedHint, { color: colors.statusWarning, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
-            连接已中断，当前展示最后一次同步快照
+            {t("activity.connectionInterrupted")}
           </Text>
         ) : null}
       </View>
@@ -2037,26 +2222,28 @@ export function ActivityView(props: ActivityViewProps) {
             ]}
           >
             {historicalGroups.length > 0
-              ? "当前暂无运行中的协作任务"
-              : "当前会话暂无协作委派子会话"}
+              ? t("activity.emptyNoActive")
+              : t("activity.emptyNoDelegated")}
           </Text>
         </View>
       )}
 
       {cleanup.error ? (
         <Pressable onPress={() => void cleanup.refresh()}>
-          <Text style={{ color: colors.statusWarning, fontSize: typography.sm }}>读取清理记录失败，点击重试：{cleanup.error}</Text>
+          <Text style={{ color: colors.statusWarning, fontSize: typography.sm }}>
+            {t("cleanup.retryFailedLoad", { error: cleanup.error })}
+          </Text>
         </Pressable>
       ) : null}
       {cleanup.results.map((result) => (
         <View key={result.ticketId} style={[styles.cleanupBlock, { paddingHorizontal: horizontalPadding }]}>
           <Text selectable style={[styles.cleanupMessage, { color: colors.statusWarning, fontSize: typography.sm }]}>
-            {result.ticketId} · {resultSummary(result)}
+            {result.ticketId} · {resultSummary(result, appLocale, t)}
           </Text>
           <Pressable accessibilityRole="button" disabled={cleanupBusy} style={styles.cleanupAction}
             onPress={() => void runSingleCleanup(result.ticketId)}>
             <Text style={[styles.cleanupActionText, { color: colors.accent, fontSize: typography.sm }]}>
-              {cleanupBusy ? "处理中…" : "重试清理"}
+              {cleanupBusy ? t("cleanup.retrying") : t("cleanup.retryButton")}
             </Text>
           </Pressable>
         </View>
@@ -2068,10 +2255,13 @@ export function ActivityView(props: ActivityViewProps) {
             <View style={styles.historyHeaderRow}>
               <View style={styles.historyHeaderMain}>
                 <SectionDisclosure
-                  label="历史工单"
+                  label={t("activity.historySection")}
                   trailingText={
                     historicalFailedCount > 0
-                      ? `${historicalFailedCount} 失败 · ${historicalGroups.length}`
+                      ? t("activity.historyFailedTrailing", {
+                          failed: historicalFailedCount,
+                          total: historicalGroups.length,
+                        })
                       : String(historicalGroups.length)
                   }
                   trailingColor={
@@ -2087,7 +2277,7 @@ export function ActivityView(props: ActivityViewProps) {
                 icon="Trash2"
                 iconColor={colors.foregroundMuted}
                 busy={cleanupBusy}
-                tooltip="清理全部历史工单"
+                tooltip={t("cleanup.batchTooltip")}
                 colors={colors}
                 fontSize={microFont}
                 onPress={() => {
@@ -2133,10 +2323,10 @@ export function ActivityView(props: ActivityViewProps) {
           <Hairline color={colors.border} />
           <View style={[styles.disclosureSection, { paddingHorizontal: horizontalPadding }]}>
             <SectionDisclosure
-              label="工作区其他会话"
+              label={t("activity.otherLeadsSection")}
               trailingText={
                 otherLeadsActiveCount > 0
-                  ? `${otherLeadsActiveCount} 活跃`
+                  ? t("activity.otherLeadsActiveTrailing", { count: otherLeadsActiveCount })
                   : String(otherLeads.length)
               }
               trailingColor={otherLeadsActiveCount > 0 ? colors.accent : colors.foregroundMuted}
@@ -2150,9 +2340,15 @@ export function ActivityView(props: ActivityViewProps) {
                 {otherLeads.map((lead) => {
                   const expanded = expandedOtherLeads.includes(lead.leadAgentId);
                   const leadBadgeParts: string[] = [];
-                  if (lead.waitingPermission > 0) leadBadgeParts.push(`${lead.waitingPermission} 待授权`);
-                  if (lead.running > 0) leadBadgeParts.push(`${lead.running} 运行中`);
-                  if (lead.failed > 0 && leadBadgeParts.length === 0) leadBadgeParts.push(`${lead.failed} 失败`);
+                  if (lead.waitingPermission > 0) {
+                    leadBadgeParts.push(t("activity.headerWaitingPermission", { count: lead.waitingPermission }));
+                  }
+                  if (lead.running > 0) {
+                    leadBadgeParts.push(t("activity.headerRunning", { count: lead.running }));
+                  }
+                  if (lead.failed > 0 && leadBadgeParts.length === 0) {
+                    leadBadgeParts.push(t("activity.headerFailed", { count: lead.failed }));
+                  }
                   const leadBadge =
                     leadBadgeParts.length > 0
                       ? leadBadgeParts.join(" · ")
@@ -2162,7 +2358,11 @@ export function ActivityView(props: ActivityViewProps) {
                       <View style={styles.otherLeadRow}>
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`${expanded ? "收起" : "展开"} ${lead.title}`}
+                          accessibilityLabel={
+                            expanded
+                              ? t("activity.collapseLead", { title: lead.title })
+                              : t("activity.expandLead", { title: lead.title })
+                          }
                           onPress={() => toggleOtherLead(lead.leadAgentId)}
                           style={({ pressed }) => [
                             styles.otherLeadTrigger,
@@ -2209,7 +2409,7 @@ export function ActivityView(props: ActivityViewProps) {
                           icon="ArrowUpRight"
                           iconSize={12}
                           iconColor={colors.foregroundMuted}
-                          tooltip="切换到该主会话"
+                          tooltip={t("activity.switchToLead")}
                           colors={colors}
                           fontSize={typography.sm}
                           onPress={() => props.openAgent(lead.leadAgentId, props.host.id)}
@@ -2251,13 +2451,20 @@ export function ActivityView(props: ActivityViewProps) {
             },
           ]}
         >
-          {groups.length} 工单 · {snapshot.rows.length} 会话 · 更新于{" "}
-          {formatRelativeTime(snapshot.observedAt, nowMs)}
+          {t("activity.footnote", {
+            tickets: groups.length,
+            sessions: snapshot.rows.length,
+            time: formatRelativeTime(snapshot.observedAt, nowMs, appLocale),
+          })}
         </Text>
       </View>
       <CleanupConfirmModal
         open={cleanupTargets !== null}
-        title={cleanupTargets !== null && cleanupTargets.length > 1 ? "清理历史工单" : "清理工单"}
+        title={
+          cleanupTargets !== null && cleanupTargets.length > 1
+            ? t("cleanup.modalTitleBatch")
+            : t("cleanup.modalTitleSingle")
+        }
         previews={cleanupTargets ?? []}
         results={cleanupResults}
         busy={cleanupBusy}
@@ -2267,6 +2474,17 @@ export function ActivityView(props: ActivityViewProps) {
         onClose={closeCleanup}
         onConfirm={() => {
           void confirmCleanup();
+        }}
+      />
+      <ForceCleanupModal
+        target={forceCleanupTarget}
+        busy={cleanupBusy}
+        colors={colors}
+        smallFont={typography.base}
+        microFont={microFont}
+        onClose={closeForceCleanup}
+        onConfirm={() => {
+          void confirmForceCleanup();
         }}
       />
     </ScrollView>

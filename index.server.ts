@@ -10,6 +10,7 @@ import { createFileStateStore } from "./server/state-store";
 import { createRouterTools, createRouterExclusive } from "./server/tools";
 import { createPaseoAccessor, createRouterWatchdog } from "./server/watchdog";
 import { cleanupRpc } from "./shared/cleanup.ts";
+import { resolveAppLocale } from "./shared/locale.ts";
 import {
   buildCleanupPlan,
   runManualCleanup,
@@ -56,7 +57,12 @@ export default function contribute(server: PluginServerContext) {
     paseoAccessor.set(context.paseo);
     return runExclusive(async () => {
       await watchdog.ensureReconciled(context.paseo);
-      return buildCleanupPlan(manualCleanupDeps(context.paseo), input.leadAgentId, input.ticketIds);
+      return buildCleanupPlan(
+        manualCleanupDeps(context.paseo),
+        input.leadAgentId,
+        input.ticketIds,
+        resolveAppLocale(input.locale, "zh-CN"),
+      );
     });
   });
   server.handle(cleanupRpc.runTicket, (input, context) => {

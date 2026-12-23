@@ -1,4 +1,5 @@
 import type { ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
+import { isZhLocale, type AppLocale } from "../../shared/locale.ts";
 
 export type EditLineKind = "add" | "remove" | "context" | "hunk" | "meta";
 
@@ -351,27 +352,39 @@ export function formatEditLine(line: EditLine): string {
   return `${line.prefix}${line.text}`;
 }
 
-export function formatActivityEditCopy(detail: ActivityEditDetail): string {
+export function formatActivityEditCopy(
+  detail: ActivityEditDetail,
+  locale: AppLocale = "zh-CN",
+): string {
+  const filePrefix = isZhLocale(locale) ? "文件：" : "File: ";
   const blocks: string[] = [];
   for (const file of detail.files) {
-    const lines = [`文件：${file.filePath}`, ...file.lines.map(formatEditLine)];
+    const lines = [`${filePrefix}${file.filePath}`, ...file.lines.map(formatEditLine)];
     blocks.push(lines.join("\n"));
   }
   return blocks.join("\n\n").trim();
 }
 
-export function formatEditChangeSummary(detail: ActivityEditDetail): string {
+export function formatEditChangeSummary(
+  detail: ActivityEditDetail,
+  locale: AppLocale = "zh-CN",
+): string {
   const stats = summarizeActivityEdit(detail);
   const parts: string[] = [];
-  if (stats.fileCount > 1) parts.push(`${stats.fileCount} 个文件`);
+  if (stats.fileCount > 1) {
+    parts.push(isZhLocale(locale) ? `${stats.fileCount} 个文件` : `${stats.fileCount} files`);
+  }
   parts.push(`+${stats.additions}`);
   parts.push(`-${stats.deletions}`);
   return parts.join(" · ");
 }
 
-export function formatFileChangeSummary(file: ActivityEditFile): string {
+export function formatFileChangeSummary(
+  file: ActivityEditFile,
+  locale: AppLocale = "zh-CN",
+): string {
   const parts = [`+${file.additions}`, `-${file.deletions}`];
-  if (file.truncated) parts.push("内容已截断");
+  if (file.truncated) parts.push(isZhLocale(locale) ? "内容已截断" : "Truncated");
   return parts.join(" · ");
 }
 
@@ -391,10 +404,21 @@ export function summarizeActivityEdit(detail: ActivityEditDetail): ActivityEditS
   return { fileCount: detail.files.length, additions, deletions };
 }
 
-export function activityEditMissingHint(detail: ActivityEditDetail): string {
+export function activityEditMissingHint(
+  detail: ActivityEditDetail,
+  locale: AppLocale = "zh-CN",
+): string {
   if (detail.source === "none") {
-    if (detail.truncated) return TRUNCATED_REPLACEMENT_HINT;
-    return "该编辑事件未包含增删内容（宿主未提供 oldString/newString/unifiedDiff）。";
+    if (detail.truncated) {
+      return isZhLocale(locale)
+        ? TRUNCATED_REPLACEMENT_HINT
+        : "The full file content for this edit was truncated, so exact added/removed lines cannot be reconstructed.";
+    }
+    return isZhLocale(locale)
+      ? "该编辑事件未包含增删内容（宿主未提供 oldString/newString/unifiedDiff）。"
+      : "This edit event contains no diff payload (the host did not provide oldString/newString/unifiedDiff).";
   }
-  return "本次编辑没有可显示的增删行。";
+  return isZhLocale(locale)
+    ? "本次编辑没有可显示的增删行。"
+    : "No added or removed lines to display for this edit.";
 }

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { getPaseoClient, useSettings } from "@getpaseo/plugin/client";
+import { getPaseoClient, useSettings, useTranslation } from "@getpaseo/plugin/client";
 import {
   Icon,
   Loading,
@@ -25,8 +25,7 @@ import {
   type RouterRole,
   type RouterSettings,
 } from "../../shared/settings";
-import { GUIDANCE_OPTIONS, guidanceSettings, resolveGuidance, type GuidanceMode } from "../../shared/metadata";
-import { ROLE_CATALOG } from "../../shared/instructions";
+import { guidanceSettings, resolveGuidance, type GuidanceMode } from "../../shared/metadata";
 import {
   addFallbackItem,
   buildSelectOptions,
@@ -36,28 +35,41 @@ import {
   type ProviderOption,
   type SelectOption,
 } from "../../shared/role-options";
+import { fusionMessages } from "../i18n/messages";
+
+type SettingsFieldId =
+  | "researchConcurrent"
+  | "planConcurrent"
+  | "implConcurrent"
+  | "reviewConcurrent"
+  | "maxReviewRounds"
+  | "minRemainingQuotaPct"
+  | "pollIntervalMinutes"
+  | "silenceTimeoutMinutes"
+  | "maxTurnMinutes"
+  | "maxConsecutiveFailures"
+  | "alertCooldownMinutes";
 
 interface NumberFieldDef {
   key: string;
-  label: string;
-  hint: string;
+  fieldId: SettingsFieldId;
   integer: boolean;
   allowZero?: boolean;
   max?: number;
 }
 
 const NUMBER_FIELD_DEFS = [
-  { key: "limits.maxConcurrentByRole.research", label: "调研并发上限", hint: "单主控同时活跃的 research 子会话数", integer: true },
-  { key: "limits.maxConcurrentByRole.plan", label: "规划并发上限", hint: "单主控同时活跃的 plan 子会话数", integer: true },
-  { key: "limits.maxConcurrentByRole.impl", label: "实现并发上限", hint: "单主控同时活跃的 impl 子会话数", integer: true },
-  { key: "limits.maxConcurrentByRole.review", label: "审查并发上限", hint: "单主控同时活跃的 review 子会话数", integer: true },
-  { key: "limits.maxReviewRounds", label: "worktree 审查上限", hint: "每个实现 worktree 常规只审一轮，例外复审计入上限", integer: true },
-  { key: "limits.minRemainingQuotaPct", label: "配额回退阈值（%）", hint: "剩余配额 ≤ 此值时自动切换备用模型（0 表示用尽时切换）", integer: false, allowZero: true, max: 100 },
-  { key: "watchdog.pollIntervalMinutes", label: "轮询间隔（分钟）", hint: "看门狗巡检活跃运行的周期", integer: false },
-  { key: "watchdog.silenceTimeoutMinutes", label: "静默超时（分钟）", hint: "超过后触发静默告警", integer: false },
-  { key: "watchdog.maxTurnMinutes", label: "单轮最长（分钟）", hint: "超过后触发轮次超时告警", integer: false },
-  { key: "watchdog.maxConsecutiveFailures", label: "连续失败阈值", hint: "达到此次数后升级告警", integer: true },
-  { key: "watchdog.alertCooldownMinutes", label: "告警冷却（分钟）", hint: "同一告警在该时间窗内只发一次", integer: false },
+  { key: "limits.maxConcurrentByRole.research", fieldId: "researchConcurrent", integer: true },
+  { key: "limits.maxConcurrentByRole.plan", fieldId: "planConcurrent", integer: true },
+  { key: "limits.maxConcurrentByRole.impl", fieldId: "implConcurrent", integer: true },
+  { key: "limits.maxConcurrentByRole.review", fieldId: "reviewConcurrent", integer: true },
+  { key: "limits.maxReviewRounds", fieldId: "maxReviewRounds", integer: true },
+  { key: "limits.minRemainingQuotaPct", fieldId: "minRemainingQuotaPct", integer: false, allowZero: true, max: 100 },
+  { key: "watchdog.pollIntervalMinutes", fieldId: "pollIntervalMinutes", integer: false },
+  { key: "watchdog.silenceTimeoutMinutes", fieldId: "silenceTimeoutMinutes", integer: false },
+  { key: "watchdog.maxTurnMinutes", fieldId: "maxTurnMinutes", integer: false },
+  { key: "watchdog.maxConsecutiveFailures", fieldId: "maxConsecutiveFailures", integer: true },
+  { key: "watchdog.alertCooldownMinutes", fieldId: "alertCooldownMinutes", integer: false },
 ] as const satisfies readonly NumberFieldDef[];
 
 type NumberKey = (typeof NUMBER_FIELD_DEFS)[number]["key"];
@@ -162,13 +174,19 @@ function errorText(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
-function zodIssuesText(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
-  return issues.map((issue) => `${issue.path.map(String).join(".") || "配置"}: ${issue.message}`).join("；");
+function zodIssuesText(
+  issues: readonly { path: readonly PropertyKey[]; message: string }[],
+  fallbackPath: string,
+): string {
+  return issues
+    .map((issue) => `${issue.path.map(String).join(".") || fallbackPath}: ${issue.message}`)
+    .join("; ");
 }
 
 function summarizeProfile(
   profile: RoleProfile,
   providers: readonly ProviderOption[],
+  defaultMetaText: string,
 ): { headline: string; meta: string } {
   const provider = providers.find((entry) => entry.provider === profile.provider);
   const model = provider?.models?.find((entry) => entry.id === profile.model);
@@ -183,12 +201,13 @@ function summarizeProfile(
 
   return {
     headline: `${providerLabel} / ${modelLabel}`,
-    meta: metaParts.length > 0 ? metaParts.join(" · ") : "默认模式与思考档位",
+    meta: metaParts.length > 0 ? metaParts.join(" · ") : defaultMetaText,
   };
 }
 
 export function RouterSettingsScreen(props: PluginSurfaceProps) {
   const colors = props.theme.colors;
+  const { t } = useTranslation(fusionMessages);
   const settings = useSettings(routerSettings);
   const toast = useToast();
 
@@ -208,6 +227,14 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
   const [providersStatus, setProvidersStatus] = useState<"loading" | "ready" | "error">("loading");
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [providersNonce, setProvidersNonce] = useState(0);
+
+  const guidanceOptions = useMemo(
+    () => [
+      { value: "off" as const, label: t("guidance.off.label"), description: t("guidance.off.description") },
+      { value: "on" as const, label: t("guidance.on.label"), description: t("guidance.on.description") },
+    ],
+    [t],
+  );
 
   useEffect(() => {
     if (revision === null || loadedValues === null) return;
@@ -361,49 +388,57 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     for (const def of NUMBER_FIELD_DEFS) {
       const parsed = parseNumberText(numberText[def.key], def);
       if (parsed === null) {
+        const kind = def.integer ? t("settings.integerKind") : t("settings.numberKind");
         const range = allowsZero(def)
-          ? `0–${maxValue(def) ?? 100} 的${def.integer ? "整数" : "数值"}`
-          : `正${def.integer ? "整数" : "数值"}`;
-        setLocalError(`「${def.label}」需要为${range}`);
+          ? t("settings.numberRangeZero", { max: maxValue(def) ?? 100, kind })
+          : t("settings.numberRangePositive", { kind });
+        setLocalError(
+          t("settings.numberInvalidError", {
+            label: t(`settings.fields.${def.fieldId}.label`),
+            range,
+          }),
+        );
         return;
       }
       candidate = writeNumberField(candidate, def.key, parsed);
     }
     const result = routerSettingsSchema.safeParse(candidate);
     if (!result.success) {
-      setLocalError(zodIssuesText(result.error.issues));
+      setLocalError(zodIssuesText(result.error.issues, t("settings.configPathFallback")));
       return;
     }
     if (revision === null) {
-      setLocalError("配置尚未加载，无法保存");
+      setLocalError(t("settings.notLoadedError"));
       return;
     }
     const saved = await settings.save(result.data, revision);
     if (!saved) return;
-    toast.show("协作配置已保存", { variant: "success" });
-  }, [draft, numberText, revision, settings, toast]);
+    toast.show(t("settings.savedToast"), { variant: "success" });
+  }, [draft, numberText, revision, settings, t, toast]);
 
   const reset = useCallback(async () => {
     setLocalError(null);
     setEditingFallbackIndex(null);
     const saved = await settings.reset();
     if (!saved) return;
-    toast.show("协作配置已恢复默认", { variant: "success" });
-  }, [settings, toast]);
+    toast.show(t("settings.resetToast"), { variant: "success" });
+  }, [settings, t, toast]);
 
   if (settings.status === "loading") return <Loading />;
 
   if (settings.status === "error" || settings.status === "invalid") {
     return (
       <ScrollView style={[styles.page, { backgroundColor: colors.surface0 }]} contentContainerStyle={styles.content}>
-        <Text style={[styles.title, { color: colors.foreground }]}>模型协作配置</Text>
+        <Text style={[styles.title, { color: colors.foreground }]}>{t("settings.title")}</Text>
         <Text style={[styles.body, { color: colors.statusDanger }]}>
-          {settings.status === "invalid" ? `已保存的配置无法解析：${settings.error}` : `配置加载失败：${settings.error}`}
+          {settings.status === "invalid"
+            ? t("settings.invalidError", { error: settings.error })
+            : t("settings.loadError", { error: settings.error })}
         </Text>
         <SettingsAction
-          label="恢复默认"
-          hint="清除无法解析的配置并回到默认值"
-          actionLabel="恢复默认"
+          label={t("settings.reset")}
+          hint={t("settings.resetHint")}
+          actionLabel={t("settings.reset")}
           onPress={() => void reset()}
         />
       </ScrollView>
@@ -431,7 +466,10 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     const provider = providers.find((entry) => entry.provider === profile.provider);
     const modes = provider?.modes ?? [];
     return buildSelectOptions(
-      [{ value: "", label: "默认" }, ...modes.map((mode) => ({ value: mode.id, label: mode.label ?? mode.id }))],
+      [
+        { value: "", label: t("settings.optionDefault") },
+        ...modes.map((mode) => ({ value: mode.id, label: mode.label ?? mode.id })),
+      ],
       profile.modeId,
     );
   };
@@ -441,7 +479,10 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     const model = provider?.models?.find((entry) => entry.id === profile.model);
     const options = model?.thinkingOptions ?? [];
     return buildSelectOptions(
-      [{ value: "", label: "默认" }, ...options.map((option) => ({ value: option.id, label: option.label ?? option.id }))],
+      [
+        { value: "", label: t("settings.optionDefault") },
+        ...options.map((option) => ({ value: option.id, label: option.label ?? option.id })),
+      ],
       profile.thinkingOptionId,
     );
   };
@@ -455,9 +496,9 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
     <ScrollView style={[styles.page, { backgroundColor: colors.surface0 }]} contentContainerStyle={styles.content}>
       <View style={styles.headRow}>
         <View style={styles.headText}>
-          <Text style={[styles.title, { color: colors.foreground }]}>模型协作配置</Text>
+          <Text style={[styles.title, { color: colors.foreground }]}>{t("settings.title")}</Text>
           <Text style={[styles.subtitle, { color: colors.foregroundMuted }]}>
-            按角色配置委派模型、并发与看门狗参数（保存在当前主机）。
+            {t("settings.subtitle")}
           </Text>
         </View>
         <View style={styles.headActions}>
@@ -473,7 +514,9 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
               (settings.saving || !catalogReady) ? styles.disabled : undefined,
             ]}
           >
-            <Text style={[styles.buttonText, { color: colors.foreground }]}>恢复默认</Text>
+            <Text style={[styles.buttonText, { color: colors.foreground }]}>
+              {t("settings.reset")}
+            </Text>
           </Pressable>
           <Pressable
             onPress={() => void save()}
@@ -489,7 +532,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
             ]}
           >
             <Text style={[styles.buttonText, { color: colors.accentForeground }]}>
-              {settings.saving ? "保存中…" : "保存"}
+              {settings.saving ? t("settings.saving") : t("settings.save")}
             </Text>
           </Pressable>
         </View>
@@ -498,24 +541,24 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
       {localError ? <Text style={[styles.error, { color: colors.statusDanger }]}>{localError}</Text> : null}
       {settings.saveError ? (
         <Text style={[styles.error, { color: colors.statusDanger }]}>
-          保存或恢复失败：{settings.saveError}
+          {t("settings.saveError", { error: settings.saveError })}
         </Text>
       ) : null}
 
-      <SettingsSection title="常规">
+      <SettingsSection title={t("settings.sectionGeneral")}>
         <SettingsCard>
           <SettingsSelect
-            label="默认协作指引"
-            hint="开启时自动注入模型协作指引并启用委派；关闭仅保留用户显式要求的手动协作工具，可在输入菜单按会话切换。"
+            label={t("settings.defaultGuidanceLabel")}
+            hint={t("settings.defaultGuidanceHint")}
             value={resolveGuidance(draft, {})}
-            options={GUIDANCE_OPTIONS}
+            options={guidanceOptions}
             onValueChange={setGuidance}
           />
         </SettingsCard>
       </SettingsSection>
 
       <SettingsSection
-        title="角色模型"
+        title={t("settings.sectionRoleModels")}
         trailing={
           <Pressable
             onPress={() => setProvidersNonce((nonce) => nonce + 1)}
@@ -531,14 +574,16 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
           >
             <Icon name="RefreshCw" size={12} color={colors.foregroundMuted} />
             <Text style={[styles.inlineButtonText, { color: colors.foregroundMuted }]}>
-              {providersStatus === "loading" ? "刷新中…" : `刷新目录 (${providers.length})`}
+              {providersStatus === "loading"
+                ? t("settings.refreshingCatalog")
+                : t("settings.refreshCatalog", { count: providers.length })}
             </Text>
           </Pressable>
         }
       >
         {providersStatus === "error" ? (
           <Text style={[styles.error, { color: colors.statusDanger }]}>
-            目录加载失败：{providersError ?? "未知错误"}，请点击右上角刷新重试
+            {t("settings.catalogLoadError", { error: providersError ?? t("settings.unknownError") })}
           </Text>
         ) : null}
 
@@ -565,7 +610,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                     { color: active ? colors.accentForeground : colors.foreground },
                   ]}
                 >
-                  {ROLE_CATALOG[role].label}
+                  {t(`roles.${role}.label`)}
                 </Text>
                 {fallbackCount > 0 ? (
                   <Text
@@ -584,32 +629,35 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
         <SettingsCard>
           <SettingsRow
-            label={`${ROLE_CATALOG[selectedRole].label}（${selectedRole}）`}
-            hint={ROLE_CATALOG[selectedRole].shortHint}
+            label={t("settings.roleHeading", {
+              label: t(`roles.${selectedRole}.label`),
+              role: selectedRole,
+            })}
+            hint={t(`roles.${selectedRole}.shortHint`)}
           />
           <SettingsSelect
-            label="Provider"
+            label={t("settings.providerLabel")}
             value={activeProfile.provider}
             options={providerSelectOptions(activeProfile)}
             onValueChange={(value) => applyRolePatch(selectedRole, { provider: value })}
             disabled={!catalogReady}
           />
           <SettingsSelect
-            label="模型"
+            label={t("settings.modelLabel")}
             value={activeProfile.model}
             options={modelSelectOptions(activeProfile)}
             onValueChange={(value) => applyRolePatch(selectedRole, { model: value })}
             disabled={!catalogReady}
           />
           <SettingsSelect
-            label="模式"
+            label={t("settings.modeLabel")}
             value={activeProfile.modeId ?? ""}
             options={modeSelectOptions(activeProfile)}
             onValueChange={(value) => applyRolePatch(selectedRole, { modeId: value })}
             disabled={!catalogReady}
           />
           <SettingsSelect
-            label="思考档位"
+            label={t("settings.thinkingLabel")}
             value={activeProfile.thinkingOptionId ?? ""}
             options={thinkingSelectOptions(activeProfile)}
             onValueChange={(value) => applyRolePatch(selectedRole, { thinkingOptionId: value })}
@@ -619,8 +667,8 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
 
         <SettingsCard>
           <SettingsRow
-            label="备用模型（Fallback）"
-            hint="主模型不可用或触发配额阈值时按顺序切换"
+            label={t("settings.fallbackLabel")}
+            hint={t("settings.fallbackHint")}
           >
             <Pressable
               onPress={() => addFallback(selectedRole)}
@@ -635,19 +683,21 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
               ]}
             >
               <Icon name="Plus" size={13} color={colors.foreground} />
-              <Text style={[styles.inlineButtonText, { color: colors.foreground }]}>添加</Text>
+              <Text style={[styles.inlineButtonText, { color: colors.foreground }]}>
+                {t("settings.fallbackAdd")}
+              </Text>
             </Pressable>
           </SettingsRow>
 
           {activeFallbacks.length === 0 ? (
             <View style={styles.emptyFallback}>
               <Text style={[styles.emptyFallbackText, { color: colors.foregroundMuted }]}>
-                未配置备用模型
+                {t("settings.fallbackEmpty")}
               </Text>
             </View>
           ) : (
             activeFallbacks.map((fallback, index) => {
-              const summary = summarizeProfile(fallback, providers);
+              const summary = summarizeProfile(fallback, providers, t("settings.defaultModeAndThinking"));
               return (
                 <View
                   key={`${selectedRole}:fallback:${index}`}
@@ -673,7 +723,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                   </Pressable>
                   <View style={styles.fallbackActions}>
                     <Pressable
-                      accessibilityLabel={`编辑备用模型 ${index + 1}`}
+                      accessibilityLabel={t("settings.fallbackEditAria", { index: index + 1 })}
                       onPress={() => setEditingFallbackIndex(index)}
                       disabled={!catalogReady}
                       style={({ pressed }) => [
@@ -685,7 +735,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                       <Icon name="Pencil" size={13} color={colors.foreground} />
                     </Pressable>
                     <Pressable
-                      accessibilityLabel={`上移备用模型 ${index + 1}`}
+                      accessibilityLabel={t("settings.fallbackMoveUpAria", { index: index + 1 })}
                       onPress={() => moveFallback(selectedRole, index, -1)}
                       disabled={index === 0 || !catalogReady}
                       style={({ pressed }) => [
@@ -697,7 +747,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                       <Icon name="ChevronUp" size={14} color={colors.foreground} />
                     </Pressable>
                     <Pressable
-                      accessibilityLabel={`下移备用模型 ${index + 1}`}
+                      accessibilityLabel={t("settings.fallbackMoveDownAria", { index: index + 1 })}
                       onPress={() => moveFallback(selectedRole, index, 1)}
                       disabled={index === activeFallbacks.length - 1 || !catalogReady}
                       style={({ pressed }) => [
@@ -709,7 +759,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                       <Icon name="ChevronDown" size={14} color={colors.foreground} />
                     </Pressable>
                     <Pressable
-                      accessibilityLabel={`删除备用模型 ${index + 1}`}
+                      accessibilityLabel={t("settings.fallbackDeleteAria", { index: index + 1 })}
                       onPress={() => removeFallback(selectedRole, index)}
                       disabled={!catalogReady}
                       style={({ pressed }) => [
@@ -728,19 +778,19 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="并发与审查限制">
+      <SettingsSection title={t("settings.sectionLimits")}>
         <SettingsCard>
           {NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("limits.")).map((def) => (
             <SettingsInput
               key={`${formEpoch}:${def.key}`}
-              label={def.label}
-              hint={def.hint}
+              label={t(`settings.fields.${def.fieldId}.label`)}
+              hint={t(`settings.fields.${def.fieldId}.hint`)}
               placeholder={
                 allowsZero(def)
                   ? `0–${maxValue(def) ?? 100}`
                   : def.integer
-                    ? "正整数"
-                    : "正数值"
+                    ? t("settings.positiveIntegerPlaceholder")
+                    : t("settings.positiveNumberPlaceholder")
               }
               initialValue={numberText[def.key]}
               onChangeText={(text) => setNumberFieldText(def.key, text)}
@@ -749,17 +799,17 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="看门狗">
+      <SettingsSection title={t("settings.sectionWatchdog")}>
         <SettingsCard>
           <SettingsSwitch
-            label="启用看门狗"
-            hint="定期巡检活跃运行并按阈值告警"
+            label={t("settings.watchdogEnabledLabel")}
+            hint={t("settings.watchdogEnabledHint")}
             value={draft.watchdog.enabled}
             onValueChange={(value) => setWatchdogFlag("enabled", value)}
           />
           <SettingsSwitch
-            label="转发完成摘要"
-            hint="子会话完成后向父主控排队转发末轮摘要"
+            label={t("settings.watchdogForwardLabel")}
+            hint={t("settings.watchdogForwardHint")}
             value={draft.watchdog.forwardCompletion}
             onValueChange={(value) => setWatchdogFlag("forwardCompletion", value)}
           />
@@ -767,9 +817,13 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
             ? NUMBER_FIELD_DEFS.filter((def) => def.key.startsWith("watchdog.")).map((def) => (
                 <SettingsInput
                   key={`${formEpoch}:${def.key}`}
-                  label={def.label}
-                  hint={def.hint}
-                  placeholder={def.integer ? "正整数" : "正数值"}
+                  label={t(`settings.fields.${def.fieldId}.label`)}
+                  hint={t(`settings.fields.${def.fieldId}.hint`)}
+                  placeholder={
+                    def.integer
+                      ? t("settings.positiveIntegerPlaceholder")
+                      : t("settings.positiveNumberPlaceholder")
+                  }
                   initialValue={numberText[def.key]}
                   onChangeText={(text) => setNumberFieldText(def.key, text)}
                 />
@@ -781,8 +835,11 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
       <Modal
         title={
           editingFallbackIndex !== null
-            ? `${ROLE_CATALOG[selectedRole].label} · 备用模型 #${editingFallbackIndex + 1}`
-            : "备用模型"
+            ? t("settings.fallbackModalTitle", {
+                role: t(`roles.${selectedRole}.label`),
+                index: editingFallbackIndex + 1,
+              })
+            : t("settings.fallbackModalTitleDefault")
         }
         open={editingFallback !== undefined}
         onOpenChange={(open) => {
@@ -793,7 +850,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
           <Modal.Content>
             <SettingsCard>
               <SettingsSelect
-                label="Provider"
+                label={t("settings.providerLabel")}
                 value={editingFallback.provider}
                 options={providerSelectOptions(editingFallback)}
                 onValueChange={(value) =>
@@ -802,7 +859,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 disabled={!catalogReady}
               />
               <SettingsSelect
-                label="模型"
+                label={t("settings.modelLabel")}
                 value={editingFallback.model}
                 options={modelSelectOptions(editingFallback)}
                 onValueChange={(value) =>
@@ -811,7 +868,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 disabled={!catalogReady}
               />
               <SettingsSelect
-                label="模式"
+                label={t("settings.modeLabel")}
                 value={editingFallback.modeId ?? ""}
                 options={modeSelectOptions(editingFallback)}
                 onValueChange={(value) =>
@@ -820,7 +877,7 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                 disabled={!catalogReady}
               />
               <SettingsSelect
-                label="思考档位"
+                label={t("settings.thinkingLabel")}
                 value={editingFallback.thinkingOptionId ?? ""}
                 options={thinkingSelectOptions(editingFallback)}
                 onValueChange={(value) =>
@@ -842,7 +899,9 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                   },
                 ]}
               >
-                <Text style={[styles.buttonText, { color: colors.statusDanger }]}>删除</Text>
+                <Text style={[styles.buttonText, { color: colors.statusDanger }]}>
+                  {t("settings.delete")}
+                </Text>
               </Pressable>
               <Pressable
                 onPress={() => setEditingFallbackIndex(null)}
@@ -855,7 +914,9 @@ export function RouterSettingsScreen(props: PluginSurfaceProps) {
                   },
                 ]}
               >
-                <Text style={[styles.buttonText, { color: colors.accentForeground }]}>完成</Text>
+                <Text style={[styles.buttonText, { color: colors.accentForeground }]}>
+                  {t("settings.done")}
+                </Text>
               </Pressable>
             </View>
           </Modal.Content>

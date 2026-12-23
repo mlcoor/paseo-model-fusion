@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import {
   useAgent,
+  useTranslation,
   useWorkspaceLayout,
   type PluginComposerPillItemProps,
   type PluginHostNavigationActions,
@@ -10,6 +11,8 @@ import {
 import { ComposerPill } from "@getpaseo/plugin/client/ui";
 import { z } from "zod";
 import { ROUTER_LABELS } from "../../shared/instructions.ts";
+import { resolveAppLocale } from "../../shared/locale.ts";
+import { fusionMessages } from "../i18n/messages";
 import { FUSION_ACTIVITY_PANEL_ID, formatPillLabel } from "./model.ts";
 import { ActivityView } from "./ActivityView";
 import { useActivitySnapshot } from "./useActivitySnapshot";
@@ -65,6 +68,8 @@ function useOpenWorkspace(
 }
 
 export function FusionComposerPill(props: PluginComposerPillItemProps) {
+  const { locale, t } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const { snapshot, summary, groups } = useActivitySnapshot({
     leadAgentId: props.agentId,
     hostId: props.host.id,
@@ -94,12 +99,15 @@ export function FusionComposerPill(props: PluginComposerPillItemProps) {
   }, [layout, props.agentId]);
 
   if (snapshot.rows.length === 0) return null;
-  const label = formatPillLabel(summary, groups.length);
+  const label = formatPillLabel(summary, groups.length, appLocale);
   return (
     <ComposerPill
       icon="Users"
       label={label}
-      title={`在右侧边栏查看本会话协作进展（${groups.length} 个工单，${snapshot.rows.length} 个子会话）`}
+      title={t("activity.pillTooltip", {
+        tickets: groups.length,
+        sessions: snapshot.rows.length,
+      })}
       onPress={handlePress}
     />
   );
