@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PluginHostProps, PluginTab } from "@getpaseo/plugin/client";
-import { AgentChat, copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { AgentChat, copyText, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
   activityDisplayLabel,
   formatAgentTitle,
@@ -36,6 +37,12 @@ import {
   type ActivityPanelState,
 } from "./panel-state.ts";
 import { useActivitySnapshot, useWorkspaceOtherLeads } from "./useActivitySnapshot";
+import { useCleanup } from "./useCleanup";
+import {
+  CLEANUP_SKIP_LABELS,
+  type CleanupResult,
+  type CleanupTicketPreview,
+} from "../../shared/cleanup.ts";
 
 export interface ActivityViewProps extends PluginHostProps {
   workspaceId: string;
@@ -264,19 +271,38 @@ function WorkspaceInlineLine(props: {
   smallFont: number;
   indented?: boolean;
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
+  onOpenWorkspaceByBranch?: (workspaceId: string, hostId: string) => void;
+  trailingAction?: ReactNode;
 }) {
-  const { workspace, hostId, colors, smallFont, indented, onOpenWorkspace } = props;
+  const { workspace, hostId, colors, smallFont, indented, onOpenWorkspaceByBranch } = props;
   return (
     <View style={[styles.workspaceLine, indented ? styles.indented : null]}>
       <View style={styles.workspaceMeta}>
         <Icon name="GitBranch" size={11} color={colors.foregroundMuted} />
-        <Text
-          selectable
-          style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
-          numberOfLines={1}
-        >
-          {workspace.branch ?? workspace.name}
-        </Text>
+        {onOpenWorkspaceByBranch !== undefined ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`打开分支 ${workspace.branch ?? workspace.name} 的工作区`}
+            onPress={() => onOpenWorkspaceByBranch(workspace.id, hostId)}
+            style={({ pressed }) => (pressed ? { backgroundColor: colors.surface1 } : null)}
+          >
+            <Text
+              selectable
+              style={[styles.branchText, { color: colors.accent, fontSize: smallFont }]}
+              numberOfLines={1}
+            >
+              {workspace.branch ?? workspace.name}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text
+            selectable
+            style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
+            numberOfLines={1}
+          >
+            {workspace.branch ?? workspace.name}
+          </Text>
+        )}
         {workspace.diffStat !== null ? (
           <View style={styles.diffGroup}>
             <Text style={[styles.diffText, { color: colors.statusSuccess, fontSize: smallFont }]}>
@@ -288,18 +314,7 @@ function WorkspaceInlineLine(props: {
           </View>
         ) : null}
       </View>
-      {workspace.kind === "worktree" && onOpenWorkspace !== undefined ? (
-        <TooltipIconButton
-          icon="ArrowUpRight"
-          iconSize={12}
-          iconColor={colors.foregroundMuted}
-          tooltip={`打开工作区 ${workspace.name}`}
-          compact
-          colors={colors}
-          fontSize={smallFont}
-          onPress={() => onOpenWorkspace(workspace.id, hostId)}
-        />
-      ) : null}
+      {props.trailingAction}
     </View>
   );
 }
@@ -494,6 +509,133 @@ interface RowSummaryLine {
   kind?: "latestMessage";
 }
 
+function skipText(reason: CleanupTicketPreview["skipReason"], detail: string | null): string {
+  if (reason === null) return "";
+  return detail === null ? CLEANUP_SKIP_LABELS[reason] : `${CLEANUP_SKIP_LABELS[reason]}：${detail}`;
+}
+
+function batchSkipText(preview: CleanupTicketPreview): string {
+  if (preview.batchSkipReason === null) return "";
+  return preview.batchSkipDetail === null
+    ? CLEANUP_SKIP_LABELS[preview.batchSkipReason]
+    : `${CLEANUP_SKIP_LABELS[preview.batchSkipReason]}：${preview.batchSkipDetail}`;
+}
+
+interface CleanupRowState {
+  preview: CleanupTicketPreview | null;
+  result: CleanupResult | null;
+  busy: boolean;
+  onCleanup(): void;
+  onRetry(): void;
+}
+
+function resultSummary(result: CleanupResult): string {
+  if (result.removed) return "已清理";
+  if (result.skipReason !== null) return skipText(result.skipReason, result.skipDetail);
+  if (result.remaining.length > 0) return `剩余资源：${result.remaining.join("、")}`;
+  return "清理失败";
+}
+
+function CleanupConfirmModal(props: {
+  open: boolean;
+  title: string;
+  previews: readonly CleanupTicketPreview[];
+  results: readonly CleanupResult[];
+  busy: boolean;
+  colors: PluginHostProps["theme"]["colors"];
+  smallFont: number;
+  microFont: number;
+  onClose(): void;
+  onConfirm(): void;
+}) {
+  const { open, title, previews, results, busy, colors, smallFont, microFont, onClose, onConfirm } = props;
+  const resultById = new Map(results.map((result) => [result.ticketId, result]));
+  const removable = previews.filter((preview) => preview.removable && preview.batchSkipReason === null);
+  const skipped = previews.filter((preview) => !preview.removable || preview.batchSkipReason !== null);
+
+  return (
+    <Modal title={title} open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+      <Modal.Content>
+        <ScrollView style={styles.cleanupModalScroll} contentContainerStyle={styles.cleanupModalContent}>
+          {previews.length === 0 ? (
+            <Text style={[styles.mutedHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+              正在预检…
+            </Text>
+          ) : (
+            previews.map((preview) => {
+              const result = resultById.get(preview.ticketId);
+              const skip =
+                preview.skipReason !== null
+                  ? skipText(preview.skipReason, preview.skipDetail)
+                  : batchSkipText(preview);
+              const status = result !== undefined ? resultSummary(result) : skip;
+              return (
+                <View key={preview.ticketId} style={[styles.cleanupModalRow, { borderColor: colors.border }]}>
+                  <Text style={[styles.cleanupModalTitle, { color: colors.foreground, fontSize: smallFont }]}>
+                    {preview.ticketId}
+                  </Text>
+                  {status.length > 0 ? (
+                    <Text style={[styles.cleanupModalStatus, { color: colors.statusWarning, fontSize: microFont }]}>
+                      {status}
+                    </Text>
+                  ) : (
+                    <Text style={[styles.cleanupModalStatus, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                      {preview.branch !== null ? `分支 ${preview.branch}` : "共享工作区子会话"}
+                      {preview.baseBranch !== null ? ` · 基线 ${preview.baseBranch}` : ""}
+                    </Text>
+                  )}
+                </View>
+              );
+            })
+          )}
+        </ScrollView>
+        <View style={styles.cleanupModalActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭清理确认"
+            disabled={busy}
+            onPress={onClose}
+            style={({ pressed }) => [
+              styles.cleanupButton,
+              {
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <Text style={[styles.cleanupButtonText, { color: colors.foreground, fontSize: smallFont }]}>
+              取消
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="确认清理"
+            disabled={busy || removable.length === 0}
+            onPress={onConfirm}
+            style={({ pressed }) => [
+              styles.cleanupButton,
+              {
+                backgroundColor: colors.accent,
+                borderColor: colors.accent,
+                opacity: busy || removable.length === 0 ? 0.5 : pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <Text style={[styles.cleanupButtonText, { color: colors.accentForeground, fontSize: smallFont }]}>
+              {busy ? "清理中…" : `确认清理（${removable.length}）`}
+            </Text>
+          </Pressable>
+        </View>
+        {skipped.length > 0 ? (
+          <Text style={[styles.cleanupModalHint, { color: colors.foregroundMuted, fontSize: microFont }]}>
+            另有 {skipped.length} 张工单不满足条件，将跳过或需单票处理。
+          </Text>
+        ) : null}
+      </Modal.Content>
+    </Modal>
+  );
+}
+
 function buildRowSummaryLine(
   row: ActivityRow,
   expanded: boolean,
@@ -607,6 +749,7 @@ function SessionRow(props: {
   onOpen(agentId: string, hostId: string): void;
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
+  cleanup?: CleanupRowState;
 }) {
   const {
     row,
@@ -724,8 +867,44 @@ function SessionRow(props: {
           colors={colors}
           smallFont={microFont}
           indented
-          onOpenWorkspace={props.onOpenWorkspace}
+          onOpenWorkspaceByBranch={props.onOpenWorkspace}
         />
+      ) : null}
+
+      {props.cleanup !== undefined ? (
+        <View style={[styles.cleanupBlock, styles.indented]}>
+          {props.cleanup.result !== null ? (
+            <Text
+              selectable
+              style={[
+                styles.cleanupMessage,
+                {
+                  color: props.cleanup.result.removed ? colors.statusSuccess : colors.statusWarning,
+                  fontSize: microFont,
+                },
+              ]}
+            >
+              {resultSummary(props.cleanup.result)}
+            </Text>
+          ) : null}
+          {props.cleanup.result !== null && props.cleanup.result.remaining.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="重试清理剩余资源"
+              disabled={props.cleanup.busy}
+              onPress={props.cleanup.onRetry}
+              style={({ pressed }) => [
+                styles.cleanupAction,
+                pressed ? { backgroundColor: colors.surface1 } : null,
+              ]}
+            >
+              <Icon name="RotateCcw" size={11} color={colors.accent} />
+              <Text style={[styles.cleanupActionText, { color: colors.accent, fontSize: microFont }]}>
+                重试清理
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {summaryLine !== null ? (
@@ -911,6 +1090,7 @@ function TicketGroupSection(props: {
   onOpenAgent(agentId: string, hostId: string): void;
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
+  cleanupState?: CleanupRowState;
 }) {
   const { group, currentWorkspaceId, hostId, colors, baseFont, smallFont, microFont } = props;
   const [showInactiveInActiveGroup, setShowInactiveInActiveGroup] = useState(false);
@@ -923,25 +1103,64 @@ function TicketGroupSection(props: {
   const visibleRows = hasMixedActiveAndInactive && !showInactiveInActiveGroup ? activeRows : group.rows;
   const failedCount = group.rows.filter((row) => row.runState === "failed").length;
 
+  const cleanupAction =
+    props.cleanupState === undefined ? undefined : (
+      <TooltipIconButton
+        icon="Trash2"
+        iconColor={colors.foregroundMuted}
+        tooltip="清理此工单资源"
+        colors={colors}
+        fontSize={microFont}
+        onPress={props.cleanupState.onCleanup}
+      />
+    );
+
   // 单会话工单（无论活跃或历史）直接扁平渲染，避免多点一层工单折叠壳。
   if (group.rows.length === 1 && visibleRows[0] !== undefined) {
     return (
-      <SessionRow
-        row={visibleRows[0]}
-        nowMs={props.nowMs}
-        colors={colors}
-        baseFont={baseFont}
-        smallFont={smallFont}
-        microFont={microFont}
-        inlineTicketRef={group.ticketRef}
-        workspace={showWorkspace ? workspace : null}
-        expanded={props.expandedStepIds.has(visibleRows[0].sessionRef)}
-        onToggleExpand={props.onToggleStepExpand}
-        onPreview={props.onPreview}
-        onOpen={props.onOpenAgent}
-        onOpenWorkspace={props.onOpenWorkspace}
-        onCopy={props.onCopy}
-      />
+      <View style={styles.groupSection}>
+        <View style={styles.groupHeaderRow}>
+          <Icon name="FolderGit2" size={13} color={colors.foregroundMuted} />
+          <Text
+            selectable
+            style={[styles.groupTitle, { color: colors.foreground, fontSize: smallFont }]}
+            numberOfLines={1}
+          >
+            {group.ticketRef}
+          </Text>
+          {failedCount > 0 ? (
+            <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: microFont }]}>
+              {failedCount} 失败
+            </Text>
+          ) : null}
+          {cleanupAction}
+        </View>
+        {showWorkspace && workspace !== null ? (
+          <WorkspaceInlineLine
+            workspace={workspace}
+            hostId={hostId}
+            colors={colors}
+            smallFont={microFont}
+            indented
+            onOpenWorkspaceByBranch={props.onOpenWorkspace}
+          />
+        ) : null}
+        <SessionRow
+          row={visibleRows[0]}
+          nowMs={props.nowMs}
+          colors={colors}
+          baseFont={baseFont}
+          smallFont={smallFont}
+          microFont={microFont}
+          expanded={props.expandedStepIds.has(visibleRows[0].sessionRef)}
+          onToggleExpand={props.onToggleStepExpand}
+          onPreview={props.onPreview}
+          onOpen={props.onOpenAgent}
+          onOpenWorkspace={props.onOpenWorkspace}
+          onCopy={props.onCopy}
+          cleanup={props.cleanupState}
+        />
+      </View>
     );
   }
 
@@ -967,32 +1186,62 @@ function TicketGroupSection(props: {
       <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: microFont }]}>
         {group.rows.length}
       </Text>
+      {cleanupAction}
     </View>
   );
 
-  return (
-    <View style={styles.groupSection}>
-      {props.collapsible ? (
+  const collapsibleHeader = (
+    <View style={styles.groupHeaderBlock}>
+      <View style={styles.groupHeaderRow}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${isCollapsed ? "展开" : "收起"}工单 ${group.ticketRef}`}
           onPress={props.onToggleCollapse}
           style={({ pressed }) => [
             styles.collapsibleGroupTrigger,
+            styles.groupHeaderTrigger,
             pressed ? { backgroundColor: colors.surface1 } : null,
           ]}
         >
-          {headerLine}
-          {showWorkspace && workspace !== null ? (
-            <WorkspaceInlineLine
-              workspace={workspace}
-              hostId={hostId}
-              colors={colors}
-              smallFont={microFont}
-              indented
-            />
+          <Icon
+            name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+            size={13}
+            color={colors.foregroundMuted}
+          />
+          <Text
+            style={[styles.groupTitle, { color: colors.foreground, fontSize: smallFont }]}
+            numberOfLines={1}
+          >
+            {group.ticketRef}
+          </Text>
+          {failedCount > 0 ? (
+            <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: microFont }]}>
+              {failedCount} 失败
+            </Text>
           ) : null}
+          <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: microFont }]}>
+            {group.rows.length}
+          </Text>
         </Pressable>
+        {cleanupAction}
+      </View>
+      {showWorkspace && workspace !== null ? (
+        <WorkspaceInlineLine
+          workspace={workspace}
+          hostId={hostId}
+          colors={colors}
+          smallFont={microFont}
+          indented
+          onOpenWorkspaceByBranch={props.onOpenWorkspace}
+        />
+      ) : null}
+    </View>
+  );
+
+  return (
+    <View style={styles.groupSection}>
+      {props.collapsible ? (
+        collapsibleHeader
       ) : (
         <View style={styles.groupHeaderBlock}>
           {headerLine}
@@ -1003,7 +1252,7 @@ function TicketGroupSection(props: {
               colors={colors}
               smallFont={microFont}
               indented
-              onOpenWorkspace={props.onOpenWorkspace}
+              onOpenWorkspaceByBranch={props.onOpenWorkspace}
             />
           ) : null}
         </View>
@@ -1025,6 +1274,7 @@ function TicketGroupSection(props: {
               onPreview={props.onPreview}
               onOpen={props.onOpenAgent}
               onCopy={props.onCopy}
+              cleanup={props.cleanupState}
             />
           ))}
           {hasMixedActiveAndInactive ? (
@@ -1265,10 +1515,15 @@ export function ActivityView(props: ActivityViewProps) {
     workspaceId: props.workspaceId,
     activeLeadAgentId: props.leadAgentId,
   });
+  const cleanup = useCleanup(props.leadAgentId);
+  const toast = useToast();
 
   const nowMs = useNow(1000);
   const [previewRow, setPreviewRow] = useState<ActivityRow | null>(null);
   const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [cleanupTargets, setCleanupTargets] = useState<readonly CleanupTicketPreview[] | null>(null);
+  const [cleanupResults, setCleanupResults] = useState<readonly CleanupResult[]>([]);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
   const [panelState, setPanelState] = useState<ActivityPanelState>(() =>
     parseActivityPanelState(props.tab?.state),
   );
@@ -1363,6 +1618,88 @@ export function ActivityView(props: ActivityViewProps) {
     [updatePanelState],
   );
 
+  const openBatchCleanup = useCallback(async () => {
+    if (props.leadAgentId === null) return;
+    setCleanupResults([]);
+    try {
+      const plan = await cleanup.refresh();
+      if (plan === null) return;
+      const ids = new Set(historicalGroups.map((group) => group.ticketRef));
+      const targets = plan.tickets.filter((preview) => ids.has(preview.ticketId));
+      setCleanupTargets(targets);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [cleanup, historicalGroups, props.leadAgentId, toast]);
+
+  const runSingleCleanup = useCallback(
+    async (ticketId: string) => {
+      setCleanupBusy(true);
+      try {
+        const result = await cleanup.cleanupTicket(ticketId);
+        toast.show(result.removed ? "已清理" : resultSummary(result), {
+          variant: result.removed ? "success" : "warning",
+        });
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+      } finally {
+        setCleanupBusy(false);
+      }
+    },
+    [cleanup, toast],
+  );
+
+  const closeCleanup = useCallback(() => {
+    if (cleanupBusy) return;
+    setCleanupTargets(null);
+    setCleanupResults([]);
+  }, [cleanupBusy]);
+
+  const confirmCleanup = useCallback(async () => {
+    if (cleanupTargets === null || cleanupTargets.length === 0) return;
+    setCleanupBusy(true);
+    try {
+      const removable = cleanupTargets.filter(
+        (preview) => preview.removable && preview.batchSkipReason === null,
+      );
+      const results =
+        removable.length === 1
+          ? [await cleanup.cleanupTicket(removable[0].ticketId)]
+          : (await cleanup.cleanupBatch(removable.map((preview) => preview.ticketId)));
+      setCleanupResults(results);
+      const removed = results.filter((result) => result.removed).length;
+      if (removable.length === 1) {
+        setCleanupTargets(null);
+      }
+      toast.show(removable.length === 1 ? resultSummary(results[0]) : `已清理 ${removed} 张工单`, {
+        variant: removed > 0 ? "success" : "warning",
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCleanupBusy(false);
+    }
+  }, [cleanup, cleanupTargets, toast]);
+
+  const cleanupStates = useMemo(() => {
+    const map = new Map<string, CleanupRowState>();
+    for (const group of historicalGroups) {
+      const ticketId = group.ticketRef;
+      map.set(ticketId, {
+        preview: cleanup.plan?.tickets.find((preview) => preview.ticketId === ticketId) ?? null,
+        result: cleanup.results[ticketId] ?? null,
+        busy: cleanup.running,
+        onCleanup: () => {
+          void runSingleCleanup(ticketId);
+        },
+        onRetry: () => {
+          void runSingleCleanup(ticketId);
+        },
+      });
+    }
+    return map;
+  }, [cleanup, historicalGroups, runSingleCleanup]);
+
   if (livePreviewRow !== null) {
     return (
       <ActivityPreview
@@ -1450,19 +1787,35 @@ export function ActivityView(props: ActivityViewProps) {
         <View>
           <Hairline color={colors.border} />
           <View style={[styles.disclosureSection, { paddingHorizontal: horizontalPadding }]}>
-            <SectionDisclosure
-              label="历史工单"
-              trailingText={
-                historicalFailedCount > 0
-                  ? `${historicalFailedCount} 失败 · ${historicalGroups.length}`
-                  : String(historicalGroups.length)
-              }
-              trailingColor={historicalFailedCount > 0 ? colors.statusDanger : colors.foregroundMuted}
-              open={historyOpen}
-              onPress={toggleHistory}
-              colors={colors}
-              microFont={microFont}
-            />
+            <View style={styles.historyHeaderRow}>
+              <View style={styles.historyHeaderMain}>
+                <SectionDisclosure
+                  label="历史工单"
+                  trailingText={
+                    historicalFailedCount > 0
+                      ? `${historicalFailedCount} 失败 · ${historicalGroups.length}`
+                      : String(historicalGroups.length)
+                  }
+                  trailingColor={
+                    historicalFailedCount > 0 ? colors.statusDanger : colors.foregroundMuted
+                  }
+                  open={historyOpen}
+                  onPress={toggleHistory}
+                  colors={colors}
+                  microFont={microFont}
+                />
+              </View>
+              <TooltipIconButton
+                icon="Trash2"
+                iconColor={colors.foregroundMuted}
+                tooltip="清理全部历史工单"
+                colors={colors}
+                fontSize={microFont}
+                onPress={() => {
+                  void openBatchCleanup();
+                }}
+              />
+            </View>
             {historyOpen ? (
               <View style={styles.disclosureBody}>
                 {historicalGroups.map((group, index) => (
@@ -1487,6 +1840,7 @@ export function ActivityView(props: ActivityViewProps) {
                         onOpenAgent={props.openAgent}
                         onOpenWorkspace={props.openWorkspace}
                         onCopy={copy}
+                        cleanupState={cleanupStates.get(group.ticketRef)}
                       />
                     </View>
                   </View>
@@ -1609,6 +1963,20 @@ export function ActivityView(props: ActivityViewProps) {
           {formatRelativeTime(snapshot.observedAt, nowMs)}
         </Text>
       </View>
+      <CleanupConfirmModal
+        open={cleanupTargets !== null}
+        title={cleanupTargets !== null && cleanupTargets.length > 1 ? "清理历史工单" : "清理工单"}
+        previews={cleanupTargets ?? []}
+        results={cleanupResults}
+        busy={cleanupBusy}
+        colors={colors}
+        smallFont={smallFont}
+        microFont={microFont}
+        onClose={closeCleanup}
+        onConfirm={() => {
+          void confirmCleanup();
+        }}
+      />
     </ScrollView>
   );
 }
@@ -1687,6 +2055,15 @@ const styles = StyleSheet.create({
   historicalItemWrap: {
     paddingVertical: 10,
   },
+  historyHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  historyHeaderMain: {
+    flex: 1,
+    minWidth: 0,
+  },
   groupSection: { gap: 10 },
   groupHeaderBlock: { gap: 4 },
   groupHeaderRow: {
@@ -1696,6 +2073,12 @@ const styles = StyleSheet.create({
   },
   groupTitle: { flex: 1, fontWeight: "600" },
   groupCount: { fontWeight: "400", opacity: 0.7, flexShrink: 0 },
+  groupHeaderTrigger: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    minWidth: 0,
+  },
   collapsibleGroupTrigger: {
     paddingVertical: 4,
     paddingHorizontal: 4,
@@ -1794,6 +2177,65 @@ const styles = StyleSheet.create({
     opacity: 0.88,
   },
   summarySubIndent: { paddingLeft: 18 },
+  cleanupBlock: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+    paddingTop: 2,
+  },
+  cleanupMessage: {
+    flexShrink: 1,
+    lineHeight: 16,
+  },
+  cleanupAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+    borderRadius: 4,
+  },
+  cleanupActionText: {
+    fontWeight: "500",
+  },
+  cleanupModalScroll: {
+    maxHeight: 320,
+  },
+  cleanupModalContent: {
+    gap: 8,
+  },
+  cleanupModalRow: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 2,
+  },
+  cleanupModalTitle: {
+    fontWeight: "600",
+  },
+  cleanupModalStatus: {
+    lineHeight: 16,
+  },
+  cleanupModalActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+    paddingTop: 8,
+  },
+  cleanupButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  cleanupButtonText: {
+    fontWeight: "600",
+  },
+  cleanupModalHint: {
+    lineHeight: 16,
+  },
   footerRow: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,0 +1,117 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+import { ROUTER_ROLES } from "./settings.ts";
+
+export const CLEANUP_SKIP_REASONS = [
+  "running",
+  "waiting_permission",
+  "resource_busy",
+  "dirty_worktree",
+  "unmerged",
+  "unknown_target",
+  "single_only",
+] as const;
+
+export type CleanupSkipReason = (typeof CLEANUP_SKIP_REASONS)[number];
+
+export const CLEANUP_SKIP_LABELS: Readonly<Record<CleanupSkipReason, string>> = {
+  running: "存在运行中会话",
+  waiting_permission: "存在等待授权的会话",
+  resource_busy: "资源占用中",
+  dirty_worktree: "工作区不干净",
+  unmerged: "分支尚未合入基线",
+  unknown_target: "无法确定清理目标",
+  single_only: "失败或挂起工单仅支持单票清理",
+};
+
+export const cleanupTicketPreviewSchema = z.strictObject({
+  ticketId: z.string().min(1),
+  title: z.string(),
+  mode: z.enum(["worktree", "shared", "metadata"]),
+  branch: z.string().nullable(),
+  baseBranch: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  directory: z.string().nullable(),
+  sessionCount: z.number().int().min(0),
+  removable: z.boolean(),
+  skipReason: z.enum(CLEANUP_SKIP_REASONS).nullable(),
+  skipDetail: z.string().nullable(),
+  batchSkipReason: z.enum(CLEANUP_SKIP_REASONS).nullable(),
+  batchSkipDetail: z.string().nullable(),
+});
+
+export type CleanupTicketPreview = z.infer<typeof cleanupTicketPreviewSchema>;
+
+export const cleanupPlanSchema = z.strictObject({
+  generatedAt: z.string().min(1),
+  tickets: z.array(cleanupTicketPreviewSchema),
+});
+
+export type CleanupPlan = z.infer<typeof cleanupPlanSchema>;
+
+export const cleanupResultSchema = z.strictObject({
+  ticketId: z.string().min(1),
+  removed: z.boolean(),
+  skipReason: z.enum(CLEANUP_SKIP_REASONS).nullable(),
+  skipDetail: z.string().nullable(),
+  remaining: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+
+export type CleanupResult = z.infer<typeof cleanupResultSchema>;
+
+export const cleanupBatchResultSchema = z.strictObject({
+  results: z.array(cleanupResultSchema),
+});
+
+export type CleanupBatchResult = z.infer<typeof cleanupBatchResultSchema>;
+
+const leadInput = z.object({ leadAgentId: z.string().min(1) });
+const ticketInput = leadInput.extend({ ticketId: z.string().min(1) });
+const batchInput = leadInput.extend({ ticketIds: z.array(z.string().min(1)).min(1) });
+
+export const cleanupRpc = {
+  plan: defineRpc({
+    name: "fusion.cleanup.plan",
+    input: leadInput,
+    output: cleanupPlanSchema,
+  }),
+  preview: defineRpc({
+    name: "fusion.cleanup.preview",
+    input: ticketInput,
+    output: cleanupTicketPreviewSchema,
+  }),
+  runTicket: defineRpc({
+    name: "fusion.cleanup.ticket",
+    input: ticketInput,
+    output: cleanupResultSchema,
+  }),
+  runBatch: defineRpc({
+    name: "fusion.cleanup.batch",
+    input: batchInput,
+    output: cleanupBatchResultSchema,
+  }),
+} as const;
+
+export const fusionStateRpc = defineRpc({
+  name: "fusion.state.read",
+  input: leadInput,
+  output: z.strictObject({
+    tickets: z.array(
+      z.strictObject({
+        ticketId: z.string().min(1),
+        title: z.string(),
+        status: z.string().min(1),
+        parentAgentId: z.string().min(1).nullable(),
+        workspaceId: z.string().min(1).nullable(),
+        baseBranch: z.string().min(1).nullable(),
+        branchName: z.string().min(1).nullable(),
+        cleanedAt: z.string().min(1).nullable(),
+        sessionRoles: z.array(z.enum(ROUTER_ROLES)),
+        updatedAt: z.string().min(1),
+      }),
+    ),
+  }),
+});
+
+export type FusionTicketSummary = z.infer<typeof fusionStateRpc.output>["tickets"][number];

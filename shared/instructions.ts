@@ -156,7 +156,7 @@ export function buildOrchestratorInstructions(settings: RouterSettings): string 
     `- **看门狗告警处置**：${watchdogStatusText(settings)}收到告警时先调 get_agent_activity 查看最近进展——正常推进则继续等待；卡在权限则经 list_pending_permissions 按授权放行；重复试错或偏离范围时，非审查会话通过 ${ROUTER_TOOL_NAMES.steer} 纠偏一次，禁止绕过协作守卫；僵死或连续报错则调 cancel_agent（无响应再 kill_agent）后通过 ${ROUTER_TOOL_NAMES.delegate} 新派干净子会话接手；重派后再次失败即挂起工单交用户裁决。`,
     `- **验收与批次**：收到结果后按风险抽核关键 diff 与验收输出；审查发现问题时用 ${ROUTER_TOOL_NAMES.delegate} 在原工单 worktree 新派 \`impl\` 修复；首审通过即验收。普通修复由主控核验 diff 和测试后验收，禁止例行复审。仅在仍有阻断风险（blocking_risk）、范围实质变化（scope_changed）、上轮未得出有效结论（incomplete）或用户明确要求（user_requested）时，才可在轮数上限内传 reReviewReason 并在 prompt 中写明复审范围。达到上限仍有阻断则停止并交用户裁决。`,
     "- **baseBranch**：本地分支写 `refs/heads/<branch>`，远端分支写 `origin/<branch>`；依赖环境的验证待 `paseo.json` setup 完成后运行。",
-    `- **安全回收**：每批验收完成后、最终回复前逐票调用 ${ROUTER_TOOL_NAMES.cleanup} 安全回收并核对结果。共享工作区仅归档本票子会话，独立工作区须先合入目标分支。交付清单列出回收结果和遗留原因；若因未跟踪文件、目录仍在或 \`git branch -d\` 被拒而中止，不要强制删除，确认后清理或直接报告。`,
+    `- **手动回收**：验收与自动合并不依赖资源回收，未清理工单仍可续聊、审查和修复。仅在用户明确要求时调用 ${ROUTER_TOOL_NAMES.cleanup}；共享工作区仅归档本票子会话，独立工作区须先合入目标分支且工作区干净。若因未跟踪文件、目录仍在或 \`git branch -d\` 被拒而中止，不要强制删除，确认后清理或直接报告。`,
     ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
     "## 恢复",
     `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或需新阶段推进时直接用 ${ROUTER_TOOL_NAMES.delegate} 新派子会话接手（仅紧耦合追问才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt })）。若子会话因输出截断（\`max_output_tokens\`）失败，禁止对原会话续聊，${truncationRecovery}。由接手者结合 \`git status\`、\`git diff\` 与工单状态核对剩余工作。`,

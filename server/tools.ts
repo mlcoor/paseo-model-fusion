@@ -15,6 +15,7 @@ import {
   inspectWorktreeForCleanup,
   readWorktreeEntries,
 } from "./cleanup.ts";
+import { deleteFusionRecordAfterCleanup, markCleaned } from "./ticket-state.ts";
 import {
   RE_REVIEW_REASONS,
   assertCanResume,
@@ -211,37 +212,6 @@ function readCachedSlot<T>(
   if (cached === undefined || cached.value === undefined) return undefined;
   if (Date.now() - cached.at >= PROVIDER_AVAILABILITY_TTL_MS) return undefined;
   return cached.value;
-}
-
-async function deleteFusionRecordAfterCleanup(input: {
-  fusionService: FusionService | undefined;
-  ticketId: string;
-}): Promise<{ kind: "deleted" } | { kind: "failed"; message: string }> {
-  if (input.fusionService === undefined) return { kind: "deleted" };
-  try {
-    await input.fusionService.deleteTicket(input.ticketId);
-    return { kind: "deleted" };
-  } catch (error) {
-    console.error("paseo-model-fusion cleanup delete failed", error);
-    return { kind: "failed", message: errorMessage(error) };
-  }
-}
-
-async function markCleaned(stateStore: RouterStateStore, ticketId: string) {
-  const now = new Date().toISOString();
-  return stateStore.update((state) => {
-    const current = state.tickets[ticketId];
-    if (current === undefined) throw new Error(`工单不存在：${ticketId}`);
-    const { workspaceId: _cleared, ...rest } = current;
-    const next: TicketRecord = {
-      ...rest,
-      status: transitionTicketStatus(current.status, "cleaned_up", false),
-      updatedAt: now,
-      cleanedAt: now,
-    };
-    state.tickets[ticketId] = next;
-    return next;
-  });
 }
 
 async function cleanupSharedSessions(
@@ -607,16 +577,10 @@ function buildDelegateCandidatePlan(
   };
 }
 
-export function createRouterTools(deps: RouterToolDependencies): AgentToolDefinition[] {
-  let queue: Promise<void> = Promise.resolve();
-  const runExclusive = <T>(operation: () => Promise<T>): Promise<T> => {
-    const next = queue.then(operation, operation);
-    queue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
-  };
+export function createRouterTools(
+  deps: RouterToolDependencies,
+  runExclusive: <T>(operation: () => Promise<T>) => Promise<T> = createRouterExclusive(),
+): AgentToolDefinition[] {
 
   const roleSchema = z
     .enum(ROUTER_ROLES)
@@ -882,6 +846,19 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
               reviewRounds: nextReviewRounds,
               ...(baseBranch !== undefined ? { baseBranch } : {}),
               ...(branchName !== undefined ? { branchName } : {}),
+              ...(current?.cleanupRepoDir !== undefined
+                ? {
+                    cleanupRepoDir: current.cleanupRepoDir,
+                    ...(current.cleanupWorkspaceId !== undefined
+                      ? { cleanupWorkspaceId: current.cleanupWorkspaceId }
+                      : {}),
+                  }
+                : input.role === "impl" && newWorkspaceId !== undefined
+                  ? {
+                      cleanupRepoDir: input.sourceCwd ?? context.agent.cwd,
+                      cleanupWorkspaceId: newWorkspaceId,
+                    }
+                  : {}),
               createdAt: current?.createdAt ?? now,
               updatedAt: now,
             };
@@ -1100,7 +1077,7 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
   const routeCleanupTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.cleanup,
     title: "Cleanup ticket",
-    description: "After acceptance, archive only the ticket sessions in a shared workspace, or archive the clean merged worktree and delete its branch.",
+    description: "Only call when the user explicitly asks to clean up a ticket. Archive only the ticket sessions in a shared workspace, or archive the clean merged worktree and delete its branch.",
     input: z.object({
       ticketId: ticketIdSchema,
       targetBranch: z
@@ -1303,4 +1280,16 @@ export function createRouterTools(deps: RouterToolDependencies): AgentToolDefini
 
   return [routeDelegateTool, routeResumeTool, routeCleanupTool, routeStatusTool,
     ...createFusionTools(deps, runExclusive)];
+}
+
+export function createRouterExclusive(): <T>(operation: () => Promise<T>) => Promise<T> {
+  let queue: Promise<void> = Promise.resolve();
+  return <T>(operation: () => Promise<T>): Promise<T> => {
+    const next = queue.then(operation, operation);
+    queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
 }

@@ -48,6 +48,8 @@ export interface TicketRecord {
   reviewRounds: number;
   baseBranch?: string;
   branchName?: string;
+  cleanupRepoDir?: string;
+  cleanupWorkspaceId?: string;
   createdAt: string;
   updatedAt: string;
   cleanedAt?: string;
@@ -108,6 +110,8 @@ const ticketRecordSchema = z.strictObject({
   reviewRounds: z.number().int().min(0),
   baseBranch: z.string().min(1).optional(),
   branchName: z.string().min(1).optional(),
+  cleanupRepoDir: z.string().min(1).optional(),
+  cleanupWorkspaceId: z.string().min(1).optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
   cleanedAt: z.string().min(1).optional(),
