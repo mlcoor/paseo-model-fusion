@@ -16,6 +16,11 @@ import {
   type ObservationGranularity,
   type ObservationState,
 } from "./model.ts";
+import {
+  activityEditEqual,
+  buildActivityEditDetail,
+  type ActivityEditDetail,
+} from "./edit-detail.ts";
 import type { RouterRole } from "../../shared/settings.ts";
 
 type TimelineItem = Extract<PaseoAgentStream["event"], { type: "timeline" }>["item"];
@@ -122,6 +127,7 @@ export interface TrackedActivityInput {
   label?: string;
   summary: string;
   error?: string;
+  edit?: ActivityEditDetail;
   turnId?: string;
   seqStart: number;
   seqEnd: number;
@@ -201,6 +207,7 @@ function projectToolCall(item: TimelineItem): {
   label: string;
   summary: string;
   error?: string;
+  edit?: ActivityEditDetail;
 } | undefined {
   if (item.type !== "tool_call") return undefined;
   const detailType =
@@ -218,6 +225,7 @@ function projectToolCall(item: TimelineItem): {
     item.agentMessage !== undefined || isDelegatedPromptPlainText,
   );
   const error = item.status === "failed" ? describeToolCallError(item) : undefined;
+  const edit = buildActivityEditDetail(item);
   return {
     category,
     outcome: mapToolStatus(item.status),
@@ -225,6 +233,7 @@ function projectToolCall(item: TimelineItem): {
     label: describeToolCallLabel(item, category),
     summary: describeToolCall(item),
     ...(error !== undefined ? { error } : {}),
+    ...(edit !== undefined ? { edit } : {}),
   };
 }
 
@@ -263,6 +272,7 @@ export function mergeTrackedActivity(
     const summary = input.summary.length > 0 ? input.summary : existing.summary;
     const label = input.label ?? existing.label;
     const error = input.error ?? existing.error;
+    const edit = input.edit ?? existing.edit;
     const next: TrackedActivity = {
       ...existing,
       at: input.at,
@@ -271,6 +281,7 @@ export function mergeTrackedActivity(
       ...(label !== undefined ? { label } : {}),
       summary,
       ...(error !== undefined ? { error } : {}),
+      ...(edit !== undefined ? { edit } : {}),
       seqStart: Math.min(existing.seqStart, input.seqStart),
       seqEnd: Math.max(existing.seqEnd, input.seqEnd),
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
@@ -282,6 +293,7 @@ export function mergeTrackedActivity(
       next.label === existing.label &&
       next.summary === existing.summary &&
       next.error === existing.error &&
+      activityEditEqual(next.edit, existing.edit) &&
       next.seqStart === existing.seqStart &&
       next.seqEnd === existing.seqEnd &&
       next.turnId === existing.turnId
@@ -303,6 +315,7 @@ export function mergeTrackedActivity(
       ...(input.label !== undefined ? { label: input.label } : {}),
       summary: input.summary,
       ...(input.error !== undefined ? { error: input.error } : {}),
+      ...(input.edit !== undefined ? { edit: input.edit } : {}),
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
       seqStart: input.seqStart,
       seqEnd: input.seqEnd,
@@ -370,6 +383,7 @@ export function applyTimelineRefetch(
       label: projected.label,
       summary: projected.summary,
       ...(projected.error !== undefined ? { error: projected.error } : {}),
+      ...(projected.edit !== undefined ? { edit: projected.edit } : {}),
       ...(entry.turnId !== undefined ? { turnId: entry.turnId } : {}),
       seqStart: entry.seqStart,
       seqEnd: entry.seqEnd,
@@ -470,6 +484,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
           ...(activity.label !== undefined ? { label: activity.label } : {}),
           summary: activity.summary,
           ...(activity.error !== undefined ? { error: activity.error } : {}),
+          ...(activity.edit !== undefined ? { edit: activity.edit } : {}),
         }));
       return {
         hostId: session.hostId,
@@ -532,6 +547,7 @@ export function createActivityTracker(options: ActivityTrackerOptions): Activity
       label: projected.label,
       summary: projected.summary,
       ...(projected.error !== undefined ? { error: projected.error } : {}),
+      ...(projected.edit !== undefined ? { edit: projected.edit } : {}),
       ...(turnId !== undefined ? { turnId } : {}),
       seqStart,
       seqEnd,

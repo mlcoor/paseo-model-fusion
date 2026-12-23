@@ -27,6 +27,16 @@ import {
   type WorkspaceSummary,
 } from "./model.ts";
 import {
+  activityEditMissingHint,
+  formatActivityEditCopy,
+  formatEditChangeSummary,
+  formatFileChangeSummary,
+  formatEditLine,
+  type ActivityEditDetail,
+  type EditLine,
+} from "./edit-detail.ts";
+import { resolveActivityTypography, type ActivityTypography } from "./typography.ts";
+import {
   getLeadHistoryState,
   parseActivityPanelState,
   toggleExpandedOtherLead,
@@ -129,18 +139,18 @@ function StatusDot(props: {
 function HeaderStatusBadge(props: {
   summary: ActivitySummary;
   colors: PluginHostProps["theme"]["colors"];
-  smallFont: number;
+  typography: ActivityTypography;
 }) {
-  const { summary, colors, smallFont } = props;
+  const { summary, colors, typography } = props;
   if (summary.waitingPermission > 0) {
     return (
       <View style={styles.headerStatusRow}>
         <View style={[styles.tinyDot, { backgroundColor: colors.statusWarning }]} />
-        <Text style={[styles.headerStatusText, { color: colors.statusWarning, fontSize: smallFont }]}>
+        <Text style={[styles.headerStatusText, { color: colors.statusWarning, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
           {summary.waitingPermission} 待授权
         </Text>
         {summary.running > 0 ? (
-          <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+          <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
             · {summary.running} 运行中
           </Text>
         ) : null}
@@ -151,7 +161,7 @@ function HeaderStatusBadge(props: {
     return (
       <View style={styles.headerStatusRow}>
         <View style={[styles.tinyDot, { backgroundColor: colors.accent }]} />
-        <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+        <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
           {summary.running} 运行中
         </Text>
       </View>
@@ -161,7 +171,7 @@ function HeaderStatusBadge(props: {
     return (
       <View style={styles.headerStatusRow}>
         <View style={[styles.tinyDot, { backgroundColor: colors.statusDanger }]} />
-        <Text style={[styles.headerStatusText, { color: colors.statusDanger, fontSize: smallFont }]}>
+        <Text style={[styles.headerStatusText, { color: colors.statusDanger, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
           {summary.failed} 失败
         </Text>
       </View>
@@ -169,7 +179,7 @@ function HeaderStatusBadge(props: {
   }
   if (summary.ended > 0) {
     return (
-      <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+      <Text style={[styles.headerStatusText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
         {summary.ended} 已结束
       </Text>
     );
@@ -261,28 +271,28 @@ function WorkspaceInlineLine(props: {
   workspace: WorkspaceSummary;
   hostId: string;
   colors: PluginHostProps["theme"]["colors"];
-  smallFont: number;
+  typography: ActivityTypography;
   indented?: boolean;
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
 }) {
-  const { workspace, hostId, colors, smallFont, indented, onOpenWorkspace } = props;
+  const { workspace, hostId, colors, typography, indented, onOpenWorkspace } = props;
   return (
     <View style={[styles.workspaceLine, indented ? styles.indented : null]}>
       <View style={styles.workspaceMeta}>
         <Icon name="GitBranch" size={11} color={colors.foregroundMuted} />
         <Text
           selectable
-          style={[styles.branchText, { color: colors.foregroundMuted, fontSize: smallFont }]}
+          style={[styles.branchText, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}
           numberOfLines={1}
         >
           {workspace.branch ?? workspace.name}
         </Text>
         {workspace.diffStat !== null ? (
           <View style={styles.diffGroup}>
-            <Text style={[styles.diffText, { color: colors.statusSuccess, fontSize: smallFont }]}>
+            <Text style={[styles.diffText, { color: colors.statusSuccess, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
               +{workspace.diffStat.additions}
             </Text>
-            <Text style={[styles.diffText, { color: colors.statusDanger, fontSize: smallFont }]}>
+            <Text style={[styles.diffText, { color: colors.statusDanger, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
               -{workspace.diffStat.deletions}
             </Text>
           </View>
@@ -296,7 +306,7 @@ function WorkspaceInlineLine(props: {
           tooltip={`打开工作区 ${workspace.name}`}
           compact
           colors={colors}
-          fontSize={smallFont}
+          fontSize={typography.sm}
           onPress={() => onOpenWorkspace(workspace.id, hostId)}
         />
       ) : null}
@@ -308,8 +318,7 @@ function ActivityStepList(props: {
   activities: readonly Activity[];
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  smallFont: number;
-  microFont: number;
+  typography: ActivityTypography;
   allExpanded: boolean;
   expandAllGeneration: number;
   onCopy(text: string, label?: string): void;
@@ -318,8 +327,7 @@ function ActivityStepList(props: {
     activities,
     nowMs,
     colors,
-    smallFont,
-    microFont,
+    typography,
     allExpanded,
     expandAllGeneration,
     onCopy,
@@ -343,7 +351,17 @@ function ActivityStepList(props: {
 
   if (activities.length === 0) {
     return (
-      <Text style={[styles.mutedHint, styles.indented, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+      <Text
+        style={[
+          styles.mutedHint,
+          styles.indented,
+          {
+            color: colors.foregroundMuted,
+            fontSize: typography.sm,
+            lineHeight: typography.smLineHeight,
+          },
+        ]}
+      >
         暂无工具步骤
       </Text>
     );
@@ -370,10 +388,17 @@ function ActivityStepList(props: {
         const errorText = isFailed
           ? activity.error ?? "工具返回失败（无详细错误输出）"
           : undefined;
+        const editDetail = activity.edit;
         // 全部展开或失败步骤默认展开，单条点击仍可局部覆盖。
         const defaultOpen = allExpanded || isFailed;
         const stepOpen = toggledKeys.has(activity.key) ? !defaultOpen : defaultOpen;
-        const copyPayload = errorText !== undefined ? `${fullBody}\n原因：${errorText}` : fullBody;
+        const copyPayload = (() => {
+          if (editDetail !== undefined) {
+            const editCopy = formatActivityEditCopy(editDetail);
+            if (editCopy.length > 0) return editCopy;
+          }
+          return errorText !== undefined ? `${fullBody}\n原因：${errorText}` : fullBody;
+        })();
         const relTime = formatCompactRelativeTime(activity.at, nowMs);
 
         return (
@@ -398,7 +423,8 @@ function ActivityStepList(props: {
                   styles.stepVerb,
                   {
                     color: isFailed ? colors.statusDanger : colors.foreground,
-                    fontSize: microFont,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
                   },
                 ]}
                 numberOfLines={1}
@@ -406,13 +432,29 @@ function ActivityStepList(props: {
                 {activityDisplayLabel(activity)}
               </Text>
               <Text
-                style={[styles.stepCompactSummary, { color: colors.foregroundMuted, fontSize: microFont }]}
+                style={[
+                  styles.stepCompactSummary,
+                  {
+                    color: colors.foregroundMuted,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
+                  },
+                ]}
                 numberOfLines={1}
               >
                 {compactSummary}
               </Text>
               {relTime.length > 0 ? (
-                <Text style={[styles.stepTime, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                <Text
+                  style={[
+                    styles.stepTime,
+                    {
+                      color: colors.foregroundMuted,
+                      fontSize: typography.sm,
+                      lineHeight: typography.smLineHeight,
+                    },
+                  ]}
+                >
                   {relTime}
                 </Text>
               ) : null}
@@ -420,16 +462,43 @@ function ActivityStepList(props: {
 
             {stepOpen ? (
               <View style={styles.stepDetailBody}>
-                <Text
-                  selectable
-                  style={[styles.stepFullText, { color: colors.foregroundMuted, fontSize: microFont }]}
-                >
-                  {fullBody}
-                </Text>
+                {editDetail !== undefined && !editDetail.missingContent ? (
+                  <EditDetailView
+                    detail={editDetail}
+                    colors={colors}
+                    typography={typography}
+                  />
+                ) : (
+                  <Text
+                    selectable
+                    style={[
+                      styles.stepFullText,
+                      {
+                        color: colors.foregroundMuted,
+                        fontSize: typography.content,
+                        lineHeight: typography.contentLineHeight,
+                      },
+                    ]}
+                  >
+                    {editDetail !== undefined
+                      ? `${fullBody}\n${activityEditMissingHint(editDetail)}`
+                      : fullBody}
+                  </Text>
+                )}
+                {editDetail !== undefined && !editDetail.missingContent ? (
+                  <EditDetailStats detail={editDetail} colors={colors} typography={typography} />
+                ) : null}
                 {errorText !== undefined ? (
                   <Text
                     selectable
-                    style={[styles.stepErrorText, { color: colors.statusDanger, fontSize: microFont }]}
+                    style={[
+                      styles.stepErrorText,
+                      {
+                        color: colors.statusDanger,
+                        fontSize: typography.sm,
+                        lineHeight: typography.smLineHeight,
+                      },
+                    ]}
                   >
                     原因：{errorText}
                   </Text>
@@ -445,7 +514,16 @@ function ActivityStepList(props: {
                     ]}
                   >
                     <Icon name="Copy" size={11} color={colors.foregroundMuted} />
-                    <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+                    <Text
+                      style={[
+                        styles.subtleActionText,
+                        {
+                          color: colors.foregroundMuted,
+                          fontSize: typography.sm,
+                          lineHeight: typography.smLineHeight,
+                        },
+                      ]}
+                    >
                       复制
                     </Text>
                   </Pressable>
@@ -471,7 +549,16 @@ function ActivityStepList(props: {
             size={11}
             color={colors.foregroundMuted}
           />
-          <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+          <Text
+            style={[
+              styles.subtleActionText,
+              {
+                color: colors.foregroundMuted,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
+          >
             {showAllSteps
               ? `收起为最近 ${INITIAL_VISIBLE_STEPS} 条`
               : `显示其余 ${remainingCount} 条`}
@@ -492,6 +579,101 @@ interface RowSummaryLine {
   copyLabel?: string;
   secondaryError?: string;
   kind?: "latestMessage";
+}
+
+function editLineStyle(
+  line: EditLine,
+  colors: PluginHostProps["theme"]["colors"],
+): { color: string } {
+  if (line.kind === "add") return { color: colors.statusSuccess };
+  if (line.kind === "remove") return { color: colors.statusDanger };
+  if (line.kind === "hunk") return { color: colors.accent };
+  if (line.kind === "meta") return { color: colors.foregroundMuted };
+  return { color: colors.foreground };
+}
+
+function EditDetailView(props: {
+  detail: ActivityEditDetail;
+  colors: PluginHostProps["theme"]["colors"];
+  typography: ActivityTypography;
+}) {
+  const { detail, colors, typography } = props;
+  return (
+    <View style={styles.editDetail}>
+      {detail.files.map((file, fileIndex) => (
+        <View key={`${file.filePath}:${fileIndex}`} style={styles.editFileBlock}>
+          <Text
+            selectable
+            style={[
+              styles.editFileHeader,
+              {
+                color: colors.foreground,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
+          >
+            {file.filePath}
+          </Text>
+          <Text
+            style={[
+              styles.editFileMeta,
+              {
+                color: colors.foregroundMuted,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
+          >
+            {formatFileChangeSummary(file)}
+          </Text>
+          <View style={styles.editDiffLines}>
+            {file.lines.map((line, lineIndex) => (
+              <Text
+                key={`${file.filePath}:${fileIndex}:${lineIndex}`}
+                selectable
+                style={[
+                  styles.editDiffLine,
+                  {
+                    ...editLineStyle(line, colors),
+                    fontSize: typography.code,
+                    lineHeight: typography.codeLineHeight,
+                    fontFamily: typography.monoFontFamily,
+                  },
+                ]}
+              >
+                {formatEditLine(line)}
+              </Text>
+            ))}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function EditDetailStats(props: {
+  detail: ActivityEditDetail;
+  colors: PluginHostProps["theme"]["colors"];
+  typography: ActivityTypography;
+}) {
+  const { detail, colors, typography } = props;
+  return (
+    <Text
+      selectable
+      style={[
+        styles.editFilePathText,
+        {
+          color: colors.foregroundMuted,
+          fontSize: typography.sm,
+          lineHeight: typography.smLineHeight,
+        },
+      ]}
+    >
+      {formatEditChangeSummary(detail)}
+      {detail.files.map((file) => `\n${file.filePath}`).join("")}
+    </Text>
+  );
 }
 
 function buildRowSummaryLine(
@@ -596,9 +778,7 @@ function SessionRow(props: {
   row: ActivityRow;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  baseFont: number;
-  smallFont: number;
-  microFont: number;
+  typography: ActivityTypography;
   inlineTicketRef?: string;
   workspace?: WorkspaceSummary | null;
   expanded: boolean;
@@ -612,9 +792,7 @@ function SessionRow(props: {
     row,
     nowMs,
     colors,
-    baseFont,
-    smallFont,
-    microFont,
+    typography,
     inlineTicketRef,
     workspace,
     expanded,
@@ -679,7 +857,14 @@ function SessionRow(props: {
         <StatusDot runState={row.runState} colors={colors} />
         <Text
           selectable
-          style={[styles.sessionTitle, { color: colors.foreground, fontSize: baseFont }]}
+          style={[
+            styles.sessionTitle,
+            {
+              color: colors.foreground,
+              fontSize: typography.base,
+              lineHeight: typography.baseLineHeight,
+            },
+          ]}
           numberOfLines={expanded ? undefined : 1}
         >
           {formatAgentTitle(row)}
@@ -693,7 +878,8 @@ function SessionRow(props: {
                   row.runState === "failed"
                     ? statusColor
                     : colors.foregroundMuted,
-                fontSize: microFont,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
               },
             ]}
           >
@@ -704,13 +890,29 @@ function SessionRow(props: {
 
       <View style={[styles.metaRow, styles.indented]}>
         <View style={[styles.roleChip, { backgroundColor: colors.surface1 }]}>
-          <Text style={[styles.roleChipText, { color: colors.foreground, fontSize: microFont }]}>
+          <Text
+            style={[
+              styles.roleChipText,
+              {
+                color: colors.foreground,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
+          >
             {roleLabel(row.role)}
           </Text>
         </View>
         <Text
           selectable
-          style={[styles.metaLine, { color: colors.foregroundMuted, fontSize: microFont }]}
+          style={[
+            styles.metaLine,
+            {
+              color: colors.foregroundMuted,
+              fontSize: typography.sm,
+              lineHeight: typography.smLineHeight,
+            },
+          ]}
           numberOfLines={1}
         >
           {metaParts.join(" · ")}
@@ -722,7 +924,7 @@ function SessionRow(props: {
           workspace={workspace}
           hostId={row.hostId}
           colors={colors}
-          smallFont={microFont}
+          typography={typography}
           indented
           onOpenWorkspace={props.onOpenWorkspace}
         />
@@ -742,7 +944,14 @@ function SessionRow(props: {
             ) : null}
             <Text
               selectable
-              style={[styles.summaryLineText, { color: summaryLine.textColor, fontSize: smallFont }]}
+              style={[
+                styles.summaryLineText,
+                {
+                  color: summaryLine.textColor,
+                  fontSize: typography.content,
+                  lineHeight: typography.contentLineHeight,
+                },
+              ]}
               numberOfLines={summaryMaxLines > 0 ? summaryMaxLines : undefined}
             >
               {summaryLine.text}
@@ -763,7 +972,16 @@ function SessionRow(props: {
                 size={11}
                 color={colors.foregroundMuted}
               />
-              <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+              <Text
+                style={[
+                  styles.subtleActionText,
+                  {
+                    color: colors.foregroundMuted,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
+                  },
+                ]}
+              >
                 {messageExpanded ? "收起正文" : "展开全文"}
               </Text>
             </Pressable>
@@ -774,7 +992,11 @@ function SessionRow(props: {
               style={[
                 styles.stepErrorText,
                 summaryLine.icon !== undefined ? styles.summarySubIndent : null,
-                { color: colors.statusDanger, fontSize: microFont },
+                {
+                  color: colors.statusDanger,
+                  fontSize: typography.sm,
+                  lineHeight: typography.smLineHeight,
+                },
               ]}
               numberOfLines={expanded ? undefined : 1}
             >
@@ -801,7 +1023,16 @@ function SessionRow(props: {
                 size={12}
                 color={colors.foregroundMuted}
               />
-              <Text style={[styles.stepsTriggerText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+              <Text
+                style={[
+                  styles.stepsTriggerText,
+                  {
+                    color: colors.foregroundMuted,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
+                  },
+                ]}
+              >
                 {row.recent.length} 步
               </Text>
             </Pressable>
@@ -811,7 +1042,8 @@ function SessionRow(props: {
               styles.countsText,
               {
                 color: row.counts.failed > 0 ? colors.statusDanger : colors.foregroundMuted,
-                fontSize: microFont,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
               },
             ]}
             numberOfLines={1}
@@ -827,7 +1059,7 @@ function SessionRow(props: {
               iconColor={allStepsExpanded ? colors.accent : colors.foregroundMuted}
               tooltip={allStepsExpanded ? "收起全部指令" : "展开全部指令"}
               colors={colors}
-              fontSize={microFont}
+              fontSize={typography.sm}
               onPress={toggleAllSteps}
             />
           ) : null}
@@ -837,7 +1069,7 @@ function SessionRow(props: {
               iconColor={colors.foregroundMuted}
               tooltip={`复制${summaryLine.copyLabel ?? "内容"}`}
               colors={colors}
-              fontSize={microFont}
+              fontSize={typography.sm}
               onPress={() => onCopy(summaryLine.copyPayload ?? "", summaryLine.copyLabel)}
             />
           ) : null}
@@ -846,7 +1078,7 @@ function SessionRow(props: {
             iconColor={colors.foregroundMuted}
             tooltip="侧边栏预览"
             colors={colors}
-            fontSize={microFont}
+            fontSize={typography.sm}
             onPress={() => props.onPreview(row)}
           />
           {row.runState === "waiting_permission" ? (
@@ -859,7 +1091,16 @@ function SessionRow(props: {
                 pressed ? { backgroundColor: colors.surface1 } : null,
               ]}
             >
-              <Text style={[styles.urgentActionText, { color: colors.statusWarning, fontSize: microFont }]}>
+              <Text
+                style={[
+                  styles.urgentActionText,
+                  {
+                    color: colors.statusWarning,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
+                  },
+                ]}
+              >
                 {formatRowActionText(row)}
               </Text>
               <Icon name="ArrowUpRight" size={12} color={colors.statusWarning} />
@@ -870,7 +1111,7 @@ function SessionRow(props: {
               iconColor={colors.foregroundMuted}
               tooltip="在新标签打开"
               colors={colors}
-              fontSize={microFont}
+              fontSize={typography.sm}
               onPress={() => props.onOpen(row.sessionRef, row.hostId)}
             />
           )}
@@ -882,8 +1123,7 @@ function SessionRow(props: {
           activities={row.recent}
           nowMs={nowMs}
           colors={colors}
-          smallFont={smallFont}
-          microFont={microFont}
+          typography={typography}
           allExpanded={allStepsExpanded}
           expandAllGeneration={expandAllGeneration}
           onCopy={onCopy}
@@ -899,9 +1139,7 @@ function TicketGroupSection(props: {
   hostId: string;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  baseFont: number;
-  smallFont: number;
-  microFont: number;
+  typography: ActivityTypography;
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?(): void;
@@ -912,7 +1150,7 @@ function TicketGroupSection(props: {
   onOpenWorkspace?(workspaceId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
 }) {
-  const { group, currentWorkspaceId, hostId, colors, baseFont, smallFont, microFont } = props;
+  const { group, currentWorkspaceId, hostId, colors, typography } = props;
   const [showInactiveInActiveGroup, setShowInactiveInActiveGroup] = useState(false);
   const workspace = group.workspace;
   const showWorkspace = shouldShowGroupWorkspace(workspace, currentWorkspaceId);
@@ -930,9 +1168,7 @@ function TicketGroupSection(props: {
         row={visibleRows[0]}
         nowMs={props.nowMs}
         colors={colors}
-        baseFont={baseFont}
-        smallFont={smallFont}
-        microFont={microFont}
+        typography={typography}
         inlineTicketRef={group.ticketRef}
         workspace={showWorkspace ? workspace : null}
         expanded={props.expandedStepIds.has(visibleRows[0].sessionRef)}
@@ -954,17 +1190,17 @@ function TicketGroupSection(props: {
       />
       <Text
         selectable={!props.collapsible}
-        style={[styles.groupTitle, { color: colors.foreground, fontSize: smallFont }]}
+        style={[styles.groupTitle, { color: colors.foreground, fontSize: typography.base, lineHeight: typography.baseLineHeight }]}
         numberOfLines={1}
       >
         {group.ticketRef}
       </Text>
       {failedCount > 0 ? (
-        <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: microFont }]}>
+        <Text style={[styles.rightMeta, { color: colors.statusDanger, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
           {failedCount} 失败
         </Text>
       ) : null}
-      <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: microFont }]}>
+      <Text style={[styles.groupCount, { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
         {group.rows.length}
       </Text>
     </View>
@@ -988,7 +1224,7 @@ function TicketGroupSection(props: {
               workspace={workspace}
               hostId={hostId}
               colors={colors}
-              smallFont={microFont}
+              typography={typography}
               indented
             />
           ) : null}
@@ -1001,7 +1237,7 @@ function TicketGroupSection(props: {
               workspace={workspace}
               hostId={hostId}
               colors={colors}
-              smallFont={microFont}
+              typography={typography}
               indented
               onOpenWorkspace={props.onOpenWorkspace}
             />
@@ -1017,9 +1253,7 @@ function TicketGroupSection(props: {
               row={row}
               nowMs={props.nowMs}
               colors={colors}
-              baseFont={baseFont}
-              smallFont={smallFont}
-              microFont={microFont}
+              typography={typography}
               expanded={props.expandedStepIds.has(row.sessionRef)}
               onToggleExpand={props.onToggleStepExpand}
               onPreview={props.onPreview}
@@ -1042,7 +1276,16 @@ function TicketGroupSection(props: {
                 size={11}
                 color={colors.foregroundMuted}
               />
-              <Text style={[styles.subtleActionText, { color: colors.foregroundMuted, fontSize: microFont }]}>
+              <Text
+                style={[
+                  styles.subtleActionText,
+                  {
+                    color: colors.foregroundMuted,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
+                  },
+                ]}
+              >
                 {showInactiveInActiveGroup
                   ? `收起历史会话（${inactiveRows.length}）`
                   : `其余会话（${inactiveRows.length}）`}
@@ -1061,9 +1304,7 @@ function OtherLeadExpandedBody(props: {
   hostId: string;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  baseFont: number;
-  smallFont: number;
-  microFont: number;
+  typography: ActivityTypography;
   expandedStepIds: ReadonlySet<string>;
   onToggleStepExpand(agentId: string): void;
   onPreview(row: ActivityRow): void;
@@ -1087,7 +1328,17 @@ function OtherLeadExpandedBody(props: {
 
   if (groups.length === 0) {
     return (
-      <Text style={[styles.mutedHint, styles.indented, { color: props.colors.foregroundMuted, fontSize: props.microFont }]}>
+      <Text
+        style={[
+          styles.mutedHint,
+          styles.indented,
+          {
+            color: props.colors.foregroundMuted,
+            fontSize: props.typography.sm,
+            lineHeight: props.typography.smLineHeight,
+          },
+        ]}
+      >
         正在加载…
       </Text>
     );
@@ -1102,9 +1353,7 @@ function OtherLeadExpandedBody(props: {
           hostId={props.hostId}
           nowMs={props.nowMs}
           colors={props.colors}
-          baseFont={props.baseFont}
-          smallFont={props.smallFont}
-          microFont={props.microFont}
+          typography={props.typography}
           collapsible
           collapsed={!expandedTickets.has(group.ticketRef) && !isActiveRunState(group.runState)}
           onToggleCollapse={() => toggleTicket(group.ticketRef)}
@@ -1127,9 +1376,9 @@ function SectionDisclosure(props: {
   open: boolean;
   onPress(): void;
   colors: PluginHostProps["theme"]["colors"];
-  microFont: number;
+  typography: ActivityTypography;
 }) {
-  const { colors, open, label, trailingText, trailingColor, microFont } = props;
+  const { colors, open, label, trailingText, trailingColor, typography } = props;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1141,14 +1390,28 @@ function SectionDisclosure(props: {
       ]}
     >
       <Icon name={open ? "ChevronDown" : "ChevronRight"} size={12} color={colors.foregroundMuted} />
-      <Text style={[styles.sectionDisclosureTitle, { color: colors.foregroundMuted, fontSize: microFont }]} numberOfLines={1}>
+      <Text
+        style={[
+          styles.sectionDisclosureTitle,
+          {
+            color: colors.foregroundMuted,
+            fontSize: typography.sm,
+            lineHeight: typography.smLineHeight,
+          },
+        ]}
+        numberOfLines={1}
+      >
         {label}
       </Text>
       {trailingText !== undefined ? (
         <Text
           style={[
             styles.rightMeta,
-            { color: trailingColor ?? colors.foregroundMuted, fontSize: microFont },
+            {
+              color: trailingColor ?? colors.foregroundMuted,
+              fontSize: typography.sm,
+              lineHeight: typography.smLineHeight,
+            },
           ]}
         >
           {trailingText}
@@ -1162,14 +1425,12 @@ function ActivityPreview(props: {
   row: ActivityRow;
   nowMs: number;
   colors: PluginHostProps["theme"]["colors"];
-  baseFont: number;
-  smallFont: number;
-  microFont: number;
+  typography: ActivityTypography;
   onBack(): void;
   onOpen(agentId: string, hostId: string): void;
   onCopy(text: string, label?: string): void;
 }) {
-  const { row, nowMs, colors, baseFont, smallFont, microFont, onBack, onOpen, onCopy } = props;
+  const { row, nowMs, colors, typography, onBack, onOpen, onCopy } = props;
   const canEmbedChat = typeof AgentChat === "function";
 
   return (
@@ -1183,19 +1444,33 @@ function ActivityPreview(props: {
           tooltipAlign="left"
           tooltipPosition="bottom"
           colors={colors}
-          fontSize={microFont}
+          fontSize={typography.sm}
           onPress={onBack}
         />
 
         <View style={styles.previewTitleGroup}>
           <Text
-            style={[styles.sessionTitle, { color: colors.foreground, fontSize: baseFont }]}
+            style={[
+              styles.sessionTitle,
+              {
+                color: colors.foreground,
+                fontSize: typography.base,
+                lineHeight: typography.baseLineHeight,
+              },
+            ]}
             numberOfLines={1}
           >
             {formatAgentTitle(row)}
           </Text>
           <Text
-            style={[styles.metaLine, { color: colors.foregroundMuted, fontSize: microFont }]}
+            style={[
+              styles.metaLine,
+              {
+                color: colors.foregroundMuted,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
             numberOfLines={1}
           >
             {roleLabel(row.role)} · {row.ticketRef} · {row.modelLabel}
@@ -1210,7 +1485,7 @@ function ActivityPreview(props: {
           tooltipAlign="right"
           tooltipPosition="bottom"
           colors={colors}
-          fontSize={microFont}
+          fontSize={typography.sm}
           onPress={() => onOpen(row.sessionRef, row.hostId)}
         />
       </View>
@@ -1223,10 +1498,29 @@ function ActivityPreview(props: {
         <ScrollView style={styles.page} contentContainerStyle={styles.fallbackContent}>
           {row.latestMessage !== undefined ? (
             <View style={styles.fallbackMessage}>
-              <Text style={[styles.mutedHint, { color: colors.foregroundMuted, fontSize: microFont }]}>
+              <Text
+                style={[
+                  styles.mutedHint,
+                  {
+                    color: colors.foregroundMuted,
+                    fontSize: typography.sm,
+                    lineHeight: typography.smLineHeight,
+                  },
+                ]}
+              >
                 最近回复
               </Text>
-              <Text selectable style={[styles.summaryLineText, { color: colors.foreground, fontSize: smallFont }]}>
+              <Text
+                selectable
+                style={[
+                  styles.summaryLineText,
+                  {
+                    color: colors.foreground,
+                    fontSize: typography.content,
+                    lineHeight: typography.contentLineHeight,
+                  },
+                ]}
+              >
                 {row.latestMessage}
               </Text>
             </View>
@@ -1235,8 +1529,7 @@ function ActivityPreview(props: {
             activities={row.recent}
             nowMs={nowMs}
             colors={colors}
-            smallFont={smallFont}
-            microFont={microFont}
+            typography={typography}
             allExpanded={false}
             expandAllGeneration={0}
             onCopy={onCopy}
@@ -1249,10 +1542,7 @@ function ActivityPreview(props: {
 
 export function ActivityView(props: ActivityViewProps) {
   const colors = props.theme.colors;
-  const baseFont = props.theme.fontSize?.sm ?? 13;
-  const smallFont = Math.max(11, baseFont - 1);
-  const microFont = Math.max(10, baseFont - 2);
-  const titleFont = props.theme.fontSize?.base ?? 14;
+  const typography = resolveActivityTypography(props.theme, props.layout.platform);
   const horizontalPadding = props.layout.compact ? 12 : 16;
   const copy = useCopyAction();
 
@@ -1369,9 +1659,7 @@ export function ActivityView(props: ActivityViewProps) {
         row={livePreviewRow}
         nowMs={nowMs}
         colors={colors}
-        baseFont={baseFont}
-        smallFont={smallFont}
-        microFont={microFont}
+        typography={typography}
         onBack={() => setPreviewRow(null)}
         onOpen={props.openAgent}
         onCopy={copy}
@@ -1388,21 +1676,37 @@ export function ActivityView(props: ActivityViewProps) {
     >
       <View style={[styles.panelHeader, { paddingHorizontal: horizontalPadding }]}>
         <View style={styles.listTitleRow}>
-          <Text style={[styles.title, { color: colors.foreground, fontSize: titleFont }]}>
+          <Text
+            style={[
+              styles.title,
+              {
+                color: colors.foreground,
+                fontSize: typography.base,
+                lineHeight: typography.baseLineHeight,
+              },
+            ]}
+          >
             Fusion 协作
           </Text>
-          <HeaderStatusBadge summary={summary} colors={colors} smallFont={microFont} />
+          <HeaderStatusBadge summary={summary} colors={colors} typography={typography} />
         </View>
         {leadHeading ? (
           <Text
-            style={[styles.leadSubtitle, { color: colors.foregroundMuted, fontSize: microFont }]}
+            style={[
+              styles.leadSubtitle,
+              {
+                color: colors.foregroundMuted,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
             numberOfLines={1}
           >
             {leadHeading}
           </Text>
         ) : null}
         {snapshot.connection === "interrupted" ? (
-          <Text style={[styles.mutedHint, { color: colors.statusWarning, fontSize: microFont }]}>
+          <Text style={[styles.mutedHint, { color: colors.statusWarning, fontSize: typography.sm, lineHeight: typography.smLineHeight }]}>
             连接已中断，当前展示最后一次同步快照
           </Text>
         ) : null}
@@ -1422,9 +1726,7 @@ export function ActivityView(props: ActivityViewProps) {
                   hostId={props.host.id}
                   nowMs={nowMs}
                   colors={colors}
-                  baseFont={baseFont}
-                  smallFont={smallFont}
-                  microFont={microFont}
+                  typography={typography}
                   expandedStepIds={expandedStepIds}
                   onToggleStepExpand={toggleStepExpand}
                   onPreview={setPreviewRow}
@@ -1438,7 +1740,16 @@ export function ActivityView(props: ActivityViewProps) {
         </View>
       ) : (
         <View style={[styles.emptyState, { paddingHorizontal: horizontalPadding }]}>
-          <Text style={[styles.mutedHint, { color: colors.foregroundMuted, fontSize: smallFont }]}>
+          <Text
+            style={[
+              styles.mutedHint,
+              {
+                color: colors.foregroundMuted,
+                fontSize: typography.sm,
+                lineHeight: typography.smLineHeight,
+              },
+            ]}
+          >
             {historicalGroups.length > 0
               ? "当前暂无运行中的协作任务"
               : "当前会话暂无协作委派子会话"}
@@ -1461,7 +1772,7 @@ export function ActivityView(props: ActivityViewProps) {
               open={historyOpen}
               onPress={toggleHistory}
               colors={colors}
-              microFont={microFont}
+              typography={typography}
             />
             {historyOpen ? (
               <View style={styles.disclosureBody}>
@@ -1475,9 +1786,7 @@ export function ActivityView(props: ActivityViewProps) {
                         hostId={props.host.id}
                         nowMs={nowMs}
                         colors={colors}
-                        baseFont={baseFont}
-                        smallFont={smallFont}
-                        microFont={microFont}
+                        typography={typography}
                         collapsible
                         collapsed={!expandedHistoryTickets.includes(group.ticketRef)}
                         onToggleCollapse={() => toggleHistoryTicket(group.ticketRef)}
@@ -1512,7 +1821,7 @@ export function ActivityView(props: ActivityViewProps) {
               open={otherLeadsOpen}
               onPress={toggleOtherLeads}
               colors={colors}
-              microFont={microFont}
+              typography={typography}
             />
             {otherLeadsOpen ? (
               <View style={styles.disclosureBody}>
@@ -1544,7 +1853,14 @@ export function ActivityView(props: ActivityViewProps) {
                             color={colors.foregroundMuted}
                           />
                           <Text
-                            style={[styles.groupTitle, { color: colors.foreground, fontSize: smallFont }]}
+                            style={[
+                              styles.groupTitle,
+                              {
+                                color: colors.foreground,
+                                fontSize: typography.base,
+                                lineHeight: typography.baseLineHeight,
+                              },
+                            ]}
                             numberOfLines={1}
                           >
                             {lead.title}
@@ -1559,7 +1875,8 @@ export function ActivityView(props: ActivityViewProps) {
                                     : lead.running > 0
                                       ? colors.accent
                                       : colors.foregroundMuted,
-                                fontSize: microFont,
+                                fontSize: typography.sm,
+                                lineHeight: typography.smLineHeight,
                               },
                             ]}
                           >
@@ -1572,7 +1889,7 @@ export function ActivityView(props: ActivityViewProps) {
                           iconColor={colors.foregroundMuted}
                           tooltip="切换到该主会话"
                           colors={colors}
-                          fontSize={microFont}
+                          fontSize={typography.sm}
                           onPress={() => props.openAgent(lead.leadAgentId, props.host.id)}
                         />
                       </View>
@@ -1583,9 +1900,7 @@ export function ActivityView(props: ActivityViewProps) {
                           hostId={props.host.id}
                           nowMs={nowMs}
                           colors={colors}
-                          baseFont={baseFont}
-                          smallFont={smallFont}
-                          microFont={microFont}
+                          typography={typography}
                           expandedStepIds={expandedStepIds}
                           onToggleStepExpand={toggleStepExpand}
                           onPreview={setPreviewRow}
@@ -1604,7 +1919,16 @@ export function ActivityView(props: ActivityViewProps) {
       ) : null}
 
       <View style={[styles.footnoteWrap, { paddingHorizontal: horizontalPadding }]}>
-        <Text style={[styles.footnote, { color: colors.foregroundMuted, fontSize: microFont }]}>
+        <Text
+          style={[
+            styles.footnote,
+            {
+              color: colors.foregroundMuted,
+              fontSize: typography.sm,
+              lineHeight: typography.smLineHeight,
+            },
+          ]}
+        >
           {groups.length} 工单 · {snapshot.rows.length} 会话 · 更新于{" "}
           {formatRelativeTime(snapshot.observedAt, nowMs)}
         </Text>
@@ -1930,6 +2254,28 @@ const styles = StyleSheet.create({
     paddingLeft: 11,
     paddingBottom: 4,
     gap: 3,
+  },
+  editDetail: { gap: 6 },
+  editFileBlock: {
+    gap: 3,
+    backgroundColor: "rgba(127,127,127,0.08)",
+    borderRadius: 6,
+    padding: 8,
+  },
+  editFileHeader: {
+    fontWeight: "600",
+  },
+  editFileMeta: {
+    fontWeight: "500",
+    opacity: 0.72,
+  },
+  editDiffLines: { gap: 1 },
+  editDiffLine: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  editFilePathText: {
+    opacity: 0.7,
   },
   stepFullText: {
     lineHeight: 16,
