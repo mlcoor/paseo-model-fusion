@@ -10,10 +10,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   assertSessionCleanupSafe,
-  deleteMergedBranch,
-  findWorktreeByDirectory,
   inspectWorktreeForCleanup,
-  readWorktreeEntries,
 } from "./cleanup.ts";
 import { deleteFusionRecordAfterCleanup, markCleaned } from "./ticket-state.ts";
 import {
@@ -51,7 +48,6 @@ interface CleanupChecks {
   noActiveRuns: boolean;
   noBusyAgents: boolean;
   branch: string;
-  mergedInto: string;
   clean: true;
 }
 
@@ -60,10 +56,8 @@ interface CleanupCompletion {
   workspaceId: string;
   branch: string;
   directory: string;
-  targetBranch: string;
   dryRun: false;
   checks: CleanupChecks;
-  branchDeleted: boolean;
   warnings: string[];
 }
 
@@ -270,7 +264,7 @@ async function cleanupSharedSessions(
     assertSessionCleanupSafe(ticket.ticketId, context.agent.id, session, agent);
     pending.push(session.agentId);
   }
-  const result = { ticketId: ticket.ticketId, dryRun, sessionsOnly: true, agentIds: pending, branchDeleted: false };
+  const result = { ticketId: ticket.ticketId, dryRun, sessionsOnly: true, agentIds: pending };
   if (dryRun) return { text: JSON.stringify(result) };
   for (const id of pending) await context.paseo.agents.ref(id).archive();
   await markCleaned(deps.stateStore, ticket.ticketId);
@@ -286,7 +280,6 @@ async function completeFusionOnlyCleanup(input: {
   ticket: TicketRecord;
   dryRun: boolean;
 }): Promise<AgentToolResult> {
-  const hadBranch = Object.values(input.ticket.sessions).some((session) => session.role === "impl");
   if (input.dryRun) {
     return {
       text: JSON.stringify({
@@ -294,18 +287,15 @@ async function completeFusionOnlyCleanup(input: {
         workspaceId: input.ticket.workspaceId ?? "(cleaned)",
         branch: input.ticket.branchName ?? "(unknown)",
         directory: "(cleaned)",
-        targetBranch: "(cleaned)",
-        dryRun: true,
+            dryRun: true,
         checks: {
           ticketExists: true,
           workspaceIdPresent: false,
           noActiveRuns: true,
           noBusyAgents: true,
           branch: input.ticket.branchName ?? "(unknown)",
-          mergedInto: "(cleaned)",
           clean: true,
         },
-        branchDeleted: hadBranch,
         warnings: ["工单资源已回收，本次仅检查，未删除协作记录"],
         retry: "fusion_only",
         collaborationDeleted: false,
@@ -317,7 +307,6 @@ async function completeFusionOnlyCleanup(input: {
     workspaceId: input.ticket.workspaceId ?? "(cleaned)",
     branch: input.ticket.branchName ?? "(unknown)",
     directory: "(cleaned)",
-    targetBranch: "(cleaned)",
     dryRun: false,
     checks: {
       ticketExists: true,
@@ -325,10 +314,8 @@ async function completeFusionOnlyCleanup(input: {
       noActiveRuns: true,
       noBusyAgents: true,
       branch: input.ticket.branchName ?? "(unknown)",
-      mergedInto: "(cleaned)",
       clean: true,
     },
-    branchDeleted: hadBranch,
     warnings: ["工单资源已回收，本次仅删除协作记录"],
   };
   const fusion = await deleteFusionRecordAfterCleanup({
@@ -988,18 +975,13 @@ export function createRouterTools(
   const routeCleanupTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.cleanup,
     title: "Cleanup ticket",
-    description: "Only call when the user explicitly asks to clean up a ticket. Archive only the ticket sessions in a shared workspace (no targetBranch needed), or archive the clean merged worktree and delete its branch (requires targetBranch).",
+    description: "Only call when the user explicitly asks to clean up a ticket. Archive only the ticket sessions in a shared workspace, or archive the clean independent worktree. Branches are retained.",
     input: z.object({
       ticketId: ticketIdSchema,
-      targetBranch: z
-        .string()
-        .min(1)
-        .optional()
-        .describe("Merge target ref such as main, refs/heads/main, or origin/main; required for independent worktrees and omitted for shared workspace tickets."),
       dryRun: z
         .boolean()
         .default(false)
-        .describe("Run all checks without archiving the workspace or deleting the branch."),
+        .describe("Run all checks without archiving the workspace."),
     }),
     execute: async (input, context) => {
       deps.paseoAccessor.set(context.paseo);
@@ -1030,10 +1012,6 @@ export function createRouterTools(
           if (workspaceId === undefined) {
             return cleanupSharedSessions(ticket, context, deps, input.dryRun);
           }
-          const targetBranch = input.targetBranch;
-          if (targetBranch === undefined) {
-            throw new Error("独立工作区回收需提供 targetBranch（如 main、refs/heads/main 或 origin/main）");
-          }
           const activeAgents = await context.paseo.agents.list({
             scope: "active",
             includeBackground: true,
@@ -1060,14 +1038,13 @@ export function createRouterTools(
             workspaceId,
             context,
           );
-          const inspection = await inspectWorktreeForCleanup(directory, targetBranch);
+          const inspection = await inspectWorktreeForCleanup(directory);
           const checks = {
             ticketExists: true,
             workspaceIdPresent: true,
             noActiveRuns: true,
             noBusyAgents: true,
             branch: inspection.branch,
-            mergedInto: targetBranch,
             clean: true,
           };
           if (input.dryRun) {
@@ -1077,11 +1054,9 @@ export function createRouterTools(
                 workspaceId,
                 branch: inspection.branch,
                 directory,
-                targetBranch,
                 dryRun: true,
                 checks,
                 ...(sharedSessionIds.length > 0 ? { sharedSessionIds } : {}),
-                branchDeleted: false,
                 warnings: [],
               }),
             };
@@ -1094,30 +1069,7 @@ export function createRouterTools(
           if (archiveResult.error) {
             throw new Error(`归档工作区 ${workspaceId} 失败：${archiveResult.error}`);
           }
-          const entries = await readWorktreeEntries(inspection.commonRepoDir);
-          if (findWorktreeByDirectory(entries, directory) !== undefined) {
-            throw new Error(`归档后目录仍存在于 worktree 列表：${directory}，已中止且未强制删除`);
-          }
-          const branchResult = await deleteMergedBranch(
-            inspection.commonRepoDir,
-            inspection.branch,
-          );
-          const warnings = branchResult.warning !== undefined ? [branchResult.warning] : [];
-          if (!branchResult.deleted) {
-            const pending = {
-              ticketId: input.ticketId, removed: false, skipReason: "resource_busy" as const,
-              skipDetail: branchResult.warning ?? "分支未删除",
-              remaining: [`分支 ${inspection.branch}`, "协作记录"], warnings,
-            };
-            await deps.stateStore.update((state) => {
-              const current = state.tickets[input.ticketId];
-              current.branchName = inspection.branch;
-              current.baseBranch = targetBranch;
-              current.cleanupRepoDir = inspection.commonRepoDir;
-              current.cleanupPending = pending;
-            });
-            return { isError: true, text: JSON.stringify({ ...pending, partialSuccess: true, retry: "面板重试清理" }) };
-          }
+          const warnings: string[] = [];
           const cleanedTicket = await markCleaned(deps.stateStore, input.ticketId);
           const fusion = await deleteFusionRecordAfterCleanup({
             fusionService: deps.fusionService,
@@ -1128,10 +1080,8 @@ export function createRouterTools(
             workspaceId,
             branch: inspection.branch,
             directory,
-            targetBranch,
             dryRun: false,
             checks,
-            branchDeleted: branchResult.deleted,
             warnings,
             partialSuccess: fusion.kind === "failed",
             retry: fusion.kind === "failed" ? "fusion_only" : "none",

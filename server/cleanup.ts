@@ -33,10 +33,6 @@ export interface CleanupInspection {
   status: string;
 }
 
-export interface BranchDeleteResult {
-  deleted: boolean;
-  warning?: string;
-}
 
 function commandErrorMessage(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -125,27 +121,6 @@ export async function readCurrentBranch(
   return branch;
 }
 
-export async function assertBranchMerged(
-  directory: string,
-  branch: string,
-  targetBranch: string,
-  runner: GitRunner = execCommand,
-): Promise<void> {
-  if (targetBranch.startsWith("-")) {
-    throw new Error(`非法目标分支 ref：${targetBranch}`);
-  }
-  const result = await runGit(runner, [
-    "-C",
-    directory,
-    "merge-base",
-    "--is-ancestor",
-    `refs/heads/${branch}`,
-    targetBranch,
-  ]);
-  if (result.ok) return;
-  throw new Error(`分支 ${branch} 尚未合入 ${targetBranch}（${result.message}）`);
-}
-
 export async function readWorkingTreeStatus(
   directory: string,
   runner: GitRunner = execCommand,
@@ -182,49 +157,34 @@ export async function readWorktreeEntries(
   return parseWorktreeListPorcelain(result.stdout);
 }
 
-export async function deleteBranch(
-  repoDir: string,
-  branch: string,
-  force: boolean,
+export async function assertIndependentWorktree(
+  commonRepoDir: string,
+  directory: string,
   runner: GitRunner = execCommand,
-): Promise<BranchDeleteResult> {
-  if (force) {
-    const exists = await runGit(runner, [
-      "-C",
-      repoDir,
-      "show-ref",
-      "--verify",
-      "--quiet",
-      `refs/heads/${branch}`,
-    ]);
-    if (!exists.ok) return { deleted: true };
+): Promise<void> {
+  void runner;
+  if (resolve(directory) === resolve(commonRepoDir)) {
+    throw new Error(`拒绝回收主仓库根目录：${directory}，仅允许回收独立 worktree`);
   }
-  const flag = force ? "-D" : "-d";
-  const result = await runGit(runner, ["-C", repoDir, "branch", flag, "--", branch]);
-  if (result.ok) return { deleted: true };
-  return { deleted: false, warning: `分支 ${branch} 未删除：${result.message}` };
+}
+
+export async function assertBranchMerged(
+  directory: string,
+  branch: string,
+  targetBranch: string,
+  runner: GitRunner = execCommand,
+): Promise<void> {
+  const result = await runGit(runner, ["-C", directory, "merge-base", "--is-ancestor", `refs/heads/${branch}`, targetBranch]);
+  if (!result.ok) throw new Error(`分支 ${branch} 尚未合入 ${targetBranch}（${result.message}）`);
 }
 
 export async function deleteMergedBranch(
   repoDir: string,
   branch: string,
   runner: GitRunner = execCommand,
-): Promise<BranchDeleteResult> {
-  return deleteBranch(repoDir, branch, false, runner);
-}
-
-async function assertIndependentWorktree(
-  commonRepoDir: string,
-  directory: string,
-  runner: GitRunner,
-): Promise<void> {
-  if (resolve(directory) === resolve(commonRepoDir)) {
-    throw new Error(`拒绝回收主仓库根目录：${directory}，仅允许回收独立 worktree`);
-  }
-  const entries = await readWorktreeEntries(commonRepoDir, runner);
-  if (findWorktreeByDirectory(entries, directory) === undefined) {
-    throw new Error(`目录不在 worktree 列表中：${directory}`);
-  }
+): Promise<{ deleted: boolean; warning?: string }> {
+  const result = await runGit(runner, ["-C", repoDir, "branch", "-d", "--", branch]);
+  return result.ok ? { deleted: true } : { deleted: false, warning: `分支 ${branch} 未删除：${result.message}` };
 }
 
 export async function cleanWorktreeForForceArchive(
@@ -274,16 +234,16 @@ export async function forceRemoveWorktree(
 
 export async function inspectWorktreeForCleanup(
   directory: string,
-  targetBranch: string,
+  _targetBranchOrRunner?: string | GitRunner,
   runner: GitRunner = execCommand,
 ): Promise<CleanupInspection> {
-  const commonRepoDir = await readCommonRepoDir(directory, runner);
+  const gitRunner = typeof _targetBranchOrRunner === "function" ? _targetBranchOrRunner : runner;
+  const commonRepoDir = await readCommonRepoDir(directory, gitRunner);
   if (resolve(directory) === resolve(commonRepoDir)) {
     throw new Error(`拒绝回收主仓库根目录：${directory}，仅允许回收独立 worktree`);
   }
-  const branch = await readCurrentBranch(directory, runner);
-  await assertBranchMerged(directory, branch, targetBranch, runner);
-  const status = await readWorkingTreeStatus(directory, runner);
+  const branch = await readCurrentBranch(directory, gitRunner);
+  const status = await readWorkingTreeStatus(directory, gitRunner);
   if (status !== "") {
     throw new Error(`工作区不干净，存在未提交或未跟踪文件：\n${status}`);
   }

@@ -1,9 +1,7 @@
 import { execCommand, type AgentToolContext } from "@getpaseo/plugin/server";
 import {
-  assertBranchMerged,
   assertSessionCleanupSafe,
   cleanWorktreeForForceArchive,
-  deleteBranch,
   findWorktreeByDirectory,
   forceRemoveWorktree,
   inspectWorktreeForCleanup,
@@ -198,6 +196,7 @@ export async function inspectBranchOnly(
   force = false,
   locale: AppLocale = "zh-CN",
 ): Promise<BranchOnlyTarget | SkipTarget> {
+  void force;
   if (!ticket.cleanupPending) {
     return {
       kind: "skip",
@@ -227,9 +226,6 @@ export async function inspectBranchOnly(
     };
   }
   try {
-    if (!force) {
-      await assertBranchMerged(ticket.cleanupRepoDir, ticket.branchName, baseBranch);
-    }
     const commonRepoDir = await readCommonRepoDir(ticket.cleanupRepoDir);
     return {
       kind: "branch-only",
@@ -280,21 +276,14 @@ async function inspectTarget(
       ),
     };
   }
-  const targetBaseBranch = context.baseBranch ?? ticket.baseBranch;
-  if (!targetBaseBranch || targetBaseBranch === "HEAD") {
-    return {
-      kind: "skip",
-      reason: "unknown_target",
-      detail: text(locale, "缺少记录的基线分支", "Missing recorded base branch"),
-    };
-  }
+  const targetBaseBranch = context.baseBranch ?? ticket.baseBranch ?? "";
   if (context.directory === undefined) {
     return inspectBranchOnly(ticket, targetBaseBranch, force, locale);
   }
   try {
     const inspection = force
       ? await inspectWorktreeForForceCleanup(context.directory, ticket.branchName)
-      : await inspectWorktreeForCleanup(context.directory, targetBaseBranch);
+      : await inspectWorktreeForCleanup(context.directory);
     if (ticket.branchName && ticket.branchName !== inspection.branch) {
       return {
         kind: "skip",
@@ -628,23 +617,6 @@ async function executeWorktreeCleanup(
   if (inspected.kind === "worktree") {
     const failure = await archiveWorkspace(deps, ticket, inspected, force, locale);
     if (failure) return failure;
-  }
-  if (!force) {
-    await assertBranchMerged(inspected.commonRepoDir, inspected.branch, inspected.baseBranch);
-  }
-  const branchResult = await deleteBranch(inspected.commonRepoDir, inspected.branch, force);
-  if (!branchResult.deleted && branchResult.warning !== undefined) warnings.push(branchResult.warning);
-  if (!branchResult.deleted) {
-    return {
-      ticketId: ticket.ticketId,
-      removed: false,
-      skipReason: "resource_busy",
-      skipDetail:
-        branchResult.warning ??
-        text(locale, `分支 ${inspected.branch} 未删除`, `Branch ${inspected.branch} was not deleted`),
-      remaining: await remainingResources(deps, ticket, locale),
-      warnings,
-    };
   }
   return finishTicket(deps, ticket, warnings, locale);
 }

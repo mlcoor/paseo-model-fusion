@@ -215,7 +215,7 @@ const en = {
     batchDone: "Cleaned up {{count}} ticket(s)",
     forceModalTitle: "Confirm Force Cleanup",
     forceWarning:
-      "Force cleanup permanently discards uncommitted or untracked files in this worktree and force-deletes the local branch even if unmerged. This cannot be undone.",
+      "Force cleanup permanently discards uncommitted or untracked files in this worktree. The local branch is retained.",
     forceConfirmAria: "Confirm force cleanup",
     forceConfirmButton: "Force Clean",
     forceCleaning: "Force cleaning...",
@@ -435,7 +435,7 @@ const zh = {
     batchDone: "已清理 {{count}} 张工单",
     forceModalTitle: "确认强制清理工单",
     forceWarning:
-      "强制清理会永久丢弃该 worktree 中未提交或未跟踪的文件，并强制删除未合入的本地分支，无法撤销。",
+      "强制清理会永久丢弃该 worktree 中未提交或未跟踪的文件，本地分支会保留。",
     forceConfirmAria: "确认强制清理",
     forceConfirmButton: "强制清理",
     forceCleaning: "强制清理中…",
