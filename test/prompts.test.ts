@@ -48,28 +48,24 @@ describe("buildDelegatedPrompt", () => {
     );
   });
 
-  it("includes startup deferred-tool discovery and event-driven upward reporting rules without fallback disclaimers", () => {
+  it("includes event-driven upward reporting rules without startup tool search or fallback disclaimers", () => {
     const zh = buildDelegatedPrompt({ ...baseInput, role: "impl" }, "zh-CN");
-    assert.match(zh, /开始任务时确认 fusion_report 和 fusion_ask_lead 是否可用/);
-    assert.match(zh, /通过 tool_search 加载 mcp__paseo 下的这两个工具/);
     assert.match(zh, /低频、事件驱动协作/);
     assert.match(zh, /常规完工走终稿自动转发/);
     assert.match(zh, /关键假设被证伪/);
     assert.match(zh, /fusion_report\(objection\)/);
     assert.match(zh, /fusion_ask_lead/);
     assert.match(zh, /主控事前授权不免除新证据出现后的上行义务/);
-    assert.doesNotMatch(zh, /工具不可用/);
+    assert.doesNotMatch(zh, /tool_search|mcp__paseo|工具不可用/);
 
     const en = buildDelegatedPrompt({ ...baseInput, role: "impl" }, "en");
-    assert.match(en, /At task start, verify that fusion_report and fusion_ask_lead are available/);
-    assert.match(en, /load both tools under mcp__paseo via tool_search first/);
     assert.match(en, /low-frequency, event-driven collaboration/);
     assert.match(en, /Normal completion is forwarded via your final reply/);
     assert.match(en, /key assumption is falsified/);
     assert.match(en, /fusion_report\(objection\)/);
     assert.match(en, /fusion_ask_lead/);
     assert.match(en, /prior lead approval does not waive reporting new counter-evidence/);
-    assert.doesNotMatch(en, /unavailable/i);
+    assert.doesNotMatch(en, /tool_search|mcp__paseo|unavailable/i);
   });
 });
 

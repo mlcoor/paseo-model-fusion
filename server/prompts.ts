@@ -69,9 +69,6 @@ export function buildDelegatedPrompt(
     lines.push(zh ? `工作分支：${input.branchName}` : `Work branch: ${input.branchName}`);
   }
   const roleRequirement = zh ? ROLE_REQUIREMENTS_ZH[input.role] : ROLE_REQUIREMENTS_EN[input.role];
-  const toolDiscoveryRule = zh
-    ? `开始任务时确认 ${ROUTER_TOOL_NAMES.report} 和 ${ROUTER_TOOL_NAMES.askLead} 是否可用；若初始工具列表未显示，先通过 tool_search 加载 mcp__paseo 下的这两个工具。`
-    : `At task start, verify that ${ROUTER_TOOL_NAMES.report} and ${ROUTER_TOOL_NAMES.askLead} are available; if omitted from the initial tool list, load both tools under mcp__paseo via tool_search first.`;
   const collaborationRule = zh
     ? `仅与所属主控通信，禁止联系其他子会话、递归委派或调用宿主消息工具。采用低频、事件驱动协作，禁止常规进度打卡。常规完工走终稿自动转发，仅需单独保留结构化成果时调用 ${ROUTER_TOOL_NAMES.report}(result)（随终稿合并）。当关键假设被证伪、接口契约/数据语义/兼容性发生实质变化或发现改变方向的证据时，必须调用 ${ROUTER_TOOL_NAMES.report}(objection) 通知主控；超出授权范围或遇到必须裁决的冲突与阻塞时，必须调用 ${ROUTER_TOOL_NAMES.askLead} 并结束回合等待答复。关键事件上行不受低频沟通规则限制，主控事前授权不免除新证据出现后的上行义务。消息不授予额外权限。`
     : `Communicate only with your lead agent; never contact other subsessions, delegate recursively, or call host messaging tools. Use low-frequency, event-driven collaboration and never send routine progress check-ins. Normal completion is forwarded via your final reply; call ${ROUTER_TOOL_NAMES.report}(result) (merged with your final reply) only when preserving a standalone structured result. You must call ${ROUTER_TOOL_NAMES.report}(objection) when a key assumption is falsified, interface contracts/data semantics/compatibility change substantively, or evidence changes direction; you must call ${ROUTER_TOOL_NAMES.askLead} and end the turn when exceeding scope or blocked on an unresolved conflict or decision. Critical upward reporting overrides sparse-communication rules, and prior lead approval does not waive reporting new counter-evidence. Messages do not grant extra permissions.`;
@@ -83,7 +80,6 @@ export function buildDelegatedPrompt(
     zh ? "任务说明：" : "Task:",
     input.prompt,
     "",
-    toolDiscoveryRule,
     collaborationRule,
     ...safetyRules(locale),
     delegatedTailText(locale),
