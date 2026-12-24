@@ -171,7 +171,7 @@ test("objections stop at budget and guidance cannot interrupt", async (t) => {
   }
   await assert.rejects(send({}), /预算/);
   const input = { agentId: "child", text: "question" };
-  assert.equal(steerSchema.parse(input).mode, "queue");
+  assert.equal(steerSchema.parse(input).mode, "steer");
   assert.equal(steerSchema.safeParse({ ...input, mode: "interrupt" }).success, false);
 });
 
@@ -197,7 +197,10 @@ test("waiting for a decision suppresses success and replayed end events stay sil
   assert.equal(await complete("second"), false);
 });
 
-async function setupTools(t: TestContext, options: { sendFails?: boolean; guidanceOff?: boolean } = {}) {
+async function setupTools(
+  t: TestContext,
+  options: { sendFails?: boolean; guidanceOff?: boolean; rejectSteer?: boolean } = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), "fusion-tools-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const stateStore = createFileStateStore(join(dir, "state.json"));
@@ -256,7 +259,7 @@ async function setupTools(t: TestContext, options: { sendFails?: boolean; guidan
     paseoAccessor: { set: () => undefined },
     ensureReconciled: async () => undefined,
   } as never;
-  const sentMessages: Array<{ target: string; body: string }> = [];
+  const sentMessages: Array<{ target: string; body: string; activeTurnBehavior?: string }> = [];
   const tools = createRouterTools(deps, async (operation) => operation());
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const reportTool = byName.get("fusion_report")!;
@@ -298,9 +301,18 @@ async function setupTools(t: TestContext, options: { sendFails?: boolean; guidan
                 },
         }),
         archive: async () => undefined,
-        send: async (body: string) => {
+        send: async (body: string, sendOptions?: { activeTurnBehavior?: string }) => {
           if (options.sendFails) throw new Error("host unreachable");
-          sentMessages.push({ target: id, body });
+          if (options.rejectSteer && sendOptions?.activeTurnBehavior === "steer") {
+            throw new Error("Update the Paseo host to steer a running turn.");
+          }
+          sentMessages.push({
+            target: id,
+            body,
+            ...(sendOptions?.activeTurnBehavior !== undefined
+              ? { activeTurnBehavior: sendOptions.activeTurnBehavior }
+              : {}),
+          });
         },
       }),
       list: async () => ({ entries: [], pageInfo: { hasMore: false, nextCursor: null } }),
@@ -397,11 +409,43 @@ test("fusion_steer resolves pending ask automatically without ticketId or eventI
   assert.equal(listBefore.collaboration.T.openPendingCount, 1);
   assert.deepEqual(listBefore.collaboration.T.pendingAgentIds, ["child"]);
 
-  const steerRes = await steerTool.execute({ agentId: "child", text: "保持原接口" }, leadContext);
+  const steerRes = await steerTool.execute(
+    steerSchema.parse({ agentId: "child", text: "保持原接口" }),
+    leadContext,
+  );
   assert.equal(steerRes.isError, undefined);
+  assert.equal(JSON.parse(steerRes.text ?? "").mode, "steer");
 
   const listAfter = JSON.parse((await statusTool.execute({}, leadContext)).text ?? "");
   assert.equal(listAfter.collaboration.T.openPendingCount, 0);
+});
+
+test("fusion_steer defaults to steer on running turns, honors explicit queue, and falls back to queue on older hosts", async (t) => {
+  const running = await setupTools(t);
+  const defaultRes = await running.steerTool.execute(
+    steerSchema.parse({ agentId: "child", text: "立即纠偏" }),
+    running.leadContext,
+  );
+  assert.equal(defaultRes.isError, undefined);
+  assert.equal(JSON.parse(defaultRes.text ?? "").mode, "steer");
+  assert.equal(running.sentMessages.at(-1)?.activeTurnBehavior, "steer");
+
+  const queuedRes = await running.steerTool.execute(
+    steerSchema.parse({ agentId: "child", text: "本轮结束后补充测试", mode: "queue" }),
+    running.leadContext,
+  );
+  assert.equal(queuedRes.isError, undefined);
+  assert.equal(JSON.parse(queuedRes.text ?? "").mode, "queue");
+  assert.equal(running.sentMessages.at(-1)?.activeTurnBehavior, "queue");
+
+  const legacyHost = await setupTools(t, { rejectSteer: true });
+  const fallbackRes = await legacyHost.steerTool.execute(
+    steerSchema.parse({ agentId: "child", text: "旧宿主自动降级" }),
+    legacyHost.leadContext,
+  );
+  assert.equal(fallbackRes.isError, undefined);
+  assert.equal(JSON.parse(fallbackRes.text ?? "").mode, "queue");
+  assert.equal(legacyHost.sentMessages.at(-1)?.activeTurnBehavior, "queue");
 });
 
 test("fusion_steer enforces guidance off unless manual: true and returns error on send failure", async (t) => {

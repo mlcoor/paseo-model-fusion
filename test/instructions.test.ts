@@ -163,6 +163,7 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /当对话从咨询转向实现.*必须重新判断并转为委派/);
     assert.match(text, /fusion_delegate\(\.\.\., useFallback: true\)/);
     assert.match(text, /fusion_steer\(\{ agentId, text \}\)/);
+    assert.match(text, /运行中默认 `steer` 立即插队、传 `mode: "queue"` 排队等待本轮结束/);
     assert.match(text, /禁止调用 `send_agent_prompt` 绕过/);
     assert.match(text, /收到 `\[待裁决\]` 时必须通过 `fusion_steer` 答复/);
     assert.match(text, /禁止循环轮询或 `sleep` 等待子会话完成/);
@@ -189,6 +190,8 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /90 min in a single turn/);
     assert.match(text, /4 consecutive failures/);
     assert.match(text, /quota threshold is 15%/);
+    assert.match(text, /defaults to `steer` to inject into a running turn/);
+    assert.match(text, /passes `mode: "queue"` to wait until the turn ends/);
     assert.match(text, /never bypass it with `send_agent_prompt`/);
     assert.match(text, /Never poll in a loop or `sleep` waiting for completion/);
     assert.ok(text.includes(formatReportLimitText("en")));

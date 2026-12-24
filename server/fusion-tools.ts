@@ -45,7 +45,10 @@ export const steerSchema = z.strictObject({
   agentId: z.string().min(1).describe("目标子会话 ID"),
   text: message,
   ticketId: z.string().min(1).optional().describe("可选工单 ID；省略时按 agentId 自动定位"),
-  mode: z.enum(["queue", "steer"]).default("queue").describe("默认 queue；目标运行中传 steer 立即插队"),
+  mode: z
+    .enum(["queue", "steer"])
+    .default("steer")
+    .describe("默认 steer（目标运行中立即插队，不支持时自动降级 queue）；传 queue 等待本轮结束后执行"),
   eventId: optionalEventId,
   manual: z
     .boolean()
@@ -349,7 +352,7 @@ export function createFusionTools(
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.steer,
       description:
-        "向已有子会话发送续接指令、追问、补充指导或答复待决请示（空闲时自动唤起，运行中默认 queue、传 steer 立即插队；若该会话存在待决请示将自动结清）。协作指引关闭时仅支持用户显式要求的 manual: true 调用。",
+        "向已有子会话发送续接指令、追问、补充指导或答复待决请示（空闲时自动唤起，运行中默认 steer 立即插队、传 queue 等待本轮结束后执行；若该会话存在待决请示将自动结清）。协作指引关闭时仅支持用户显式要求的 manual: true 调用。",
       input: steerSchema,
       execute: (input, context) =>
         execute(context, {
