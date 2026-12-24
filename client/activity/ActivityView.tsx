@@ -316,7 +316,10 @@ function WorkspaceInlineLine(props: {
           >
             <Text
               selectable
-              style={[styles.branchText, { color: colors.accent, fontSize: typography.sm }]}
+              style={[
+                styles.branchText,
+                { color: colors.accent, fontSize: typography.sm, lineHeight: typography.smLineHeight },
+              ]}
               numberOfLines={1}
             >
               {workspace.branch ?? workspace.name}
@@ -325,7 +328,10 @@ function WorkspaceInlineLine(props: {
         ) : (
           <Text
             selectable
-            style={[styles.branchText, { color: colors.foregroundMuted, fontSize: typography.sm }]}
+            style={[
+              styles.branchText,
+              { color: colors.foregroundMuted, fontSize: typography.sm, lineHeight: typography.smLineHeight },
+            ]}
             numberOfLines={1}
           >
             {workspace.branch ?? workspace.name}
@@ -1595,7 +1601,14 @@ function TicketGroupSection(props: {
             color={colors.foregroundMuted}
           />
           <Text
-            style={[styles.groupTitle, { color: colors.foreground, fontSize: typography.sm }]}
+            style={[
+              styles.groupTitle,
+              {
+                color: colors.foreground,
+                fontSize: typography.base,
+                lineHeight: typography.baseLineHeight,
+              },
+            ]}
             numberOfLines={1}
           >
             {group.ticketRef}
@@ -2209,8 +2222,8 @@ export function ActivityView(props: ActivityViewProps) {
               styles.title,
               {
                 color: colors.foreground,
-                fontSize: typography.base,
-                lineHeight: typography.baseLineHeight,
+                fontSize: typography.title,
+                lineHeight: typography.titleLineHeight,
               },
             ]}
           >

@@ -2,6 +2,7 @@ import type { PluginHostProps } from "@getpaseo/plugin/client";
 
 export interface ActivityTypography {
   title: number;
+  titleLineHeight: number;
   base: number;
   baseLineHeight: number;
   sm: number;
@@ -23,13 +24,16 @@ export function resolveActivityTypography(
   theme: PluginHostProps["theme"],
   platform: PluginHostProps["layout"]["platform"],
 ): ActivityTypography {
-  // 宿主按 Appearance 设置更新 theme.fontSize，插件跟随同一 token，不再按移动端另设下限或倍率。
+  // 侧边栏以宿主 Interface token（sm/base/lg）建立标题到正文的递减层级，防止正文或代码字号反超外层标题。
   const base = theme.fontSize?.base ?? 14;
-  const sm = theme.fontSize?.sm ?? 12;
-  const content = theme.fontSize?.content ?? theme.fontSize?.base ?? 15;
-  const code = theme.fontSize?.code ?? 12;
+  const sm = Math.min(theme.fontSize?.sm ?? Math.max(10, base - 2), base);
+  const title = Math.max(theme.fontSize?.lg ?? base + 2, base + 1);
+  const maxBody = Math.max(sm, base - 1);
+  const content = Math.max(sm, Math.min(theme.fontSize?.content ?? maxBody, maxBody));
+  const code = Math.min(theme.fontSize?.code ?? sm, content);
   return {
-    title: base,
+    title,
+    titleLineHeight: Math.round(1.35 * title),
     base,
     baseLineHeight: Math.round(1.4 * base),
     sm,

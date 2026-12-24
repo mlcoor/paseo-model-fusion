@@ -11,8 +11,8 @@ import {
 import { resolveActivityTypography } from "../client/activity/typography.ts";
 import { createActivityTracker, type TimelineRefetchResult } from "../client/activity/tracker.ts";
 
-function themeWithFonts(content: number, code: number, base = 14, sm = 12) {
-  return { colors: {} as never, fontSize: { sm, base, lg: 16, xl: 18, "2xl": 20, "3xl": 22, "4xl": 26, content, code } };
+function themeWithFonts(content: number, code: number, base = 14, sm = 12, lg = 16) {
+  return { colors: {} as never, fontSize: { sm, base, lg, xl: 18, "2xl": 20, "3xl": 22, "4xl": 26, content, code } };
 }
 
 function editItem(detail: ToolCallTimelineItem["detail"]): ToolCallTimelineItem {
@@ -27,30 +27,41 @@ function editItem(detail: ToolCallTimelineItem["detail"]): ToolCallTimelineItem 
 }
 
 describe("activity typography follows host font tokens", () => {
-  it("uses theme.fontSize.content and code without mobile scaling", () => {
-    const theme = themeWithFonts(17, 13);
+  it("keeps panel title > item title > content >= sm/code even when host content size is larger than base", () => {
+    const theme = themeWithFonts(17, 13, 14, 12, 16);
     const desktop = resolveActivityTypography(theme, "web");
     const mobile = resolveActivityTypography(theme, "ios");
-    assert.equal(desktop.content, 17);
-    assert.equal(mobile.content, 17);
-    assert.equal(desktop.code, 13);
-    assert.equal(mobile.code, 13);
-    assert.equal(desktop.contentLineHeight, Math.round(1.4 * 17));
+    assert.deepEqual(
+      { title: desktop.title, base: desktop.base, content: desktop.content, sm: desktop.sm, code: desktop.code },
+      { title: 16, base: 14, content: 13, sm: 12, code: 13 },
+    );
+    assert.equal(mobile.title, desktop.title);
+    assert.equal(mobile.content, desktop.content);
+    assert.equal(mobile.code, desktop.code);
+    assert.equal(desktop.titleLineHeight, Math.round(1.35 * 16));
+    assert.equal(desktop.contentLineHeight, Math.round(1.4 * 13));
     assert.equal(desktop.codeLineHeight, Math.round(1.5 * 13));
   });
 
-  it("keeps desktop and mobile identical and applies no lower bound", () => {
-    const small = themeWithFonts(13, 10);
-    const typography = resolveActivityTypography(small, "android");
-    assert.equal(typography.content, 13);
-    assert.equal(typography.code, 10);
-    assert.equal(typography.contentLineHeight, Math.round(1.4 * 13));
+  it("scales proportionally with interface tokens and preserves smaller code font without mobile scaling", () => {
+    const large = resolveActivityTypography(themeWithFonts(17, 14, 16, 14, 18), "web");
+    assert.deepEqual(
+      { title: large.title, base: large.base, content: large.content, sm: large.sm, code: large.code },
+      { title: 18, base: 16, content: 15, sm: 14, code: 14 },
+    );
+
+    const small = resolveActivityTypography(themeWithFonts(13, 10, 14, 12, 16), "android");
+    assert.equal(small.content, 13);
+    assert.equal(small.code, 10);
+    assert.equal(small.contentLineHeight, Math.round(1.4 * 13));
   });
 
-  it("falls back to host base and content defaults when fontSize is missing", () => {
+  it("falls back to monotonic defaults when fontSize is missing", () => {
     const typography = resolveActivityTypography({ colors: {} as never, fontSize: undefined }, "web");
+    assert.equal(typography.title, 16);
     assert.equal(typography.base, 14);
-    assert.equal(typography.content, 15);
+    assert.equal(typography.content, 13);
+    assert.equal(typography.sm, 12);
     assert.equal(typography.code, 12);
   });
 });
