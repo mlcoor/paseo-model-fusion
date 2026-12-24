@@ -203,15 +203,21 @@ export async function collaborate(
   const target = paseo.agents.ref(down ? agentId : lead);
   const header = down
     ? zh ? "主控指导" : "Lead Guidance"
-    : input.kind === "ask"
-      ? zh ? "待裁决" : "Decision Needed"
-      : zh ? "搭档异议" : "Partner Objection";
+    : input.kind === "checkpoint"
+      ? zh ? "检查点复核" : "Checkpoint Review"
+      : input.kind === "ask"
+        ? zh ? "待裁决" : "Decision Needed"
+        : zh ? "搭档异议" : "Partner Objection";
   const hint =
-    input.kind === "ask"
+    input.kind === "checkpoint"
       ? zh
-        ? `请用 ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) 答复。`
-        : `Reply via ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }).`
-      : "";
+        ? `可直接用 ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) 放行，或先派发 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${ticketId}", role: "review", reviewScope: "checkpoint", prompt: "..." }) 复核后再答复。`
+        : `Steer directly via ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) to proceed, or dispatch ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${ticketId}", role: "review", reviewScope: "checkpoint", prompt: "..." }) first.`
+      : input.kind === "ask"
+        ? zh
+          ? `请用 ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) 答复。`
+          : `Reply via ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }).`
+        : "";
   const body = zh
     ? `[${header}] 工单 ${ticketId}，搭档 ${agentId}。${hint}\n${input.text}`
     : `[${header}] Ticket ${ticketId}, partner ${agentId}. ${hint}\n${input.text}`;
@@ -333,9 +339,13 @@ export function createFusionTools(
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.askLead,
       description:
-        "遇到必须裁决的阻塞问题才调用。提交后结束回合，等待主控通过 fusion_steer 答复，禁止轮询。",
+        "遇到必须裁决的阻塞问题（decision）或到达中途检查点需复核（checkpoint）时调用。提交后结束回合，等待主控通过 fusion_steer 答复，禁止轮询。",
       input: z.strictObject({
         eventId: optionalEventId,
+        kind: z
+          .enum(["decision", "checkpoint"])
+          .default("decision")
+          .describe("decision：阻塞性技术裁决（默认）；checkpoint：中途检查点交审，允许主控在放行前派发只读 review 复核"),
         question: message,
         options: z.array(z.string().trim().min(1).max(300)).max(5).optional(),
         recommendation: z.string().max(500).optional(),
@@ -344,7 +354,7 @@ export function createFusionTools(
         execute(context, {
           agentId: context.agent.id,
           ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
-          kind: "ask",
+          kind: input.kind === "checkpoint" ? "checkpoint" : "ask",
           text: [input.question, ...(input.options ?? []), input.recommendation].filter(Boolean).join("\n"),
           mode: "queue",
         }),

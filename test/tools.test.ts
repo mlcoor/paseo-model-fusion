@@ -390,6 +390,30 @@ describe("createRouterTools integration", () => {
       }).success,
       false,
     );
+    assert.equal(
+      delegateTool.input.safeParse({
+        ticketId: "T-cap",
+        role: "impl",
+        title: "t",
+        prompt: "p",
+        checkpoint: "x".repeat(401),
+      }).success,
+      false,
+    );
+
+    const wrongCheckpointRole = await delegateTool.execute(
+      { ticketId: "T-cap", role: "research", title: "t", prompt: "p", checkpoint: "暂停检查" },
+      { agent: { id: "lead", workspaceId: "ws-main", cwd: dir, metadata: {} }, paseo: {} } as never,
+    );
+    assert.equal(wrongCheckpointRole.isError, true);
+    assert.match(wrongCheckpointRole.text ?? "", /checkpoint 仅支持在 impl 角色/);
+
+    const wrongReviewScopeRole = await delegateTool.execute(
+      { ticketId: "T-cap", role: "impl", title: "t", prompt: "p", reviewScope: "checkpoint" },
+      { agent: { id: "lead", workspaceId: "ws-main", cwd: dir, metadata: {} }, paseo: {} } as never,
+    );
+    assert.equal(wrongReviewScopeRole.isError, true);
+    assert.match(wrongReviewScopeRole.text ?? "", /reviewScope 仅支持在 review 角色/);
 
     const sentPrompts: string[] = [];
     const context = {

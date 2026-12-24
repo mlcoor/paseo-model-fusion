@@ -28,11 +28,11 @@ export const FUSION_PENDING_STATES = ["open", "submitted", "unknown", "resolved"
 
 export type FusionPendingState = (typeof FUSION_PENDING_STATES)[number];
 
-export const FUSION_PENDING_KINDS = ["ask", "objection"] as const;
+export const FUSION_PENDING_KINDS = ["ask", "checkpoint", "objection"] as const;
 
 export type FusionPendingKind = (typeof FUSION_PENDING_KINDS)[number];
 
-export const FUSION_EVENT_KINDS = ["result", "objection", "ask", "steer"] as const;
+export const FUSION_EVENT_KINDS = ["result", "objection", "ask", "checkpoint", "steer"] as const;
 
 export type FusionEventKind = (typeof FUSION_EVENT_KINDS)[number];
 
@@ -57,7 +57,7 @@ export interface FusionSessionBinding {
   modelProvider: string;
   model: string;
   boundAt: string;
-  notice?: "ask" | "objection";
+  notice?: "ask" | "checkpoint" | "objection";
   lastCompletion?: string;
 }
 
@@ -130,7 +130,7 @@ const sessionBindingSchema = z.strictObject({
   boundAt: z.string().min(1),
   // 旧版持久化仍带复用计数；读取时吸收并丢弃，避免旧文件无法加载。
   reuseCount: z.number().int().min(0).optional(),
-  notice: z.enum(["ask", "objection"]).optional(),
+  notice: z.enum(["ask", "checkpoint", "objection"]).optional(),
   lastCompletion: z.string().optional(),
 }).transform(({ reuseCount: _legacy, ...current }) => current);
 

@@ -18,6 +18,10 @@ export interface CollaborationEvent {
   now: string;
 }
 
+function isPendingAskKind(kind: FusionEventKind | undefined): kind is "ask" | "checkpoint" {
+  return kind === "ask" || kind === "checkpoint";
+}
+
 function digest(values: unknown[]) {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
 }
@@ -78,11 +82,11 @@ export function reserveEvent(record: FusionTicketRecord, event: CollaborationEve
     if (record.wakeups >= FUSION_LIMITS.maxWakeupsPerTicket) {
       throw new Error("唤醒预算已耗尽，请通过终稿说明");
     }
-    if (kind === "ask" && outstanding.length >= FUSION_LIMITS.maxPendingPerSession) {
-      throw new Error("当前会话已有待裁决问题，请等待主控答复");
+    if (isPendingAskKind(kind) && outstanding.length >= FUSION_LIMITS.maxPendingPerSession) {
+      throw new Error("当前会话已有待裁决或待复核问题，请等待主控答复");
     }
     record.wakeups += 1;
-    if (kind === "ask") {
+    if (isPendingAskKind(kind)) {
       (record.pending ??= {})[key] = {
         eventKey: key,
         agentId: session.agentId,
@@ -123,10 +127,10 @@ export function finishDelivery(
   record.updatedAt = delivery.updatedAt = now;
   if (!submitted) {
     // 发送失败时退回唤醒计数并解除待决绑定，避免单次发送异常锁死整票。
-    if (kind === "ask" || kind === "objection") {
+    if (isPendingAskKind(kind) || kind === "objection") {
       record.wakeups = Math.max(0, record.wakeups - 1);
     }
-    if (kind === "ask" && record.pending?.[key] !== undefined) {
+    if (isPendingAskKind(kind) && record.pending?.[key] !== undefined) {
       delete record.pending[key];
     }
     if (kind === "steer") {
@@ -139,7 +143,7 @@ export function finishDelivery(
     }
     return;
   }
-  if (kind === "ask" || kind === "objection") binding.notice = kind;
+  if (isPendingAskKind(kind) || kind === "objection") binding.notice = kind;
   if (kind === "steer") {
     const pending = Object.values(record.pending ?? {}).find((item) => item.replyKey === key);
     if (pending) {
@@ -161,5 +165,5 @@ export function takeCompletion(
   binding.lastCompletion = turnKey ?? "unidentified";
   const notice = binding.notice;
   delete binding.notice;
-  return notice !== "ask" && (!notice || hasReport);
+  return notice !== "ask" && notice !== "checkpoint" && (!notice || hasReport);
 }

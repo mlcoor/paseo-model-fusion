@@ -671,6 +671,20 @@ export function createRouterTools(
         .max(500)
         .optional()
         .describe("Optional concise batch acceptance criteria (<= 500 chars)."),
+      checkpoint: z
+        .string()
+        .min(1)
+        .max(400)
+        .optional()
+        .describe(
+          "Optional mid-batch checkpoint condition (<= 400 chars, impl role only); the session pauses via fusion_ask_lead(kind: 'checkpoint') at this point for lead or review verification.",
+        ),
+      reviewScope: z
+        .enum(["checkpoint", "full"])
+        .optional()
+        .describe(
+          "Review scope (review role only): 'checkpoint' runs a fast incremental diff check (<= 15 lines, PASS/FIX/STOP); 'full' (default) runs a complete review.",
+        ),
       baseBranch: z.string().min(1).optional().describe("Branch the impl worktree starts from."),
       branchName: z.string().min(1).optional().describe("Branch name for the impl worktree."),
       sourceCwd: z
@@ -719,13 +733,21 @@ export function createRouterTools(
                 : `Guidance mode is off for this caller; auto-dispatch was rejected with no subsession or workspace created. Never pass manual: true to ${ROUTER_TOOL_NAMES.delegate} without an explicit user request.`,
             };
           }
+          if (input.checkpoint !== undefined && input.role !== "impl") {
+            throw new Error("checkpoint 仅支持在 impl 角色委派时传入");
+          }
+          if (input.reviewScope !== undefined && input.role !== "review") {
+            throw new Error("reviewScope 仅支持在 review 角色委派时传入");
+          }
           await deps.ensureReconciled(context.paseo);
           const existingTicket = await deps.stateStore.getTicket(input.ticketId);
           if (existingTicket && existingTicket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可派发");
           if (existingTicket && input.role === "review" && deps.fusionService) {
             const record = await deps.fusionService.getTicket(input.ticketId);
-            const waiting = Object.values(record?.pending ?? {}).some(item => item.state === "open");
-            if (waiting) throw new Error("本票仍有待裁决问题，请先答复再审查");
+            const blocking = Object.values(record?.pending ?? {}).some(
+              (item) => item.state === "open" && item.kind !== "checkpoint",
+            );
+            if (blocking) throw new Error("本票仍有待裁决问题，请先答复再审查");
           }
           const title = input.title ?? existingTicket?.title;
           if (title === undefined) {
@@ -816,6 +838,8 @@ export function createRouterTools(
               prompt: input.prompt,
               ...(input.handoff !== undefined ? { handoff: input.handoff } : {}),
               ...(input.acceptance !== undefined ? { acceptance: input.acceptance } : {}),
+              ...(input.checkpoint !== undefined ? { checkpoint: input.checkpoint } : {}),
+              ...(input.reviewScope !== undefined ? { reviewScope: input.reviewScope } : {}),
               ...(baseBranch !== undefined ? { baseBranch } : {}),
               ...(branchName !== undefined ? { branchName } : {}),
             },

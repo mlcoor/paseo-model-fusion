@@ -40,10 +40,15 @@ export function collaborationReminder(
     ) {
       continue;
     }
+    const isCheckpoint = item.kind === "checkpoint";
     issues.push(
       isZhLocale(locale)
-        ? `${item.agentId} 等待裁决，必须确认后用 ${ROUTER_TOOL_NAMES.steer} 答复`
-        : `${item.agentId} is awaiting a decision; verify and reply via ${ROUTER_TOOL_NAMES.steer}`,
+        ? isCheckpoint
+          ? `${item.agentId} 等待检查点复核，可先派 review(checkpoint) 核查或直接用 ${ROUTER_TOOL_NAMES.steer} 放行`
+          : `${item.agentId} 等待裁决，必须确认后用 ${ROUTER_TOOL_NAMES.steer} 答复`
+        : isCheckpoint
+          ? `${item.agentId} is awaiting checkpoint review; dispatch review(checkpoint) or steer via ${ROUTER_TOOL_NAMES.steer} to proceed`
+          : `${item.agentId} is awaiting a decision; verify and reply via ${ROUTER_TOOL_NAMES.steer}`,
     );
   }
   if (!issues.length) return;

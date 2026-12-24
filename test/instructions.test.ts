@@ -159,6 +159,9 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /\*\*委派原则\*\*/);
     assert.match(text, /\*\*任务粒度与分批\*\*/);
     assert.match(text, /单批目标 20–45 分钟/);
+    assert.match(text, /reviewScope: "checkpoint"/);
+    assert.match(text, /`checkpoint`（≤400 字，单批最多 1 个）/);
+    assert.match(text, /收到 `\[检查点复核\]` 时/);
     assert.match(text, /`handoff`（≤1,500 字）与 `acceptance`（≤500 字）/);
     assert.match(text, /fusion_status\(\{ compact: true \}\)/);
     assert.match(text, /默认必须通过 `fusion_delegate` 委派/);
@@ -189,6 +192,8 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /\*\*Delegation policy\*\*/);
     assert.match(text, /\*\*Batch sizing & handoff\*\*/);
     assert.match(text, /targeting 20–45 min/);
+    assert.match(text, /reviewScope: "checkpoint"/);
+    assert.match(text, /\[Checkpoint Review\]/);
     assert.match(text, /fusion_status\(\{ compact: true \}\)/);
     assert.match(text, /must be delegated via `fusion_delegate` by default/);
     assert.match(text, /re-evaluate and switch to delegation/);

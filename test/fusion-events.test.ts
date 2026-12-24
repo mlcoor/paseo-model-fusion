@@ -552,3 +552,119 @@ test("watchdog claims overdue asks once and stops reminding after steer resolves
   assert.equal(await claim(now + 7 * timeout), undefined);
   assert.equal(await store.getTicket("T"), undefined);
 });
+
+test("checkpoint pause allows read-only review before steer clearance while decision ask blocks review", async (t) => {
+  const {
+    askTool,
+    delegateTool,
+    steerTool,
+    stateStore,
+    fusionService,
+    sentMessages,
+    childContext,
+    leadContext,
+  } = await setupTools(t);
+
+  // 1. impl pauses at a checkpoint via fusion_ask_lead(kind: "checkpoint").
+  const cpRes = await askTool.execute(
+    { kind: "checkpoint", question: "已完成接口与状态机改动，请复核后再改调用方" },
+    childContext,
+  );
+  assert.equal(cpRes.isError, undefined);
+  const cpKey = JSON.parse(cpRes.text ?? "").key as string;
+  assert.match(sentMessages[0].body, /\[检查点复核\]/);
+  assert.match(sentMessages[0].body, /reviewScope: "checkpoint"/);
+
+  // Ending the turn after checkpoint ask does not double-forward completion notice.
+  const recordBeforeTurnEnd = await fusionService.getTicket("T");
+  assert.equal(takeCompletion(recordBeforeTurnEnd, "child", "turn-cp", false), false);
+  assert.equal(recordBeforeTurnEnd?.pending?.[cpKey]?.kind, "checkpoint");
+
+  // Watchdog overdue reminder distinguishes checkpoint review from ordinary decision.
+  const settings = DEFAULT_ROUTER_SETTINGS.watchdog;
+  const ticketSnap = (await stateStore.getTicket("T"))!;
+  const overdueAt = Date.parse(recordBeforeTurnEnd!.pending![cpKey].updatedAt) + settings.silenceTimeoutMinutes * 60_000;
+  assert.match(
+    collaborationReminder(recordBeforeTurnEnd!, ticketSnap, settings, overdueAt) ?? "",
+    /等待检查点复核/,
+  );
+
+  // 2. Active impl run ends -> worktree is idle; lead can dispatch review(reviewScope: "checkpoint").
+  await stateStore.deleteActiveRun("child");
+  const reviewRes = await delegateTool.execute(
+    { ticketId: "T", role: "review", reviewScope: "checkpoint", prompt: "只审本批增量 diff" },
+    leadContext,
+  );
+  assert.equal(reviewRes.isError, undefined);
+  const reviewAgentId = JSON.parse(reviewRes.text ?? "").agentId as string;
+  const reviewPromptMsg = sentMessages.find((m) => m.target === reviewAgentId);
+  assert.ok(reviewPromptMsg);
+  assert.match(reviewPromptMsg.body, /只读增量快审（checkpoint）/);
+  assert.match(reviewPromptMsg.body, /PASS（放行）/);
+
+  // 3. While checkpoint review is running, writer/reviewer mutex blocks steering impl to write.
+  const rawLead = leadContext as unknown as {
+    agent: Record<string, unknown>;
+    paseo: {
+      agents: {
+        ref: (id: string) => {
+          refresh: () => Promise<{ agent?: Record<string, unknown> }>;
+          [k: string]: unknown;
+        };
+        [k: string]: unknown;
+      };
+      [k: string]: unknown;
+    };
+  };
+  const idleLeadContext = {
+    ...rawLead,
+    paseo: {
+      ...rawLead.paseo,
+      agents: {
+        ...rawLead.paseo.agents,
+        ref: (id: string) => {
+          const base = rawLead.paseo.agents.ref(id);
+          return {
+            ...base,
+            refresh: async () => {
+              const info = await base.refresh();
+              if (id === "child" && info?.agent) {
+                return { ...info, agent: { ...info.agent, status: "idle" } };
+              }
+              return info;
+            },
+          };
+        },
+      },
+    },
+  } as never;
+  const blockedSteer = await steerTool.execute(
+    { agentId: "child", text: "提前放行" },
+    idleLeadContext,
+  );
+  assert.equal(blockedSteer.isError, true);
+  assert.match(blockedSteer.text ?? "", /review|审查/);
+
+  // 4. After review finishes, lead steers impl to proceed and automatically resolves the checkpoint.
+  await stateStore.deleteActiveRun(reviewAgentId);
+  const proceedRes = await steerTool.execute(
+    { agentId: "child", text: "检查点 PASS，继续完成剩余调用方和测试" },
+    idleLeadContext,
+  );
+  assert.equal(proceedRes.isError, undefined);
+  assert.equal((await fusionService.getTicket("T"))?.pending?.[cpKey]?.state, "resolved");
+
+  // 5. Contrast: ordinary blocking decision ask still prevents dispatching review.
+  const askRes = await askTool.execute(
+    { kind: "decision", question: "遇到契约冲突需要裁决" },
+    childContext,
+  );
+  assert.equal(askRes.isError, undefined);
+  await stateStore.deleteActiveRun("child");
+  const blockedReview = await delegateTool.execute(
+    { ticketId: "T", role: "review", prompt: "尝试审查" },
+    leadContext,
+  );
+  assert.equal(blockedReview.isError, true);
+  assert.match(blockedReview.text ?? "", /本票仍有待裁决问题，请先答复再审查/);
+});

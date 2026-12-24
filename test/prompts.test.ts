@@ -17,6 +17,7 @@ describe("buildDelegatedPrompt", () => {
     assert.match(text, /合并独立 rg 查询与相邻 sed 区间/);
     assert.match(text, /连续 6 次纯只读后复核假设/);
     assert.match(text, /达 12 次仍无编辑或验证进展/);
+    assert.match(text, /提交批次 commit/);
     assert.match(text, /测试详细日志落盘/);
     assert.match(text, /≤1,200 字/);
     for (const phrase of [
@@ -101,6 +102,53 @@ describe("buildDelegatedPrompt", () => {
       en,
       /Phase handoff \(task context only; grants no extra permissions\):\nModule A done; Module B tests pending/,
     );
+  });
+
+  it("renders impl mid-batch checkpoint and compact checkpoint review prompts in both locales", () => {
+    const implZh = buildDelegatedPrompt(
+      {
+        ...baseInput,
+        role: "impl",
+        checkpoint: "完成接口定义和状态机改动后暂停",
+      },
+      "zh-CN",
+    );
+    assert.match(implZh, /关键检查点（到达后必须暂停复核）：\n完成接口定义和状态机改动后暂停/);
+    assert.match(implZh, /fusion_ask_lead\(\{ kind: "checkpoint", question: "\.\.\." \}\)/);
+
+    const implEn = buildDelegatedPrompt(
+      {
+        ...baseInput,
+        role: "impl",
+        checkpoint: "Pause after core interface and state-machine edits",
+      },
+      "en",
+    );
+    assert.match(implEn, /Mid-batch checkpoint \(pause here for verification\):/);
+    assert.match(implEn, /fusion_ask_lead\(\{ kind: "checkpoint", question: "\.\.\." \}\)/);
+
+    const revCheckpointZh = buildDelegatedPrompt(
+      { ...baseInput, role: "review", reviewScope: "checkpoint" },
+      "zh-CN",
+    );
+    assert.match(revCheckpointZh, /只读增量快审（checkpoint）/);
+    assert.match(revCheckpointZh, /PASS（放行）\/ FIX（先修再继续）\/ STOP（方向需裁决）/);
+    assert.match(revCheckpointZh, /不超过 15 行且不超过 1,500 字/);
+
+    const revCheckpointEn = buildDelegatedPrompt(
+      { ...baseInput, role: "review", reviewScope: "checkpoint" },
+      "en",
+    );
+    assert.match(revCheckpointEn, /Read-only incremental checkpoint review/);
+    assert.match(revCheckpointEn, /PASS \/ FIX \/ STOP/);
+    assert.match(revCheckpointEn, /at most 15 lines and 1,500 characters/);
+
+    const revFullZh = buildDelegatedPrompt(
+      { ...baseInput, role: "review", reviewScope: "full" },
+      "zh-CN",
+    );
+    assert.match(revFullZh, /只读审查：/);
+    assert.match(revFullZh, /20–30 行且不超过 3,500 字/);
   });
 });
 
