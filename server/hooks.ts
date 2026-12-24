@@ -17,6 +17,7 @@ import { isZhLocale, type AppLocale } from "../shared/locale.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import {
   buildRoleCandidates,
+  isContextOverflowError,
   isOutputTruncationError,
   isQuotaOrUnavailableError,
   selectNextFallback,
@@ -114,12 +115,20 @@ export function classifyTurnFailure(
   outcomeErrorText: string,
   summaryText: string,
 ): TurnFailureClassification {
+  const overflow =
+    isContextOverflowError(outcomeErrorText) || isContextOverflowError(summaryText);
   const truncated =
-    isOutputTruncationError(outcomeErrorText) || isOutputTruncationError(summaryText);
+    !overflow &&
+    (isOutputTruncationError(outcomeErrorText) || isOutputTruncationError(summaryText));
   const rawMessage = outcomeErrorText.trim().length > 0 ? outcomeErrorText : summaryText;
   const message = normalizeFailureMessage(rawMessage);
+  const kind: SessionFailureKind | undefined = overflow
+    ? "context_overflow"
+    : truncated
+      ? "output_truncated"
+      : undefined;
   return {
-    ...(truncated ? { kind: "output_truncated" as const } : {}),
+    ...(kind !== undefined ? { kind } : {}),
     ...(message !== undefined ? { message } : {}),
   };
 }
@@ -244,6 +253,13 @@ export function buildFailureRecoveryHint(
     ) !== undefined;
   const zh = isZhLocale(locale);
   const fallbackCall = `${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "...", useFallback: true })`;
+
+  if (input.failureKind === "context_overflow") {
+    const freshCall = `${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "...", handoff: "..." })`;
+    return zh
+      ? `\n\n检测到输入上下文溢出（prompt is too long）；原 worktree 修改保留，请同票重开新会话接续（${freshCall}），禁止继续向该超长会话发送消息。`
+      : `\n\nInput context overflow detected (prompt is too long); existing worktree changes are preserved—start a fresh same-ticket session (${freshCall}) instead of continuing the oversized session.`;
+  }
 
   if (input.failureKind === "output_truncated") {
     if (hasNextFallback) {

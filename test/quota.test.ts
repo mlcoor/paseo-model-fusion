@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildRoleCandidates,
   evaluateProfileAvailability,
+  isContextOverflowError,
   isOutputTruncationError,
   isQuotaOrUnavailableError,
   profileKey,
@@ -274,6 +275,33 @@ describe("isOutputTruncationError", () => {
     ];
     for (const message of negatives) {
       assert.equal(isOutputTruncationError(message), false, message);
+    }
+  });
+});
+
+describe("isContextOverflowError", () => {
+  it("matches prompt-too-long and context-window overflow errors across providers", () => {
+    const positives = [
+      'company: {"code":11115,"msg":"prompt is too long: 1112628 tokens > 1048576 maximum"}',
+      "context window exceeded",
+      "This model's maximum context length is 272000 tokens",
+      "Input is too long for requested model",
+      "request too large: 500000 tokens",
+    ];
+    for (const message of positives) {
+      assert.equal(isContextOverflowError(message), true, message);
+      assert.equal(isOutputTruncationError(message), false, message);
+    }
+  });
+
+  it("excludes output truncation, quota errors, and ordinary failures", () => {
+    const negatives = [
+      "Incomplete response returned, reason: max_output_tokens",
+      "HTTP 429 Too Many Requests",
+      "write EPIPE",
+    ];
+    for (const message of negatives) {
+      assert.equal(isContextOverflowError(message), false, message);
     }
   });
 });

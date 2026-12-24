@@ -30,10 +30,10 @@
 
 ### 工具参数签名
 
-- `fusion_delegate`：`{ ticketId, role, title?, prompt, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider?, manual? }`
+- `fusion_delegate`：`{ ticketId, role, title?, prompt, handoff?, acceptance?, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider?, manual? }`（`handoff` 上限 1,500 字，`acceptance` 上限 500 字，作为任务上下文注入且不授予额外权限）
 - `fusion_steer`：`{ agentId, text, ticketId?, mode?, eventId?, manual? }`
 - `fusion_cleanup`：`{ ticketId, dryRun? }`。所属主控仅在用户明确要求清理时调用，`dryRun: true` 只做预检。共享工作区工单仅核验并归档本票已停止的子会话；独立工作区工单先核验并归档同票留在共享工作区中的空闲子会话，通过工作区干净检查后归档 worktree 并保留分支。清理成功后自动滚动保留最近 100 张已清理且无 `cleanupPending` 的历史工单，避免 `state.json` 无限增长。单次回合结束只释放运行占位，保留后续协作、审查和修复所需的资源。
-- `fusion_status`：`{ ticketId?, includeCompleted?, modeOnly?, includeInstructions? }`（`includeCompleted` 默认 `false`）
+- `fusion_status`：`{ ticketId?, includeCompleted?, compact?, modeOnly?, includeInstructions? }`（`includeCompleted` 与 `compact` 默认 `false`）
 
 ### Fusion 双向协作
 
@@ -74,6 +74,7 @@
 
 - 省略 `ticketId` 时返回当前主控所属的工单（`tickets`）、活跃运行（`activeRuns`）、按 `updatedAt` 倒序排列的精简结构化概览（`summary`，含 `ticketId`、`title`、`status`、`branchName`、`activeAgentIds`、`latestSession`、`openPendingCount`）以及各工单的 `collaboration` 摘要，按 `includeCompleted`（默认 `false`）过滤已清理工单。
 - 传入 `ticketId` 时精准返回该工单（含按 `agentId` 索引的全部会话记录）、活跃运行与完整 `collaboration` 状态，仅所属主控可查。
+- 传入 `compact: true` 时返回精简视图：单票仅返回工单摘要（`latestSession` 含 `lastFailureKind` / `lastFailureMessage`）、活跃运行与待决摘要；列表仅返回 `summary`、`activeRuns` 与 `collaboration`，省略完整历史会话字典。
 
 ## 备用模型（Fallback）机制
 
@@ -81,7 +82,7 @@
 - **常规新派事前筛选与缓存**：未传 `useFallback: true` 时，`fusion_delegate` 始终从该角色的完整候选列表开始评估；多候选时读取 provider 快照与用量报告（`snapshot` 与 `listUsage` 各自 30 秒 TTL 缓存与独立 in-flight 复用），跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选。
 - **创建期顺延**：创建时若抛错且属于明确的额度、限流或不可用错误，则顺延下一个候选；普通断流或中断错误直接抛出。全部候选失败时，错误文本包含各候选的跳过或失败原因。
 - **运行期回退（`useFallback: true`）**：`fusion_delegate(..., useFallback: true)` 查找该工单该角色最近一次会话（按 `createdAt`），跳过其已尝试过的模型（`triedProfiles` 与实际所用 `profile`），从剩余备用候选中顺延新派，无需 `approvedUpgrade: true`；首次委派或无剩余候选时报错提示。
-- **失败转发提示**：`agent.turn.after` 的失败分支会基于回合错误与末轮摘要在会话记录中保存 `lastFailureKind` / `lastFailureMessage`（下轮成功后自动清除）。若识别到单步输出截断（`max_output_tokens`），转发消息记录截断事实（存在未尝试备用候选时附 `useFallback: true` 切换调用）；若识别到额度或可用性错误且该角色仍有未尝试备用候选，追加回退提示：`fusion_delegate({ ticketId, role, prompt: "...", useFallback: true })`。
+- **失败转发提示**：`agent.turn.after` 的失败分支会基于回合错误与末轮摘要在会话记录中保存 `lastFailureKind` / `lastFailureMessage`（下轮成功后自动清除）。若识别到输入上下文溢出（`context_overflow`，如 `prompt is too long`），转发消息提示保留当前 worktree 修改并同票调用 `fusion_delegate` 附 `handoff` 开新会话接续；若识别到单步输出截断（`output_truncated`，如 `max_output_tokens`），转发消息记录截断事实（存在未尝试备用候选时附 `useFallback: true` 切换调用）；若识别到额度或可用性错误且该角色仍有未尝试备用候选，追加回退提示：`fusion_delegate({ ticketId, role, prompt: "...", useFallback: true })`。
 
 ## 配置与指引注入机制
 

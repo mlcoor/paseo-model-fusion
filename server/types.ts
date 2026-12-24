@@ -9,7 +9,7 @@ import {
 
 export { ROUTER_ROLES, type RoleProfile, type RouterRole } from "../shared/settings.ts";
 
-export const SESSION_FAILURE_KINDS = ["output_truncated"] as const;
+export const SESSION_FAILURE_KINDS = ["output_truncated", "context_overflow"] as const;
 
 export type SessionFailureKind = (typeof SESSION_FAILURE_KINDS)[number];
 

@@ -243,6 +243,9 @@ function summarizeStatusTicket(
           latestSession: {
             agentId: latest.agentId,
             role: latest.role,
+            ...(latest.lastFailureKind !== undefined
+              ? { lastFailureKind: latest.lastFailureKind }
+              : {}),
             ...(latest.lastFailureMessage !== undefined
               ? { lastFailureMessage: latest.lastFailureMessage }
               : {}),
@@ -654,6 +657,20 @@ export function createRouterTools(
         .optional()
         .describe("Short ticket title; required when creating a new ticket, optional for an existing ticket."),
       prompt: z.string().min(1).describe("Task prompt for the delegated agent."),
+      handoff: z
+        .string()
+        .min(1)
+        .max(1500)
+        .optional()
+        .describe(
+          "Optional structured phase handoff summary (<= 1,500 chars) passed as task context when starting a fresh batch session on the same ticket.",
+        ),
+      acceptance: z
+        .string()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Optional concise batch acceptance criteria (<= 500 chars)."),
       baseBranch: z.string().min(1).optional().describe("Branch the impl worktree starts from."),
       branchName: z.string().min(1).optional().describe("Branch name for the impl worktree."),
       sourceCwd: z
@@ -797,6 +814,8 @@ export function createRouterTools(
               role: input.role,
               title,
               prompt: input.prompt,
+              ...(input.handoff !== undefined ? { handoff: input.handoff } : {}),
+              ...(input.acceptance !== undefined ? { acceptance: input.acceptance } : {}),
               ...(baseBranch !== undefined ? { baseBranch } : {}),
               ...(branchName !== undefined ? { branchName } : {}),
             },
@@ -1135,6 +1154,12 @@ export function createRouterTools(
         .boolean()
         .default(false)
         .describe("Include cleaned-up tickets in the list view."),
+      compact: z
+        .boolean()
+        .default(false)
+        .describe(
+          "Return compact summaries (active runs, latest phase session, and pending decisions) instead of full historical session records.",
+        ),
       modeOnly: z
         .boolean()
         .default(false)
@@ -1163,17 +1188,38 @@ export function createRouterTools(
           if (ticket === undefined) throw new Error(`工单不存在：${input.ticketId}`);
           if (ticket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可查询");
           const record = await deps.fusionService?.getTicket(ticket.ticketId).catch(() => undefined);
+          const pending =
+            record !== undefined
+              ? Object.values(record.pending ?? {}).filter((item) => item.state !== "resolved")
+              : [];
+          const activeRuns = Object.values(state.activeRuns).filter(
+            (run) => run.ticketId === input.ticketId,
+          );
+          if (input.compact) {
+            return {
+              text: JSON.stringify({
+                ticket: summarizeStatusTicket(ticket, activeRuns, pending.length),
+                activeRuns,
+                ...(record !== undefined
+                  ? {
+                      collaboration: {
+                        openPendingCount: pending.length,
+                        pending,
+                        wakeups: record.wakeups,
+                      },
+                    }
+                  : {}),
+              }),
+            };
+          }
           const collaboration = record !== undefined ? {
-            pending: Object.values(record.pending ?? {}).filter((item) => item.state !== "resolved"),
+            pending,
             wakeups: record.wakeups,
             deliveries: Object.values(record.deliveries ?? {}).map((item) => ({
               ...item,
               kind: record.events?.[item.eventKey]?.kind,
             })),
           } : undefined;
-          const activeRuns = Object.values(state.activeRuns).filter(
-            (run) => run.ticketId === input.ticketId,
-          );
           return { text: JSON.stringify({ ticket, activeRuns, collaboration }) };
         }
         const view = filterStatusView(state, {
@@ -1205,6 +1251,15 @@ export function createRouterTools(
               collaboration[ticket.ticketId]?.openPendingCount ?? 0,
             ),
           );
+        if (input.compact) {
+          return {
+            text: JSON.stringify({
+              summary,
+              activeRuns: view.activeRuns,
+              collaboration,
+            }),
+          };
+        }
         return { text: JSON.stringify({ ...view, summary, collaboration }) };
       } catch (error) {
         return { isError: true, text: errorMessage(error) };

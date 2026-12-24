@@ -88,15 +88,19 @@ export function isQuotaOrUnavailableError(message: string): boolean {
   return QUOTA_OR_UNAVAILABLE_PATTERN.test(message.replace(/[_-]+/g, " "));
 }
 
-const CONTEXT_WINDOW_ERROR_PATTERN =
-  /context[\s_-]*window[\s_-]*exceeded|maximum context length/i;
+const CONTEXT_OVERFLOW_ERROR_PATTERN =
+  /prompt\s+is\s+too\s+long|context[\s_-]*window[\s_-]*exceeded|maximum\s+context\s+length|input\s+is\s+too\s+long|request\s+too\s+large[^\n]*tokens|tokens\s*>\s*\d+\s*maximum/i;
+
+export function isContextOverflowError(message: string): boolean {
+  return CONTEXT_OVERFLOW_ERROR_PATTERN.test(message);
+}
 
 const OUTPUT_TRUNCATION_PATTERN =
   /incomplete response[^\n]*max_output_tokens|incomplete\s*:\s*max_output_tokens|\breason["']?\s*[:=]\s*["']?max_output_tokens\b|\b(?:finish_reason|stop_reason)["']?\s*[:=]\s*["']?(?:length|max_tokens|max_output_tokens)\b|\bmax_output_tokens\s+(?:exceeded|reached|limit)\b|output\s+(?:token|length)\s+limit/i;
 
 // 仅匹配结构化截断信号，避免误伤 shell 工具参数里的 max_output_tokens 字段。
 export function isOutputTruncationError(message: string): boolean {
-  if (CONTEXT_WINDOW_ERROR_PATTERN.test(message)) return false;
+  if (isContextOverflowError(message)) return false;
   return OUTPUT_TRUNCATION_PATTERN.test(message);
 }
 

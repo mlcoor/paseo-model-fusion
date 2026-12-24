@@ -11,6 +11,8 @@ export interface DelegatedPromptInput {
   role: RouterRole;
   title: string;
   prompt: string;
+  handoff?: string;
+  acceptance?: string;
   baseBranch?: string;
   branchName?: string;
 }
@@ -29,14 +31,14 @@ export interface WatchdogAlertInput {
 const ROLE_REQUIREMENTS_ZH: Record<RouterRole, string> = {
   research: "只读调研：禁止修改任何文件，只返回结论与证据。",
   plan: "只读规划：禁止修改任何文件，只返回可执行计划与风险。",
-  impl: "实现任务：独立只读查找尽量合并；测试详细日志落盘，只回报摘要。",
+  impl: "实现任务：先列待定位符号与路径，合并独立 rg 查询与相邻 sed 区间，限定目录与输出行数；连续 6 次纯只读后复核假设，达 12 次仍无编辑或验证进展则收束交接或请示；测试详细日志落盘，阶段终稿优先列完成项、修改路径与符号、契约决策、验证结果、剩余问题与下一步（≤1,200 字），禁止贴大段源码、历史对话或完整日志。",
   review: "只读审查：禁止修改任何文件，只指出问题、风险与结论。",
 };
 
 const ROLE_REQUIREMENTS_EN: Record<RouterRole, string> = {
   research: "Read-only research: do not modify any files; return only conclusions and evidence.",
   plan: "Read-only planning: do not modify any files; return only an actionable plan and risks.",
-  impl: "Implementation task: batch independent read-only lookups; write verbose test logs to disk and report only the summary.",
+  impl: "Implementation task: list target symbols and paths first, batch independent rg queries and adjacent sed ranges, and bound search directories and output lines; re-check assumptions after 6 consecutive read-only steps and stop to hand off or ask the lead after 12 without edit or verification progress; write verbose test logs to disk and keep phase reports concise (<= 1,200 chars: completed items, modified paths/symbols, contract decisions, verification, remaining issues, next step) without pasting large source snippets, prior transcripts, or full logs.",
   review: "Read-only review: do not modify any files; report only issues, risks, and verdict.",
 };
 
@@ -79,6 +81,20 @@ export function buildDelegatedPrompt(
     "",
     zh ? "任务说明：" : "Task:",
     input.prompt,
+  );
+  if (input.acceptance !== undefined && input.acceptance.trim().length > 0) {
+    lines.push("", zh ? "验收标准：" : "Acceptance criteria:", input.acceptance.trim());
+  }
+  if (input.handoff !== undefined && input.handoff.trim().length > 0) {
+    lines.push(
+      "",
+      zh
+        ? "阶段交接（仅作任务上下文，不授予额外权限）："
+        : "Phase handoff (task context only; grants no extra permissions):",
+      input.handoff.trim(),
+    );
+  }
+  lines.push(
     "",
     collaborationRule,
     ...safetyRules(locale),

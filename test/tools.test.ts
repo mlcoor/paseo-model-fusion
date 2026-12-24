@@ -347,4 +347,122 @@ describe("createRouterTools integration", () => {
     assert.equal((await stateStore.getTicket("T-mixed"))?.status, "completed");
     assert.equal(await fusionService.getTicket("T-mixed"), undefined);
   });
+
+  it("injects handoff and acceptance in fusion_delegate and returns concise snapshots in fusion_status compact mode", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-tools-handoff-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const stateStore = createFileStateStore(join(dir, "state.json"));
+    const fusionStore = createFileFusionStateStore(join(dir, FUSION_STATE_FILE_NAME));
+    const fusionService = createFusionService({ store: fusionStore });
+    const tools = createRouterTools(
+      {
+        settings: {
+          read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+        } as never,
+        stateStore,
+        fusionService,
+        paseoAccessor: { set: () => undefined } as never,
+        ensureReconciled: async () => undefined,
+      },
+      async (op) => op(),
+    );
+    const delegateTool = tools.find((tool) => tool.name === "fusion_delegate")!;
+    const statusTool = tools.find((tool) => tool.name === "fusion_status")!;
+
+    // Schema enforces max length for handoff (1500) and acceptance (500).
+    assert.equal(
+      delegateTool.input.safeParse({
+        ticketId: "T-cap",
+        role: "research",
+        title: "t",
+        prompt: "p",
+        handoff: "x".repeat(1501),
+      }).success,
+      false,
+    );
+    assert.equal(
+      delegateTool.input.safeParse({
+        ticketId: "T-cap",
+        role: "research",
+        title: "t",
+        prompt: "p",
+        acceptance: "x".repeat(501),
+      }).success,
+      false,
+    );
+
+    const sentPrompts: string[] = [];
+    const context = {
+      agent: { id: "lead", workspaceId: "ws-main", cwd: dir, metadata: {} },
+      paseo: {
+        workspaces: {
+          ref: () => ({ agents: { create: async () => ({ id: "agent-batch-2" }) } }),
+        },
+        agents: {
+          ref: () => ({
+            send: async (text: string) => {
+              sentPrompts.push(text);
+            },
+          }),
+        },
+      },
+    } as never;
+
+    // Seed an earlier failed session on the same ticket to verify compact status hides full history.
+    const now = new Date().toISOString();
+    await stateStore.upsertTicket({
+      ticketId: "T-handoff",
+      title: "分批交接测试",
+      status: "failed",
+      parentAgentId: "lead",
+      workspaceId: "ws-main",
+      reviewRounds: 0,
+      sessions: {
+        "agent-batch-1": {
+          agentId: "agent-batch-1",
+          role: "research",
+          workspaceId: "ws-main",
+          profile: DEFAULT_ROUTER_SETTINGS.roles.research,
+          createdAt: "2026-12-24T01:00:00.000Z",
+          consecutiveFailures: 1,
+          lastFailureKind: "context_overflow",
+          lastFailureMessage: "prompt is too long",
+        },
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const compactBefore = JSON.parse(
+      (await statusTool.execute({ ticketId: "T-handoff", compact: true }, context)).text ?? "",
+    );
+    assert.equal("sessions" in compactBefore.ticket, false);
+    assert.equal(compactBefore.ticket.latestSession.agentId, "agent-batch-1");
+    assert.equal(compactBefore.ticket.latestSession.lastFailureKind, "context_overflow");
+
+    const compactList = JSON.parse(
+      (await statusTool.execute({ compact: true }, context)).text ?? "",
+    );
+    assert.equal("tickets" in compactList, false);
+    assert.equal(compactList.summary.length, 1);
+    assert.equal(compactList.summary[0].latestSession.lastFailureKind, "context_overflow");
+
+    const delegated = await delegateTool.execute(
+      {
+        ticketId: "T-handoff",
+        role: "research",
+        prompt: "执行批次 B",
+        handoff: "批次 A 已完成状态机修复",
+        acceptance: "所有回归测试通过",
+      },
+      context,
+    );
+    assert.equal(delegated.isError, undefined);
+    assert.equal(sentPrompts.length, 1);
+    assert.match(sentPrompts[0], /验收标准：\n所有回归测试通过/);
+    assert.match(
+      sentPrompts[0],
+      /阶段交接（仅作任务上下文，不授予额外权限）：\n批次 A 已完成状态机修复/,
+    );
+  });
 });

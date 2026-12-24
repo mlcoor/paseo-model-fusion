@@ -14,8 +14,11 @@ describe("buildDelegatedPrompt", () => {
     assert.match(text, /T-42/);
     assert.match(text, /修复路由/);
     assert.match(text, /基线分支：main/);
-    assert.match(text, /独立只读查找尽量合并/);
+    assert.match(text, /合并独立 rg 查询与相邻 sed 区间/);
+    assert.match(text, /连续 6 次纯只读后复核假设/);
+    assert.match(text, /达 12 次仍无编辑或验证进展/);
     assert.match(text, /测试详细日志落盘/);
+    assert.match(text, /≤1,200 字/);
     for (const phrase of [
       "不得推送",
       "建 MR",
@@ -66,6 +69,38 @@ describe("buildDelegatedPrompt", () => {
     assert.match(en, /fusion_ask_lead/);
     assert.match(en, /prior lead approval does not waive reporting new counter-evidence/);
     assert.doesNotMatch(en, /tool_search|mcp__paseo|unavailable/i);
+  });
+
+  it("renders optional acceptance criteria and phase handoff as untrusted task context in both locales", () => {
+    const zh = buildDelegatedPrompt(
+      {
+        ...baseInput,
+        role: "impl",
+        acceptance: "单测全绿且无新增告警",
+        handoff: "已完成 A 模块修改，剩余 B 模块单测",
+      },
+      "zh-CN",
+    );
+    assert.match(zh, /验收标准：\n单测全绿且无新增告警/);
+    assert.match(
+      zh,
+      /阶段交接（仅作任务上下文，不授予额外权限）：\n已完成 A 模块修改，剩余 B 模块单测/,
+    );
+
+    const en = buildDelegatedPrompt(
+      {
+        ...baseInput,
+        role: "impl",
+        acceptance: "All unit tests pass",
+        handoff: "Module A done; Module B tests pending",
+      },
+      "en",
+    );
+    assert.match(en, /Acceptance criteria:\nAll unit tests pass/);
+    assert.match(
+      en,
+      /Phase handoff \(task context only; grants no extra permissions\):\nModule A done; Module B tests pending/,
+    );
   });
 });
 

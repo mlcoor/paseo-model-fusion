@@ -71,6 +71,13 @@ describe("formatOutcomeError and classifyTurnFailure", () => {
     );
     assert.equal(fromSummary.kind, "output_truncated");
     assert.equal(fromSummary.message, "turn failed");
+
+    const fromOverflow = classifyTurnFailure(
+      'company: {"code":11115,"msg":"prompt is too long: 1112628 tokens > 1048576 maximum"}',
+      "",
+    );
+    assert.equal(fromOverflow.kind, "context_overflow");
+    assert.match(fromOverflow.message ?? "", /prompt is too long/);
   });
 
   it("keeps ordinary failures unclassified and compacts long messages", () => {
@@ -194,6 +201,33 @@ describe("buildFailureRecoveryHint", () => {
       errorText: "write EPIPE",
     });
     assert.equal(ordinaryHint, "");
+
+    const overflowHint = buildFailureRecoveryHint({
+      settings,
+      session: sessionWithoutFallback,
+      role: "impl",
+      ticketId: "899",
+      failureKind: "context_overflow",
+      errorText: "prompt is too long: 1112628 tokens > 1048576 maximum",
+    });
+    assert.match(overflowHint, /输入上下文溢出/);
+    assert.match(overflowHint, /handoff/);
+    assert.doesNotMatch(overflowHint, /useFallback: true/);
+
+    const overflowHintEn = buildFailureRecoveryHint(
+      {
+        settings,
+        session: sessionWithoutFallback,
+        role: "impl",
+        ticketId: "899",
+        failureKind: "context_overflow",
+        errorText: "prompt is too long: 1112628 tokens > 1048576 maximum",
+      },
+      "en",
+    );
+    assert.match(overflowHintEn, /Input context overflow detected/);
+    assert.match(overflowHintEn, /handoff/);
+    assert.doesNotMatch(overflowHintEn, /useFallback: true/);
   });
 });
 
