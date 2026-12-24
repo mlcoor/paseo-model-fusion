@@ -15,6 +15,7 @@ import {
   formatRelativeTime,
   formatRowActionText,
   isActiveRunState,
+  isSummaryTextExpandable,
   latestActivity,
   latestFailedActivity,
   partitionTicketGroups,
@@ -308,7 +309,10 @@ function WorkspaceInlineLine(props: {
               branch: workspace.branch ?? workspace.name,
             })}
             onPress={() => onOpenWorkspaceByBranch(workspace.id, hostId)}
-            style={({ pressed }) => (pressed ? { backgroundColor: colors.surface1 } : null)}
+            style={({ pressed }) => [
+              styles.branchTrigger,
+              pressed ? { backgroundColor: colors.surface1 } : null,
+            ]}
           >
             <Text
               selectable
@@ -606,16 +610,20 @@ function ActivityStepList(props: {
   );
 }
 
+type SummaryLineKind = "currentStep" | "failedReason" | "failedStep" | "latestMessage" | "status";
+
 interface RowSummaryLine {
+  kind: SummaryLineKind;
   icon?: string;
   iconColor?: string;
   text: string;
+  expandedText?: string;
   textColor: string;
   maxLines: number;
+  expandable: boolean;
   copyPayload?: string;
   copyLabel?: string;
   secondaryError?: string;
-  kind?: "latestMessage";
 }
 
 function skipText(
@@ -961,22 +969,26 @@ function buildRowSummaryLine(
 
   if (row.runState === "waiting_permission") {
     return {
+      kind: "status",
       icon: "ShieldAlert",
       iconColor: colors.statusWarning,
       text: t("activity.waitingPermissionSummary", { count: row.pendingPermissions }),
       textColor: colors.statusWarning,
       maxLines: 1,
+      expandable: false,
     };
   }
 
   if (row.runState === "failed") {
     const reason = failureReason ?? t("activity.failedNoDetail");
     return {
+      kind: "failedReason",
       icon: "AlertCircle",
       iconColor: colors.statusDanger,
       text: reason,
       textColor: colors.statusDanger,
-      maxLines: expanded ? 0 : 2,
+      maxLines: 2,
+      expandable: isSummaryTextExpandable(reason, reason, 2),
       copyPayload: reason,
       copyLabel: t("activity.failedReasonLabel"),
     };
@@ -985,11 +997,13 @@ function buildRowSummaryLine(
   if (row.runState === "running") {
     if (latest !== undefined) {
       const compact = formatCompactActivitySummary(latest);
+      const fullText = latest.summary.trim().length > 0 ? latest.summary.trim() : latest.toolName;
       const isFailedStep = latest.outcome === "failed";
       const secondaryError = isFailedStep
         ? latest.error ?? t("activity.toolFailedNoDetail")
         : undefined;
       return {
+        kind: "currentStep",
         icon: isFailedStep ? "AlertCircle" : categoryIconName(latest.category),
         iconColor: isFailedStep
           ? colors.statusDanger
@@ -997,30 +1011,35 @@ function buildRowSummaryLine(
             ? colors.accent
             : colors.foregroundMuted,
         text: compact,
+        expandedText: fullText,
         textColor: colors.foregroundMuted,
-        maxLines: expanded ? 0 : 1,
+        maxLines: 1,
+        expandable: isSummaryTextExpandable(compact, fullText, 1, secondaryError),
         copyPayload:
           secondaryError !== undefined
-            ? `${latest.summary}\n${t("activity.reasonPrefix", { reason: secondaryError })}`
-            : latest.summary,
+            ? `${fullText}\n${t("activity.reasonPrefix", { reason: secondaryError })}`
+            : fullText,
         copyLabel: t("activity.currentStepLabel"),
         ...(secondaryError !== undefined ? { secondaryError } : {}),
       };
     }
     if (row.latestMessage !== undefined) {
       return {
+        kind: "latestMessage",
         text: row.latestMessage,
         textColor: colors.foregroundMuted,
         maxLines: 2,
+        expandable: isSummaryTextExpandable(row.latestMessage, row.latestMessage, 2),
         copyPayload: row.latestMessage,
         copyLabel: t("activity.replyContentLabel"),
-        kind: "latestMessage",
       };
     }
     return {
+      kind: "status",
       text: t("activity.waitingFirstStep"),
       textColor: colors.foregroundMuted,
       maxLines: 1,
+      expandable: false,
     };
   }
 
@@ -1030,11 +1049,13 @@ function buildRowSummaryLine(
       detail: latestFailed.error ?? latestFailed.summary,
     });
     return {
+      kind: "failedStep",
       icon: "AlertCircle",
       iconColor: colors.statusDanger,
       text,
       textColor: colors.statusDanger,
       maxLines: 2,
+      expandable: isSummaryTextExpandable(text, text, 2),
       copyPayload: text,
       copyLabel: t("activity.failedReasonLabel"),
     };
@@ -1042,12 +1063,13 @@ function buildRowSummaryLine(
 
   if (row.latestMessage !== undefined) {
     return {
+      kind: "latestMessage",
       text: row.latestMessage,
       textColor: colors.foregroundMuted,
       maxLines: 2,
+      expandable: isSummaryTextExpandable(row.latestMessage, row.latestMessage, 2),
       copyPayload: row.latestMessage,
       copyLabel: t("activity.replyContentLabel"),
-      kind: "latestMessage",
     };
   }
 
@@ -1083,7 +1105,7 @@ function SessionRow(props: {
   const appLocale = resolveAppLocale(locale);
   const [allStepsExpanded, setAllStepsExpanded] = useState(false);
   const [expandAllGeneration, setExpandAllGeneration] = useState(0);
-  const [messageExpanded, setMessageExpanded] = useState(false);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
 
   useEffect(() => {
     if (!expanded) {
@@ -1117,14 +1139,25 @@ function SessionRow(props: {
   ];
   const countsText = formatCountsText(row.counts, appLocale);
   const summaryLine = buildRowSummaryLine(row, expanded, colors, appLocale, t);
-  const latestMessage = row.latestMessage;
-  const isLatestMessageSummary =
-    summaryLine?.kind === "latestMessage" && latestMessage !== undefined;
-  const canExpandMessage =
-    isLatestMessageSummary &&
-    latestMessage !== undefined &&
-    (latestMessage.length > 80 || latestMessage.includes("\n"));
-  const summaryMaxLines = isLatestMessageSummary && messageExpanded ? 0 : (summaryLine?.maxLines ?? 0);
+  const summaryKind = summaryLine?.kind ?? null;
+  // 摘要类型切换（如从运行中步骤切到最终回复）时重置展开态，避免长正文自动铺开。
+  useEffect(() => {
+    setSummaryExpanded(false);
+  }, [summaryKind]);
+  const canExpandSummary = summaryLine?.expandable === true;
+  const summaryMaxLines = canExpandSummary && summaryExpanded ? 0 : (summaryLine?.maxLines ?? 0);
+  const summaryDisplayText =
+    canExpandSummary && summaryExpanded
+      ? (summaryLine?.expandedText ?? summaryLine?.text ?? "")
+      : (summaryLine?.text ?? "");
+  const summaryToggleTooltip =
+    summaryLine?.kind === "currentStep"
+      ? summaryExpanded
+        ? t("activity.collapseCurrentStep")
+        : t("activity.expandCurrentStep")
+      : summaryExpanded
+        ? t("activity.collapseFailedReason")
+        : t("activity.expandFailedReason");
 
   // 通过负外边距放置左侧细色条，保持所有条目的状态圆点严格纵向对齐。
   const exceptionBarStyle =
@@ -1197,7 +1230,7 @@ function SessionRow(props: {
               lineHeight: typography.smLineHeight,
             },
           ]}
-          numberOfLines={1}
+          numberOfLines={expanded ? undefined : 1}
         >
           {metaParts.join(" · ")}
         </Text>
@@ -1219,7 +1252,12 @@ function SessionRow(props: {
         <View style={[styles.summaryBlock, styles.indented]}>
           <View style={styles.summaryLineRow}>
             {summaryLine.icon !== undefined ? (
-              <View style={styles.summaryIconSlot}>
+              <View
+                style={[
+                  styles.summaryIconSlot,
+                  { paddingTop: Math.max(2, Math.round((typography.contentLineHeight - 12) / 2)) },
+                ]}
+              >
                 <Icon
                   name={summaryLine.icon}
                   size={12}
@@ -1239,23 +1277,42 @@ function SessionRow(props: {
               ]}
               numberOfLines={summaryMaxLines > 0 ? summaryMaxLines : undefined}
             >
-              {summaryLine.text}
+              {summaryDisplayText}
             </Text>
+            {canExpandSummary && summaryLine.kind !== "latestMessage" ? (
+              <View
+                style={[
+                  styles.summaryExpandSlot,
+                  { paddingTop: Math.max(0, Math.round((typography.contentLineHeight - 16) / 2)) },
+                ]}
+              >
+                <TooltipIconButton
+                  icon={summaryExpanded ? "ChevronUp" : "ChevronDown"}
+                  iconSize={12}
+                  iconColor={colors.foregroundMuted}
+                  tooltip={summaryToggleTooltip}
+                  compact
+                  colors={colors}
+                  fontSize={typography.sm}
+                  onPress={() => setSummaryExpanded((value) => !value)}
+                />
+              </View>
+            ) : null}
           </View>
-          {canExpandMessage ? (
+          {canExpandSummary && summaryLine.kind === "latestMessage" ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
-                messageExpanded ? t("activity.collapseMessage") : t("activity.expandMessage")
+                summaryExpanded ? t("activity.collapseMessage") : t("activity.expandMessage")
               }
-              onPress={() => setMessageExpanded((value) => !value)}
+              onPress={() => setSummaryExpanded((value) => !value)}
               style={({ pressed }) => [
                 styles.subtleInlineAction,
                 pressed ? { backgroundColor: colors.surface1 } : null,
               ]}
             >
               <Icon
-                name={messageExpanded ? "ChevronUp" : "ChevronDown"}
+                name={summaryExpanded ? "ChevronUp" : "ChevronDown"}
                 size={11}
                 color={colors.foregroundMuted}
               />
@@ -1269,7 +1326,7 @@ function SessionRow(props: {
                   },
                 ]}
               >
-                {messageExpanded ? t("activity.collapseMessage") : t("activity.expandMessage")}
+                {summaryExpanded ? t("activity.collapseMessage") : t("activity.expandMessage")}
               </Text>
             </Pressable>
           ) : null}
@@ -1285,7 +1342,7 @@ function SessionRow(props: {
                   lineHeight: typography.smLineHeight,
                 },
               ]}
-              numberOfLines={expanded ? undefined : 1}
+              numberOfLines={summaryExpanded ? undefined : 1}
             >
               {t("activity.reasonPrefix", { reason: summaryLine.secondaryError })}
             </Text>
@@ -1352,7 +1409,7 @@ function SessionRow(props: {
               onPress={toggleAllSteps}
             />
           ) : null}
-          {expanded && summaryLine?.copyPayload !== undefined && summaryLine.copyPayload.length > 0 ? (
+          {(expanded || summaryExpanded) && summaryLine?.copyPayload !== undefined && summaryLine.copyPayload.length > 0 ? (
             <TooltipIconButton
               icon="Copy"
               iconColor={colors.foregroundMuted}
@@ -2537,6 +2594,7 @@ const styles = StyleSheet.create({
   activeList: {},
   itemContainer: {
     paddingVertical: 14,
+    minWidth: 0,
   },
   emptyState: {
     paddingVertical: 22,
@@ -2553,9 +2611,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     marginHorizontal: -4,
     borderRadius: 6,
+    minWidth: 0,
   },
   sectionDisclosureTitle: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     fontWeight: "500",
     opacity: 0.85,
   },
@@ -2574,14 +2635,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  groupSection: { gap: 10 },
-  groupHeaderBlock: { gap: 4 },
+  groupSection: { gap: 10, minWidth: 0 },
+  groupHeaderBlock: { gap: 4, minWidth: 0 },
   groupHeaderRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    minWidth: 0,
   },
-  groupTitle: { flex: 1, fontWeight: "600" },
+  groupTitle: { flex: 1, flexShrink: 1, minWidth: 0, fontWeight: "600" },
   groupCount: { fontWeight: "400", opacity: 0.7, flexShrink: 0 },
   groupHeaderTrigger: {
     flex: 1,
@@ -2600,12 +2662,13 @@ const styles = StyleSheet.create({
     paddingLeft: 10,
     paddingTop: 4,
   },
-  groupRows: { gap: 14 },
-  sessionRow: { gap: 5 },
+  groupRows: { gap: 14, minWidth: 0 },
+  sessionRow: { gap: 5, minWidth: 0 },
   sessionTitleRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+    minWidth: 0,
   },
   dotSlot: {
     width: 14,
@@ -2626,12 +2689,12 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
   },
-  sessionTitle: { flex: 1, fontWeight: "600", lineHeight: 19 },
+  sessionTitle: { flex: 1, flexShrink: 1, minWidth: 0, fontWeight: "600", lineHeight: 19 },
   rightMeta: { fontWeight: "500", flexShrink: 0, opacity: 0.75 },
   indented: { paddingLeft: 22 },
   metaRow: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: 6,
     minWidth: 0,
   },
@@ -2648,6 +2711,8 @@ const styles = StyleSheet.create({
   },
   metaLine: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     lineHeight: 15,
     opacity: 0.78,
   },
@@ -2656,6 +2721,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+    minWidth: 0,
   },
   workspaceMeta: {
     flex: 1,
@@ -2664,25 +2730,34 @@ const styles = StyleSheet.create({
     gap: 5,
     minWidth: 0,
   },
-  branchText: { flexShrink: 1, lineHeight: 15, opacity: 0.8 },
+  branchTrigger: { flexShrink: 1, minWidth: 0, borderRadius: 4 },
+  branchText: { flexShrink: 1, minWidth: 0, lineHeight: 15, opacity: 0.8 },
   diffGroup: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 },
   diffText: { fontWeight: "500" },
   summaryBlock: {
     gap: 3,
     paddingTop: 2,
+    minWidth: 0,
   },
   summaryLineRow: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 6,
+    minWidth: 0,
   },
   summaryIconSlot: {
     paddingTop: 2,
     flexShrink: 0,
     opacity: 0.85,
   },
+  summaryExpandSlot: {
+    flexShrink: 0,
+  },
+  // 在横向 flex 行内显式声明 minWidth: 0，避免长不可断 token 撑破侧边栏宽度导致右侧裁切。
   summaryLineText: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     lineHeight: 17,
     opacity: 0.88,
   },
@@ -2847,8 +2922,9 @@ const styles = StyleSheet.create({
     paddingLeft: 14,
     marginTop: 8,
     gap: 4,
+    minWidth: 0,
   },
-  stepItem: { gap: 4 },
+  stepItem: { gap: 4, minWidth: 0 },
   stepCompactRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2857,6 +2933,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     marginHorizontal: -4,
     borderRadius: 5,
+    minWidth: 0,
   },
   stepDot: {
     width: 5,
@@ -2872,6 +2949,8 @@ const styles = StyleSheet.create({
   },
   stepCompactSummary: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     opacity: 0.72,
   },
   stepTime: {
@@ -2882,13 +2961,15 @@ const styles = StyleSheet.create({
     paddingLeft: 11,
     paddingBottom: 4,
     gap: 3,
+    minWidth: 0,
   },
-  editDetail: { gap: 6 },
+  editDetail: { gap: 6, minWidth: 0 },
   editFileBlock: {
     gap: 3,
     backgroundColor: "rgba(127,127,127,0.08)",
     borderRadius: 6,
     padding: 8,
+    minWidth: 0,
   },
   editFileHeader: {
     fontWeight: "600",
@@ -2897,7 +2978,7 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     opacity: 0.72,
   },
-  editDiffLines: { gap: 1 },
+  editDiffLines: { gap: 1, minWidth: 0 },
   editDiffLine: {
     flexShrink: 1,
     minWidth: 0,
@@ -2906,10 +2987,12 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   stepFullText: {
+    minWidth: 0,
     lineHeight: 16,
     opacity: 0.85,
   },
   stepErrorText: {
+    minWidth: 0,
     lineHeight: 16,
     fontWeight: "500",
   },
@@ -2941,11 +3024,12 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     alignSelf: "flex-start",
   },
-  otherLeadBlock: { gap: 6, paddingVertical: 4 },
+  otherLeadBlock: { gap: 6, paddingVertical: 4, minWidth: 0 },
   otherLeadRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    minWidth: 0,
   },
   otherLeadTrigger: {
     flex: 1,
@@ -2961,6 +3045,7 @@ const styles = StyleSheet.create({
   otherLeadItems: {
     paddingLeft: 10,
     gap: 10,
+    minWidth: 0,
   },
   footnoteWrap: {
     paddingTop: 12,

@@ -895,6 +895,28 @@ export function formatCompactActivitySummary(
   return summary.replace(/\s+/g, " ").trim();
 }
 
+function visualColumnWidth(text: string): number {
+  let width = 0;
+  for (const char of text) {
+    width += char.charCodeAt(0) > 0x7f ? 2 : 1;
+  }
+  return width;
+}
+
+export function isSummaryTextExpandable(
+  compactText: string,
+  fullText: string,
+  maxLines: number,
+  secondaryError?: string,
+): boolean {
+  if (maxLines <= 0) return false;
+  if (fullText !== compactText) return true;
+  if (compactText.includes("\n")) return true;
+  if (secondaryError !== undefined && secondaryError.length > 0) return true;
+  const threshold = maxLines === 1 ? 24 : 56;
+  return visualColumnWidth(compactText) > threshold;
+}
+
 export function shouldShowGroupWorkspace(
   workspace: WorkspaceSummary | null,
   currentWorkspaceId: string,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { describeToolCallError } from "../client/activity/model.ts";
+import { describeToolCallError, isSummaryTextExpandable } from "../client/activity/model.ts";
 import {
   MAX_HISTORY_LEADS,
   getLeadHistoryState,
@@ -139,5 +139,43 @@ describe("activity panel state", () => {
     assert.equal(keys[keys.length - 1], `lead-${MAX_HISTORY_LEADS + 2}`);
     assert.equal(getLeadHistoryState(state, "lead-0").historyOpen, false);
     assert.equal(getLeadHistoryState(state, "lead-3").historyOpen, true);
+  });
+});
+
+describe("summary line expandability", () => {
+  it("marks long single-line commands, shortened paths, and failed steps as expandable", () => {
+    assert.equal(isSummaryTextExpandable("git status", "git status", 1), false);
+    assert.equal(
+      isSummaryTextExpandable(
+        "cat node_modules/@getpaseo/plugin/dist/client/ui.d.ts",
+        "cat node_modules/@getpaseo/plugin/dist/client/ui.d.ts",
+        1,
+      ),
+      true,
+    );
+    assert.equal(
+      isSummaryTextExpandable("git status", "cd /repo/worktree && git status", 1),
+      true,
+    );
+    assert.equal(
+      isSummaryTextExpandable("…/activity/ActivityView.tsx", "/repo/client/activity/ActivityView.tsx", 1),
+      true,
+    );
+    assert.equal(isSummaryTextExpandable("npm test", "npm test", 1, "退出码 1"), true);
+    assert.equal(isSummaryTextExpandable("查询当前主控状态和已派发工单进展", "查询当前主控状态和已派发工单进展", 1), true);
+  });
+
+  it("handles two-line summaries for replies and failure reasons", () => {
+    assert.equal(isSummaryTextExpandable("已完成审查。", "已完成审查。", 2), false);
+    assert.equal(isSummaryTextExpandable("第一行\n第二行", "第一行\n第二行", 2), true);
+    assert.equal(
+      isSummaryTextExpandable(
+        "已完成审查，发现若干边界条件和布局溢出问题需要继续跟进处理。",
+        "已完成审查，发现若干边界条件和布局溢出问题需要继续跟进处理。",
+        2,
+      ),
+      true,
+    );
+    assert.equal(isSummaryTextExpandable("anything", "anything", 0), false);
   });
 });
