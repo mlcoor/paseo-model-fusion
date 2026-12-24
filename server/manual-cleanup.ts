@@ -2,6 +2,7 @@ import type { AgentToolContext } from "@getpaseo/plugin/server";
 import {
   assertSessionCleanupSafe,
   cleanWorktreeForForceArchive,
+  findOtherUncleanedTicketsForWorkspace,
   findWorktreeByDirectory,
   forceRemoveWorktree,
   inspectWorktreeForCleanup,
@@ -36,6 +37,7 @@ interface CleanupContext {
   branch?: string;
   baseBranch?: string;
   directory?: string;
+  worktreeSharedWithTickets: string[];
   activeRuns: Awaited<ReturnType<RouterStateStore["listActiveRuns"]>>;
   activeAgents: Awaited<ReturnType<RouterPaseo["agents"]["list"]>>["entries"];
 }
@@ -104,9 +106,11 @@ function previewBase(
 async function loadActiveContext(
   deps: ManualCleanupDependencies,
   ticket: TicketRecord,
-  locale: AppLocale,
 ): Promise<CleanupContext> {
-  const activeRuns = await deps.stateStore.listActiveRuns();
+  const [activeRuns, allTickets] = await Promise.all([
+    deps.stateStore.listActiveRuns(),
+    deps.stateStore.listTickets(),
+  ]);
   const activeAgents = (
     await deps.paseo.agents.list({
       scope: "active",
@@ -114,25 +118,29 @@ async function loadActiveContext(
       filter: { includeArchived: false },
     })
   ).entries;
+  const resolvedWorkspaceId = ticket.workspaceId ?? ticket.cleanupWorkspaceId;
+  const worktreeSharedWithTickets =
+    !ticket.cleanedAt && resolvedWorkspaceId !== undefined
+      ? findOtherUncleanedTicketsForWorkspace(
+          allTickets,
+          ticket.ticketId,
+          resolvedWorkspaceId,
+        ).map((other) => other.ticketId)
+      : [];
   let directory: string | undefined;
-  if (!ticket.cleanedAt && (ticket.workspaceId !== undefined || ticket.cleanupWorkspaceId !== undefined)) {
-    const workspaceId = ticket.workspaceId ?? ticket.cleanupWorkspaceId;
-    if (workspaceId === undefined) throw new Error(text(locale, "缺少工作区", "Missing workspace"));
-    const handle = deps.paseo.workspaces.ref(workspaceId);
+  if (!ticket.cleanedAt && resolvedWorkspaceId !== undefined && worktreeSharedWithTickets.length === 0) {
+    const handle = deps.paseo.workspaces.ref(resolvedWorkspaceId);
     const refreshed = await handle.refresh();
     const candidate = refreshed ? refreshed.workspaceDirectory ?? handle.directory : undefined;
     if (candidate !== undefined && candidate.length > 0) directory = candidate;
   }
   return {
     ticket,
-    ...(ticket.workspaceId !== undefined
-      ? { workspaceId: ticket.workspaceId }
-      : ticket.cleanupWorkspaceId !== undefined
-        ? { workspaceId: ticket.cleanupWorkspaceId }
-        : {}),
+    ...(resolvedWorkspaceId !== undefined ? { workspaceId: resolvedWorkspaceId } : {}),
     ...(ticket.branchName !== undefined ? { branch: ticket.branchName } : {}),
     ...(ticket.baseBranch !== undefined ? { baseBranch: ticket.baseBranch } : {}),
     ...(directory !== undefined ? { directory } : {}),
+    worktreeSharedWithTickets,
     activeRuns,
     activeAgents,
   };
@@ -314,6 +322,7 @@ async function inspectShared(
   }
   const sessions: TicketSession[] = [];
   const worktreeId = worktreeWorkspaceId(ticket);
+  const retainSharedWorktree = context.worktreeSharedWithTickets.length > 0;
   for (const session of Object.values(ticket.sessions)) {
     if (!session.workspaceId) {
       return {
@@ -324,7 +333,7 @@ async function inspectShared(
         },
       };
     }
-    if (worktreeId !== undefined && session.workspaceId === worktreeId) continue;
+    if (!retainSharedWorktree && worktreeId !== undefined && session.workspaceId === worktreeId) continue;
     const refreshed = await deps.paseo.agents.ref(session.agentId).refresh();
     if (!refreshed) {
       return {
@@ -337,7 +346,7 @@ async function inspectShared(
     }
     const agent = refreshed.agent;
     if (agent.archivedAt !== undefined && agent.archivedAt !== null) continue;
-    if (agent.workspaceId === worktreeId && worktreeId !== undefined) continue;
+    if (!retainSharedWorktree && agent.workspaceId === worktreeId && worktreeId !== undefined) continue;
     if (isAgentBusy(agent)) {
       return {
         sessions: [],
@@ -348,12 +357,18 @@ async function inspectShared(
       };
     }
     try {
-      assertSessionCleanupSafe(ticket.ticketId, ticket.parentAgentId ?? "", session, {
-        id: agent.id,
-        ...(agent.workspaceId !== null ? { workspaceId: agent.workspaceId } : {}),
-        status: agent.status,
-        labels: agent.labels,
-      });
+      assertSessionCleanupSafe(
+        ticket.ticketId,
+        ticket.parentAgentId ?? "",
+        session,
+        {
+          id: agent.id,
+          ...(agent.workspaceId !== null ? { workspaceId: agent.workspaceId } : {}),
+          status: agent.status,
+          labels: agent.labels,
+        },
+        retainSharedWorktree,
+      );
     } catch (error) {
       return { sessions: [], skip: { reason: "unknown_target", detail: errorMessage(error) } };
     }
@@ -362,8 +377,12 @@ async function inspectShared(
   return { sessions };
 }
 
-function ticketMode(ticket: TicketRecord): CleanupTicketPreview["mode"] {
+function ticketMode(
+  ticket: TicketRecord,
+  worktreeSharedWithTickets: readonly string[] = [],
+): CleanupTicketPreview["mode"] {
   if (ticket.cleanedAt !== undefined) return "metadata";
+  if (worktreeSharedWithTickets.length > 0) return "shared";
   if (isWorktreeTicket(ticket)) return "worktree";
   return "shared";
 }
@@ -381,8 +400,8 @@ export async function buildCleanupPreview(
   force: boolean,
   locale: AppLocale,
 ): Promise<CleanupTicketPreview> {
-  const context = await loadActiveContext(deps, ticket, locale);
-  const mode = ticketMode(ticket);
+  const context = await loadActiveContext(deps, ticket);
+  const mode = ticketMode(ticket, context.worktreeSharedWithTickets);
   const preview = previewBase(ticket, mode);
   preview.branch = context.branch ?? ticket.branchName ?? null;
   preview.baseBranch = context.baseBranch ?? ticket.baseBranch ?? null;
@@ -689,8 +708,8 @@ async function executeTicketCleanup(
   force: boolean,
   locale: AppLocale,
 ): Promise<CleanupResult> {
-  const context = await loadActiveContext(deps, ticket, locale);
-  if (ticketMode(ticket) !== "worktree") {
+  const context = await loadActiveContext(deps, ticket);
+  if (ticketMode(ticket, context.worktreeSharedWithTickets) !== "worktree") {
     return executeSharedOrMetadataCleanup(deps, ticket, context, locale);
   }
   return executeWorktreeCleanup(deps, ticket, context, force, locale);

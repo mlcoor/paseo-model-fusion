@@ -10,9 +10,11 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   assertSessionCleanupSafe,
+  findOtherUncleanedTicketsForWorkspace,
   findWorktreeByDirectory,
-  readWorktreeEntries,
   inspectWorktreeForCleanup,
+  inspectWorktreeForReuse,
+  readWorktreeEntries,
 } from "./cleanup.ts";
 import { deleteFusionRecordAfterCleanup, markCleaned } from "./ticket-state.ts";
 import {
@@ -260,7 +262,10 @@ async function cleanupSharedSessions(
   context: AgentToolContext,
   deps: RouterToolDependencies,
   dryRun: boolean,
+  worktreeRetainedForTickets?: string[],
 ): Promise<AgentToolResult> {
+  const allowImpl =
+    worktreeRetainedForTickets !== undefined && worktreeRetainedForTickets.length > 0;
   const pending: string[] = [];
   for (const session of Object.values(ticket.sessions)) {
     const handle = context.paseo.agents.ref(session.agentId);
@@ -268,10 +273,16 @@ async function cleanupSharedSessions(
     if (!current) throw new Error(`无法核验子会话 ${session.agentId}`);
     const agent = current.agent;
     if (agent.archivedAt) continue;
-    assertSessionCleanupSafe(ticket.ticketId, context.agent.id, session, agent);
+    assertSessionCleanupSafe(ticket.ticketId, context.agent.id, session, agent, allowImpl);
     pending.push(session.agentId);
   }
-  const result = { ticketId: ticket.ticketId, dryRun, sessionsOnly: true, agentIds: pending };
+  const result = {
+    ticketId: ticket.ticketId,
+    dryRun,
+    sessionsOnly: true,
+    agentIds: pending,
+    ...(allowImpl ? { worktreeRetainedForTickets } : {}),
+  };
   if (dryRun) return { text: JSON.stringify(result) };
   for (const id of pending) await context.paseo.agents.ref(id).archive();
   await markCleaned(deps.stateStore, ticket.ticketId);
@@ -687,6 +698,13 @@ export function createRouterTools(
         ),
       baseBranch: z.string().min(1).optional().describe("Branch the impl worktree starts from."),
       branchName: z.string().min(1).optional().describe("Branch name for the impl worktree."),
+      workspaceId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Optional existing same-repo worktree workspaceId (impl role only) to reuse directly instead of creating a new worktree; cannot be combined with baseBranch or branchName.",
+        ),
       sourceCwd: z
         .string()
         .min(1)
@@ -739,9 +757,27 @@ export function createRouterTools(
           if (input.reviewScope !== undefined && input.role !== "review") {
             throw new Error("reviewScope 仅支持在 review 角色委派时传入");
           }
+          if (input.workspaceId !== undefined && input.role !== "impl") {
+            throw new Error("workspaceId 仅支持在 impl 角色委派时传入");
+          }
+          if (
+            input.workspaceId !== undefined &&
+            (input.baseBranch !== undefined || input.branchName !== undefined)
+          ) {
+            throw new Error("复用已有 workspaceId 时不能同时指定 baseBranch 或 branchName");
+          }
           await deps.ensureReconciled(context.paseo);
           const existingTicket = await deps.stateStore.getTicket(input.ticketId);
           if (existingTicket && existingTicket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可派发");
+          if (
+            existingTicket?.workspaceId !== undefined &&
+            input.workspaceId !== undefined &&
+            existingTicket.workspaceId !== input.workspaceId
+          ) {
+            throw new Error(
+              `工单 ${input.ticketId} 已绑定工作区 ${existingTicket.workspaceId}，不能更改为 ${input.workspaceId}`,
+            );
+          }
           if (existingTicket && input.role === "review" && deps.fusionService) {
             const record = await deps.fusionService.getTicket(input.ticketId);
             const blocking = Object.values(record?.pending ?? {}).some(
@@ -757,7 +793,7 @@ export function createRouterTools(
 
           let targetWorkspaceId: string | undefined;
           if (input.role === "impl") {
-            targetWorkspaceId = existingTicket?.workspaceId;
+            targetWorkspaceId = existingTicket?.workspaceId ?? input.workspaceId;
           } else if (input.role === "review") {
             targetWorkspaceId = existingTicket?.workspaceId ?? context.agent.workspaceId ?? undefined;
             if (targetWorkspaceId === undefined) {
@@ -790,7 +826,7 @@ export function createRouterTools(
           });
 
           const baseBranch = input.baseBranch ?? existingTicket?.baseBranch;
-          const branchName = input.branchName ?? existingTicket?.branchName;
+          let branchName = input.branchName ?? existingTicket?.branchName;
           const now = new Date().toISOString();
 
           let plannedWorkspaceId: string | undefined = targetWorkspaceId;
@@ -812,6 +848,20 @@ export function createRouterTools(
           } else {
             if (targetWorkspaceId === undefined) {
               throw new Error("缺少可用工作区，无法创建子会话");
+            }
+            if (
+              input.role === "impl" &&
+              existingTicket?.workspaceId === undefined &&
+              input.workspaceId !== undefined
+            ) {
+              const directory = await resolveWorkspaceDirectory(
+                context.paseo.workspaces.ref(input.workspaceId),
+              );
+              const reused = await inspectWorktreeForReuse(
+                directory,
+                input.sourceCwd ?? context.agent.cwd,
+              );
+              branchName = reused.branch;
             }
             plannedWorkspaceId = targetWorkspaceId;
           }
@@ -1064,6 +1114,20 @@ export function createRouterTools(
           }
           if (workspaceId === undefined) {
             return cleanupSharedSessions(ticket, context, deps, input.dryRun);
+          }
+          const otherHolders = findOtherUncleanedTicketsForWorkspace(
+            Object.values((await deps.stateStore.load()).tickets),
+            input.ticketId,
+            workspaceId,
+          );
+          if (otherHolders.length > 0) {
+            return cleanupSharedSessions(
+              ticket,
+              context,
+              deps,
+              input.dryRun,
+              otherHolders.map((other) => other.ticketId),
+            );
           }
           const activeAgents = await context.paseo.agents.list({
             scope: "active",

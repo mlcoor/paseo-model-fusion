@@ -1,4 +1,4 @@
-import { ROUTER_LABELS, type TicketSession } from "./types.ts";
+import { ROUTER_LABELS, type TicketRecord, type TicketSession } from "./types.ts";
 import { execCommand } from "@getpaseo/plugin/server";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
@@ -203,6 +203,35 @@ export async function forceRemoveWorktree(
   if (!result.ok) throw new Error(`强制移除 worktree 失败：${result.message}`);
 }
 
+export async function inspectWorktreeForReuse(
+  directory: string,
+  expectedRepoDir: string,
+  runner: GitRunner = execCommand,
+): Promise<{ branch: string; commonRepoDir: string }> {
+  const commonRepoDir = await readCommonRepoDir(directory, runner);
+  const callerRepoDir = await readCommonRepoDir(expectedRepoDir, runner);
+  if (resolve(commonRepoDir) !== resolve(callerRepoDir)) {
+    throw new Error(`工作区 ${directory} 不属于当前仓库，禁止跨仓库复用`);
+  }
+  const entries = await readWorktreeEntries(commonRepoDir, runner);
+  assertIndependentWorktree(entries, directory, undefined);
+  const branch = await readCurrentBranch(directory, runner);
+  return { branch, commonRepoDir };
+}
+
+export function findOtherUncleanedTicketsForWorkspace(
+  tickets: readonly TicketRecord[],
+  ticketId: string,
+  workspaceId: string,
+): TicketRecord[] {
+  return tickets.filter(
+    (other) =>
+      other.ticketId !== ticketId &&
+      other.cleanedAt === undefined &&
+      (other.workspaceId === workspaceId || other.cleanupWorkspaceId === workspaceId),
+  );
+}
+
 export async function inspectWorktreeForCleanup(
   directory: string,
   force = false,
@@ -224,9 +253,10 @@ export function assertSessionCleanupSafe(
   ownerId: string,
   session: Pick<TicketSession, "agentId" | "role" | "workspaceId">,
   agent: { id: string; workspaceId?: string; status: string; labels?: Record<string, string> | null },
+  allowImpl = false,
 ) {
   const labels = agent.labels;
-  if (session.role === "impl" || !session.workspaceId || agent.workspaceId !== session.workspaceId ||
+  if ((!allowImpl && session.role === "impl") || !session.workspaceId || agent.workspaceId !== session.workspaceId ||
       agent.id !== session.agentId || agent.id === ownerId || labels?.["paseo.parent-agent-id"] !== ownerId ||
       labels[ROUTER_LABELS.delegated] !== "true" || labels[ROUTER_LABELS.ticket] !== ticketId ||
       labels[ROUTER_LABELS.role] !== session.role) {

@@ -35,14 +35,14 @@ export interface WatchdogAlertInput {
 const ROLE_REQUIREMENTS_ZH: Record<RouterRole, string> = {
   research: "只读调研：禁止修改任何文件，只返回结论与证据。",
   plan: "只读规划：禁止修改任何文件，只返回可执行计划与风险。",
-  impl: "实现任务：先列待定位符号与路径，合并独立 rg 查询与相邻 sed 区间，限定目录与输出行数；连续 6 次纯只读后复核假设，达 12 次仍无编辑或验证进展则收束交接或请示；测试详细日志落盘，每批验证通过后在当前 worktree 提交批次 commit（除非任务要求不提交），阶段终稿优先列完成项、commit SHA、修改路径与符号、契约决策、验证结果、剩余问题与下一步（≤1,200 字），禁止贴大段源码、历史对话或完整日志。",
+  impl: "实现任务：先列待定位符号与路径，合并独立 rg 查询与相邻 sed 区间，限定目录与输出行数；连续 6 次纯只读后复核假设，达 12 次仍无编辑或验证进展，或发现前置设计不清无法落笔第一处核心修改时，调用 fusion_ask_lead 交回主控转 plan 或澄清；测试详细日志落盘，每批验证通过后在当前 worktree 提交批次 commit（除非任务要求不提交），阶段终稿优先列完成项、commit SHA、修改路径与符号、契约决策、验证结果、剩余问题与下一步（≤1,200 字），禁止贴大段源码、历史对话或完整日志。",
   review: "只读审查：禁止修改任何文件，只指出问题、风险与结论。",
 };
 
 const ROLE_REQUIREMENTS_EN: Record<RouterRole, string> = {
   research: "Read-only research: do not modify any files; return only conclusions and evidence.",
   plan: "Read-only planning: do not modify any files; return only an actionable plan and risks.",
-  impl: "Implementation task: list target symbols and paths first, batch independent rg queries and adjacent sed ranges, and bound search directories and output lines; re-check assumptions after 6 consecutive read-only steps and stop to hand off or ask the lead after 12 without edit or verification progress; write verbose test logs to disk, create a batch commit in the worktree after verification passes (unless instructed otherwise), and keep phase reports concise (<= 1,200 chars: completed items, commit SHA, modified paths/symbols, contract decisions, verification, remaining issues, next step) without pasting large source snippets, prior transcripts, or full logs.",
+  impl: "Implementation task: list target symbols and paths first, batch independent rg queries and adjacent sed ranges, and bound search directories and output lines; re-check assumptions after 6 consecutive read-only steps, and after 12 without edit or verification progress—or when unclear design blocks the first core edit—call fusion_ask_lead so the lead can clarify or route to plan; write verbose test logs to disk, create a batch commit in the worktree after verification passes (unless instructed otherwise), and keep phase reports concise (<= 1,200 chars: completed items, commit SHA, modified paths/symbols, contract decisions, verification, remaining issues, next step) without pasting large source snippets, prior transcripts, or full logs.",
   review: "Read-only review: do not modify any files; report only issues, risks, and verdict.",
 };
 

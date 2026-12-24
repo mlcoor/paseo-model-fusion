@@ -20,7 +20,7 @@
 - `impl` 自动创建独立的后台 Git worktree 与分支隔离开发。
 - `review` 优先在对应工单的 `impl` worktree 中以只读方式审查；工单无 `impl` worktree 时回退至调用方当前工作区审查。
 
-`fusion_delegate` 负责按角色创建全新子会话（支持备用模型回退、授权模型升级、可选 `handoff` / `acceptance` / `checkpoint` 批次控制参数，以及 `review` 的 `reviewScope: "checkpoint" | "full"` 增量快审与全量审查）；`fusion_steer` 按 `agentId` 向已有子会话发送续接指令、追问、补充指导或答复待决请示与检查点复核，并自动结清该会话的待决项；`fusion_status` 支持 `compact: true` 返回精简状态摘要。
+`fusion_delegate` 负责按角色创建全新子会话（支持备用模型回退、授权模型升级、可选 `handoff` / `acceptance` / `checkpoint` 批次控制参数、`impl` 复用同仓库已有独立 worktree 的 `workspaceId`，以及 `review` 的 `reviewScope: "checkpoint" | "full"` 增量快审与全量审查）；`fusion_steer` 按 `agentId` 向已有子会话发送续接指令、追问、补充指导或答复待决请示与检查点复核，并自动结清该会话的待决项；`fusion_status` 支持 `compact: true` 返回精简状态摘要。
 
 派发与指导工具在原子写入工单及活跃运行状态后立即返回，不阻塞等待子会话完成。子会话回合结束、取消或失败时，插件更新状态，并在开启完成转发时将末轮摘要排队回传给父主控。
 

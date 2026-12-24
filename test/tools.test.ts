@@ -10,6 +10,7 @@ import { createFileFusionStateStore, FUSION_STATE_FILE_NAME } from "../server/fu
 import { createFileStateStore } from "../server/state-store.ts";
 import { markCleaned, pruneCompletedTickets } from "../server/ticket-state.ts";
 import { createRouterTools } from "../server/tools.ts";
+import { buildCleanupPlan, runManualCleanup } from "../server/manual-cleanup.ts";
 import { ROUTER_LABELS } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS, routerSettingsSchema } from "../shared/settings.ts";
 import type { RouterState, TicketRecord } from "../server/types.ts";
@@ -488,5 +489,214 @@ describe("createRouterTools integration", () => {
       sentPrompts[0],
       /阶段交接（仅作任务上下文，不授予额外权限）：\n批次 A 已完成状态机修复/,
     );
+  });
+
+  it("reuses an existing same-repo worktree via workspaceId and retains it until the last referencing ticket cleans up", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-tools-reuse-wt-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { repoDir, worktreeDir } = await initRepoWithMergedWorktree(dir, "feat-shared-wt");
+    const otherRepoDir = join(dir, "other-repo");
+    const otherWorktreeDir = join(dir, "other-wt");
+    await execFileAsync("git", ["init", "-b", "main", otherRepoDir]);
+    await writeFile(join(otherRepoDir, "a.txt"), "1\n", "utf8");
+    await git(otherRepoDir, ["add", "a.txt"]);
+    await git(otherRepoDir, ["commit", "-m", "init"]);
+    await git(otherRepoDir, ["worktree", "add", "-b", "other-br", otherWorktreeDir, "main"]);
+
+    // Leave an uncommitted WIP file in the reused worktree to prove reuse preserves dirty WIP.
+    await writeFile(join(worktreeDir, "wip.txt"), "unfinished work\n", "utf8");
+
+    const stateStore = createFileStateStore(join(dir, "state.json"));
+    const fusionStore = createFileFusionStateStore(join(dir, FUSION_STATE_FILE_NAME));
+    const fusionService = createFusionService({ store: fusionStore });
+    const now = new Date().toISOString();
+    await stateStore.upsertTicket({
+      ticketId: "T-old",
+      title: "旧工单",
+      status: "open",
+      parentAgentId: "lead-old",
+      workspaceId: "ws-shared-wt",
+      branchName: "feat-shared-wt",
+      baseBranch: "main",
+      reviewRounds: 0,
+      sessions: {
+        "agent-old": {
+          agentId: "agent-old",
+          role: "impl",
+          workspaceId: "ws-shared-wt",
+          profile: DEFAULT_ROUTER_SETTINGS.roles.impl,
+          createdAt: now,
+          consecutiveFailures: 0,
+        },
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const archivedAgents: string[] = [];
+    const archivedWorkspaces: string[] = [];
+    let createdWorkspaces = 0;
+    const workspaceDirs: Record<string, string> = {
+      "ws-shared-wt": worktreeDir,
+      "ws-main-root": repoDir,
+      "ws-other-repo": otherWorktreeDir,
+    };
+    const agentOwners: Record<string, { owner: string; ticket: string; role: string; ws: string }> = {
+      "agent-old": { owner: "lead-old", ticket: "T-old", role: "impl", ws: "ws-shared-wt" },
+      "agent-new": { owner: "lead-new", ticket: "T-new", role: "impl", ws: "ws-shared-wt" },
+    };
+
+    const makePaseo = () => ({
+      agents: {
+        list: async () => ({ entries: [], pageInfo: { hasMore: false, nextCursor: null } }),
+        ref: (id: string) => ({
+          refresh: async () => {
+            const meta = agentOwners[id];
+            if (!meta) return null;
+            return {
+              agent: {
+                id,
+                workspaceId: meta.ws,
+                status: "idle",
+                archivedAt: archivedAgents.includes(id) ? now : null,
+                labels: {
+                  "paseo.parent-agent-id": meta.owner,
+                  [ROUTER_LABELS.delegated]: "true",
+                  [ROUTER_LABELS.ticket]: meta.ticket,
+                  [ROUTER_LABELS.role]: meta.role,
+                },
+              },
+            };
+          },
+          archive: async () => {
+            archivedAgents.push(id);
+          },
+          send: async () => undefined,
+        }),
+      },
+      workspaces: {
+        create: async () => {
+          createdWorkspaces += 1;
+          return { id: "ws-unexpected" };
+        },
+        ref: (id: string) => ({
+          id,
+          directory: workspaceDirs[id],
+          refresh: async () =>
+            archivedWorkspaces.includes(id)
+              ? null
+              : { workspaceDirectory: workspaceDirs[id], archivingAt: null },
+          agents: { create: async () => ({ id: "agent-new" }) },
+          archive: async () => {
+            archivedWorkspaces.push(id);
+            await git(repoDir, ["worktree", "remove", worktreeDir]);
+            return {};
+          },
+        }),
+      },
+    });
+
+    const tools = createRouterTools(
+      {
+        settings: {
+          read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+        } as never,
+        stateStore,
+        fusionService,
+        paseoAccessor: { set: () => undefined } as never,
+        ensureReconciled: async () => undefined,
+      },
+      async (op) => op(),
+    );
+    const delegateTool = tools.find((tool) => tool.name === "fusion_delegate")!;
+    const cleanupTool = tools.find((tool) => tool.name === "fusion_cleanup")!;
+    const newLeadCtx = {
+      agent: { id: "lead-new", workspaceId: "ws-main-root", cwd: repoDir, metadata: {} },
+      paseo: makePaseo(),
+    } as never;
+    const oldLeadCtx = {
+      agent: { id: "lead-old", workspaceId: "ws-main-root", cwd: repoDir, metadata: {} },
+      paseo: makePaseo(),
+    } as never;
+
+    // Reject invalid workspaceId combinations, main repo root, and cross-repo worktrees.
+    const badRole = await delegateTool.execute(
+      { ticketId: "T-bad", role: "research", title: "x", prompt: "p", workspaceId: "ws-shared-wt" },
+      newLeadCtx,
+    );
+    assert.equal(badRole.isError, true);
+    assert.match(badRole.text ?? "", /workspaceId 仅支持在 impl 角色/);
+
+    const badCombo = await delegateTool.execute(
+      {
+        ticketId: "T-bad",
+        role: "impl",
+        title: "x",
+        prompt: "p",
+        workspaceId: "ws-shared-wt",
+        baseBranch: "refs/heads/main",
+      },
+      newLeadCtx,
+    );
+    assert.equal(badCombo.isError, true);
+    assert.match(badCombo.text ?? "", /不能同时指定 baseBranch 或 branchName/);
+
+    const mainRootErr = await delegateTool.execute(
+      { ticketId: "T-bad", role: "impl", title: "x", prompt: "p", workspaceId: "ws-main-root" },
+      newLeadCtx,
+    );
+    assert.equal(mainRootErr.isError, true);
+    assert.match(mainRootErr.text ?? "", /主仓库根目录/);
+
+    const crossRepoErr = await delegateTool.execute(
+      { ticketId: "T-bad", role: "impl", title: "x", prompt: "p", workspaceId: "ws-other-repo" },
+      newLeadCtx,
+    );
+    assert.equal(crossRepoErr.isError, true);
+    assert.match(crossRepoErr.text ?? "", /不属于当前仓库/);
+
+    // Reuse existing same-repo worktree directly without creating a new worktree.
+    const delegated = await delegateTool.execute(
+      { ticketId: "T-new", role: "impl", title: "新工单续接", prompt: "继续处理 wip.txt", workspaceId: "ws-shared-wt" },
+      newLeadCtx,
+    );
+    assert.equal(delegated.isError, undefined);
+    assert.equal(createdWorkspaces, 0);
+    const newTicket = await stateStore.getTicket("T-new");
+    assert.equal(newTicket?.workspaceId, "ws-shared-wt");
+    assert.equal(newTicket?.branchName, "feat-shared-wt");
+    await stateStore.deleteActiveRun("agent-new");
+
+    // Manual cleanup preview for T-old detects shared worktree and switches to shared session-only mode.
+    const manualDeps = {
+      stateStore,
+      fusionService,
+      paseo: makePaseo() as never,
+      ensureReconciled: async () => undefined,
+      exclusive: async <T>(op: () => Promise<T>) => op(),
+    };
+    const plan = await buildCleanupPlan(manualDeps, "lead-old", ["T-old"]);
+    assert.equal(plan.tickets[0]?.mode, "shared");
+    assert.equal(plan.tickets[0]?.removable, true);
+
+    // Cleaning up T-old archives only agent-old and retains ws-shared-wt for T-new.
+    const oldClean = JSON.parse(
+      (await cleanupTool.execute({ ticketId: "T-old", dryRun: false }, oldLeadCtx)).text ?? "",
+    );
+    assert.equal(oldClean.sessionsOnly, true);
+    assert.deepEqual(oldClean.worktreeRetainedForTickets, ["T-new"]);
+    assert.deepEqual(archivedAgents, ["agent-old"]);
+    assert.deepEqual(archivedWorkspaces, []);
+
+    // Once T-new finishes its WIP and cleans up, it is the sole holder and archives the worktree.
+    await rm(join(worktreeDir, "wip.txt"));
+    const finalClean = await runManualCleanup(manualDeps, {
+      ticketId: "T-new",
+      leadAgentId: "lead-new",
+      force: false,
+    });
+    assert.equal(finalClean.removed, true);
+    assert.deepEqual(archivedWorkspaces, ["ws-shared-wt"]);
+    assert.equal(await git(repoDir, ["branch", "--list", "feat-shared-wt"]), "feat-shared-wt");
   });
 });

@@ -122,6 +122,21 @@ const ticketRecordSchema = z.strictObject({
   cleanedAt: z.string().min(1).optional(),
 });
 
+const watchdogAlertKindSet = new Set<string>(WATCHDOG_ALERT_KINDS);
+
+// 读取时丢弃已废弃的历史告警键，避免告警枚举变更阻断整个状态文件校验。
+const lastAlertAtSchema = z
+  .record(z.string(), z.string().min(1))
+  .transform((entries) => {
+    const filtered: Partial<Record<WatchdogAlertKind, string>> = {};
+    for (const [key, value] of Object.entries(entries)) {
+      if (watchdogAlertKindSet.has(key)) {
+        filtered[key as WatchdogAlertKind] = value;
+      }
+    }
+    return filtered;
+  });
+
 const activeRunSchema = z.strictObject({
   ticketId: z.string().min(1),
   role: z.enum(ROUTER_ROLES),
@@ -133,9 +148,7 @@ const activeRunSchema = z.strictObject({
   turnStartedAt: z.string().min(1).optional(),
   lastEndCursor: z.string().optional(),
   lastCursorChangedAt: z.string().min(1).optional(),
-  lastAlertAt: z
-    .partialRecord(z.enum(WATCHDOG_ALERT_KINDS), z.string().min(1))
-    .optional(),
+  lastAlertAt: lastAlertAtSchema.optional(),
   consecutiveFailures: z.number().int().min(0),
 });
 

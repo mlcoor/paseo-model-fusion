@@ -79,9 +79,6 @@ export function reserveEvent(record: FusionTicketRecord, event: CollaborationEve
     }
     if (pending) pending.replyKey = key;
   } else if (kind !== "result") {
-    if (record.wakeups >= FUSION_LIMITS.maxWakeupsPerTicket) {
-      throw new Error("唤醒预算已耗尽，请通过终稿说明");
-    }
     if (isPendingAskKind(kind) && outstanding.length >= FUSION_LIMITS.maxPendingPerSession) {
       throw new Error("当前会话已有待裁决或待复核问题，请等待主控答复");
     }

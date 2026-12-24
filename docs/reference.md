@@ -30,7 +30,7 @@
 
 ### 工具参数签名
 
-- `fusion_delegate`：`{ ticketId, role, title?, prompt, handoff?, acceptance?, checkpoint?, reviewScope?, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider?, manual? }`（`handoff` 上限 1,500 字，`acceptance` 上限 500 字，`checkpoint` 上限 400 字且仅限 `impl`，`reviewScope: "checkpoint" | "full"` 仅限 `review`）
+- `fusion_delegate`：`{ ticketId, role, title?, prompt, handoff?, acceptance?, checkpoint?, reviewScope?, workspaceId?, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider?, manual? }`（`handoff` 上限 1,500 字，`acceptance` 上限 500 字，`checkpoint` 上限 400 字且仅限 `impl`，`reviewScope: "checkpoint" | "full"` 仅限 `review`，`workspaceId` 仅限 `impl` 显式复用同仓库已有独立 worktree 且不能与 `baseBranch`/`branchName` 同时传入）
 - `fusion_steer`：`{ agentId, text, ticketId?, mode?, eventId?, manual? }`
 - `fusion_cleanup`：`{ ticketId, dryRun? }`。所属主控仅在用户明确要求清理时调用，`dryRun: true` 只做预检。共享工作区工单仅核验并归档本票已停止的子会话；独立工作区工单先核验并归档同票留在共享工作区中的空闲子会话，通过工作区干净检查后归档 worktree 并保留分支。清理成功后自动滚动保留最近 100 张已清理且无 `cleanupPending` 的历史工单，避免 `state.json` 无限增长。单次回合结束只释放运行占位，保留后续协作、审查和修复所需的资源。
 - `fusion_status`：`{ ticketId?, includeCompleted?, compact?, modeOnly?, includeInstructions? }`（`includeCompleted` 与 `compact` 默认 `false`）
@@ -38,7 +38,7 @@
 ### Fusion 双向协作
 
 - 子会话用 `fusion_report({ kind, summary, evidence?, eventId? })` 提交成果 `result` 或异议 `objection`。`summary` 上限与指引回报长度一致（3,500 字），单次回报正文与证据完整保留；同一会话多次提交成果时按提交顺序拼接，超过 4,500 字保留开头并附截断提示，避免丢失关键结论。成果正文在内存中暂存，回合结束时按 `forwardCompletion` 转发一次，并在转发消息中明确标注 `fusion_report` 来源（`（附 fusion_report 成果回报）` 与 `[fusion_report 成果回报]`）。插件重载丢失暂存正文时回退到终稿。回合异常取消或失败时，若此前已成功提交 `fusion_report`，在开启 `forwardCompletion` 时仍会在取消/失败通知中附带 `[已提交的 fusion_report 成果]`，且不参与失败分类。异议单独排队通知。
-- 搭档用 `fusion_ask_lead({ kind?, question, options?, recommendation?, eventId? })` 提交阻塞裁决（`kind: "decision"`，默认）或中途检查点交审（`kind: "checkpoint"`）后结束当前回合。每个搭档最多一个待决项；`decision` 待决未结清前禁止派发同票 `review`，`checkpoint` 待决在无活跃写者时允许主控先派发只读 `review(reviewScope: "checkpoint")` 复核当前 worktree，再通过 `fusion_steer` 放行并自动结清检查点。提问、检查点和异议每票共用 8 次通知预算。文本回退不改变权限或预算。
+- 搭档用 `fusion_ask_lead({ kind?, question, options?, recommendation?, eventId? })` 提交阻塞裁决（`kind: "decision"`，默认）或中途检查点交审（`kind: "checkpoint"`）后结束当前回合。每个搭档最多一个待决项；`decision` 待决未结清前禁止派发同票 `review`，`checkpoint` 待决在无活跃写者时允许主控先派发只读 `review(reviewScope: "checkpoint")` 复核当前 worktree，再通过 `fusion_steer` 放行并自动结清检查点。不再设每票 8 次唤醒上限，保留单会话 1 个待决与每票 256 条事件上限。文本回退不改变权限或限制。
 - 主控用 `fusion_steer({ agentId, text, ticketId?, mode?, eventId?, manual? })` 向已有子会话发送续接指令、追问、补充指导或答复待决问题。`ticketId` 可省略（按 `agentId` 自动定位）；`eventId` 可省略（自动生成，需要幂等重试时显式复用原编号）；默认 `queue`，运行中可请求 `steer`，实际生效回合依宿主和 Provider 而定。若该会话存在待决请示，消息投递成功后自动结清该待决项；发送失败时回滚待决状态与预算并直接返回错误，不冻结整票。每票最多 256 条事件。协作文件只保存事件摘要、引用和状态。
 
 ### 看门狗告警与协作提醒
@@ -53,7 +53,7 @@
 - `fusion_delegate` 接受全部 4 个角色（`research` / `plan` / `impl` / `review`），每次调用均创建全新子会话：
   - 新建工单时必须提供 `title`；工单已存在时可省略 `title`（沿用既有标题）。
   - 历史已结束会话（`Session`）不阻挡后续再次 `fusion_delegate`；所有冲突校验仅针对当前正在运行中的 `ActiveRun`。
-  - 工作区解析：`impl` 复用 `ticket.workspaceId` 或基于 `sourceCwd ?? context.agent.cwd` 新建后台 worktree；`review` 优先使用 `ticket.workspaceId`，无 `impl` worktree 时回退至调用方当前工作区；`research` / `plan` 使用调用方当前工作区。
+  - 工作区解析：`impl` 复用 `ticket.workspaceId`，或通过显式传入的同仓库已有 worktree `workspaceId` 直接复用（允许含未提交 WIP 改动，多工单共享同一 worktree 时清理前序工单仅归档其会话并保留 worktree，直至最后一张引用工单清理时才归档），否则基于 `sourceCwd ?? context.agent.cwd` 新建后台 worktree；`review` 优先使用 `ticket.workspaceId`，无 `impl` worktree 时回退至调用方当前工作区；`research` / `plan` 使用调用方当前工作区。
   - `useFallback: true` 不能与模型升级参数（`approvedUpgrade` / `targetModel` / `targetProvider`）同时传入；显式升级模型需同时传入 `approvedUpgrade: true` 与 `targetModel` 或 `targetProvider`。
 - `fusion_steer` 按 `agentId` 从托管状态反查对应工单与会话并发送消息，仅执行必要的安全与资源校验：
   - `agentId` 不在已托管会话中或 `ticketId` 不匹配；

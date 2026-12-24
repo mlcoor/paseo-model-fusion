@@ -10,7 +10,6 @@ export const FUSION_STATE_VERSION = 1 as const;
 export const FUSION_STATE_FILE_NAME = "fusion-state.json";
 
 export const FUSION_LIMITS = {
-  maxWakeupsPerTicket: 8,
   maxPendingPerSession: 1,
 } as const;
 

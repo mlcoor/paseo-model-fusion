@@ -416,4 +416,42 @@ describe("createFileStateStore", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("drops deprecated alert keys in activeRuns.lastAlertAt while keeping valid keys and rejecting non-string values", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
+    try {
+      const filePath = join(dir, "state.json");
+      const now = new Date().toISOString();
+      const raw = {
+        version: 1,
+        tickets: {},
+        activeRuns: {
+          "agent-1": {
+            ticketId: "T-1",
+            role: "impl",
+            agentId: "agent-1",
+            parentAgentId: "lead",
+            startedAt: now,
+            lastActivityAt: now,
+            lastAlertAt: {
+              turn_timeout: now,
+              impl_soft_timeout: now,
+              fragmented_reads: now,
+            },
+            consecutiveFailures: 0,
+          },
+        },
+        updatedAt: now,
+      };
+      await writeFile(filePath, JSON.stringify(raw), "utf8");
+      const loaded = await createFileStateStore(filePath).load();
+      assert.deepEqual(loaded.activeRuns["agent-1"]?.lastAlertAt, { turn_timeout: now });
+
+      raw.activeRuns["agent-1"].lastAlertAt = { turn_timeout: 123 as unknown as string } as never;
+      await writeFile(filePath, JSON.stringify(raw), "utf8");
+      await assert.rejects(() => createFileStateStore(filePath).load());
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

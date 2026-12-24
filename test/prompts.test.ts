@@ -17,6 +17,7 @@ describe("buildDelegatedPrompt", () => {
     assert.match(text, /合并独立 rg 查询与相邻 sed 区间/);
     assert.match(text, /连续 6 次纯只读后复核假设/);
     assert.match(text, /达 12 次仍无编辑或验证进展/);
+    assert.match(text, /调用 fusion_ask_lead 交回主控转 plan 或澄清/);
     assert.match(text, /提交批次 commit/);
     assert.match(text, /测试详细日志落盘/);
     assert.match(text, /≤1,200 字/);

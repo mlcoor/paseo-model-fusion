@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { createFileFusionStateStore, FUSION_LIMITS } from "../server/fusion-state.ts";
+import { createFileFusionStateStore } from "../server/fusion-state.ts";
 import { createFusionService } from "../server/fusion.ts";
 import { takeCompletion, reserveEvent, finishDelivery, type CollaborationEvent } from "../server/fusion-events.ts";
 import { allowedFusionTool, steerSchema } from "../server/fusion-tools.ts";
@@ -163,13 +163,16 @@ test("post-review and non-truncated impl sessions accept steer and ask", async (
   );
 });
 
-test("objections stop at budget and guidance cannot interrupt", async (t) => {
-  const { send, finish } = await setup(t, "research");
-  for (let i = 0; i < FUSION_LIMITS.maxWakeupsPerTicket; i++) {
+test("objections are not blocked by per-ticket wakeup cap and guidance cannot interrupt", async (t) => {
+  const { send, finish, store } = await setup(t, "research");
+  for (let i = 0; i < 12; i++) {
     const r = await send({ eventId: String(i), kind: "objection" });
     await finish(r.key);
   }
-  await assert.rejects(send({}), /预算/);
+  assert.equal((await store.getTicket("T"))?.wakeups, 12);
+  const askAfter = await send({ eventId: "ask-after-12" });
+  await finish(askAfter.key);
+  assert.equal((await store.getTicket("T"))?.wakeups, 13);
   const input = { agentId: "child", text: "question" };
   assert.equal(steerSchema.parse(input).mode, "steer");
   assert.equal(steerSchema.safeParse({ ...input, mode: "interrupt" }).success, false);

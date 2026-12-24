@@ -159,6 +159,8 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /\*\*委派原则\*\*/);
     assert.match(text, /\*\*任务粒度与分批\*\*/);
     assert.match(text, /单批目标 20–45 分钟/);
+    assert.match(text, /先派只读 `plan` 定稿，再派 `impl` 按图施工/);
+    assert.match(text, /复用同仓库 worktree 的 `workspaceId`/);
     assert.match(text, /reviewScope: "checkpoint"/);
     assert.match(text, /`checkpoint`（≤400 字，单批最多 1 个）/);
     assert.match(text, /收到 `\[检查点复核\]` 时/);
@@ -192,6 +194,8 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /\*\*Delegation policy\*\*/);
     assert.match(text, /\*\*Batch sizing & handoff\*\*/);
     assert.match(text, /targeting 20–45 min/);
+    assert.match(text, /dispatch a read-only `plan` first and feed the settled design to `impl`/);
+    assert.match(text, /`workspaceId` for reusing an existing same-repo worktree/);
     assert.match(text, /reviewScope: "checkpoint"/);
     assert.match(text, /\[Checkpoint Review\]/);
     assert.match(text, /fusion_status\(\{ compact: true \}\)/);
