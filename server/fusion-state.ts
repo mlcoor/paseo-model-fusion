@@ -85,11 +85,6 @@ export interface FusionEventSummary {
   createdAt: string;
 }
 
-export interface FusionTicketFrozenState {
-  reason: string;
-  at: string;
-}
-
 export interface FusionTicketRecord {
   ticketId: string;
   ticketCreationId: string;
@@ -106,7 +101,6 @@ export interface FusionTicketRecord {
   deliveries?: Record<string, FusionDeliveryRecord>;
   events?: Record<string, FusionEventSummary>;
   lastCollaborationAlertAt?: string;
-  frozen?: FusionTicketFrozenState;
 }
 
 export interface FusionState {
@@ -179,15 +173,16 @@ export const fusionTicketRecordSchema = z.strictObject({
   parentAgentId: z.string().min(1).optional(),
   sessionGeneration: z.number().int().min(0),
   wakeups: z.number().int().min(0),
+  // 旧版持久化字段在读取时丢弃，保持存量文件向后兼容。
   implReuses: z.number().int().min(0).optional(),
+  frozen: frozenSchema.optional(),
   reservations: z.record(z.string(), reservationSchema).optional(),
   sessions: z.record(z.string(), sessionBindingSchema).optional(),
   pending: z.record(z.string(), pendingSchema).optional(),
   deliveries: z.record(z.string(), deliverySchema).optional(),
   events: z.record(z.string(), eventSummarySchema).optional(),
   lastCollaborationAlertAt: z.string().datetime().optional(),
-  frozen: frozenSchema.optional(),
-}).transform(({ implReuses: _legacy, ...current }) => current);
+}).transform(({ implReuses: _legacyReuses, frozen: _legacyFrozen, ...current }) => current);
 
 export const fusionStateSchema = z.strictObject({
   version: z.literal(FUSION_STATE_VERSION),
@@ -398,30 +393,4 @@ export function createFileFusionStateStore(
       await queue;
     },
   };
-}
-
-export function hasUncertainFusionRecords(record: FusionTicketRecord): boolean {
-  if (record.frozen !== undefined) return true;
-  const deliveries = Object.values(record.deliveries ?? {});
-  if (
-    deliveries.some(
-      (delivery) => delivery.state === "sending" || delivery.state === "unknown",
-    )
-  ) {
-    return true;
-  }
-  const pending = Object.values(record.pending ?? {});
-  if (pending.some((item) => item.state === "unknown")) return true;
-  const sessions = Object.values(record.sessions ?? {});
-  if (sessions.some((binding) => binding.sessionGeneration > record.sessionGeneration)) {
-    return true;
-  }
-  const reservations = Object.values(record.reservations ?? {});
-  return reservations.some(
-    (reservation) =>
-      reservation.state === "reserved" &&
-      !sessions.some(
-        (binding) => binding.sessionGeneration === reservation.sessionGeneration,
-      ),
-  );
 }

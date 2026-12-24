@@ -1,4 +1,3 @@
-import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
 import type { RouterSettings } from "./settings";
 import type {
   ActiveRun,
@@ -16,7 +15,6 @@ export type TicketTransitionEventName =
   | "turn_failed"
   | "turn_canceled"
   | "agent_archived"
-  | "review_exhausted"
   | "cleaned_up";
 
 export type TicketTransitionEvent =
@@ -30,8 +28,6 @@ export interface UpgradeProfileRequest {
   targetProvider?: string;
   approvedUpgrade?: boolean;
 }
-
-export const RE_REVIEW_REASONS = ["blocking_risk", "scope_changed", "incomplete", "user_requested"] as const;
 
 export interface DelegateCheckContext {
   ticketId: string;
@@ -118,27 +114,6 @@ export function assertTicketNotTerminal(ticket: TicketRecord): void {
   }
 }
 
-// 仅对拥有独立实现 worktree 的工单执行审查轮次硬上限；主 checkout 审查不设代码硬限。
-export function shouldEnforceWorktreeReviewCap(ticket: TicketRecord | undefined): boolean {
-  return ticket?.workspaceId !== undefined;
-}
-
-export function isWorktreeReviewExhausted(
-  ticket: TicketRecord | undefined,
-  limits: RouterSettings["limits"],
-): boolean {
-  if (!shouldEnforceWorktreeReviewCap(ticket) || ticket === undefined) return false;
-  return ticket.reviewRounds >= limits.maxReviewRounds;
-}
-
-export function assertReviewReason(
-  ticket: TicketRecord | undefined,
-  reason: (typeof RE_REVIEW_REASONS)[number] | undefined,
-): void {
-  if (!ticket?.workspaceId || ticket.reviewRounds === 0 || reason) return;
-  throw new Error("常规审查只做一轮。普通修复由主控核验差异和测试。仅特殊情况可传 reReviewReason 并在提示中说明复审范围。");
-}
-
 export function assertDelegateGate(
   runs: ActiveRun[],
   role: RouterRole,
@@ -201,16 +176,8 @@ export function assertCanResume(
   parentAgentId: string,
 ): void {
   assertTicketNotTerminal(ticket);
-  if (session.role === "review") {
-    throw new Error(`审查会话禁止续聊，请调用 ${ROUTER_TOOL_NAMES.delegate} 新派独立 review 会话`);
-  }
-  if (session.lastFailureKind === "output_truncated") {
-    throw new Error(
-      `会话 ${session.agentId} 上轮因输出截断（max_output_tokens）失败，禁止继续续聊；请调用 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${ticket.ticketId}", role: "${session.role}", prompt: "..." }) 新派干净子会话接手`,
-    );
-  }
+  const targetWorkspaceId = session.workspaceId ?? ticket.workspaceId;
   if (session.role === "impl") {
-    const targetWorkspaceId = session.workspaceId ?? ticket.workspaceId;
     const reviewer = runs.find((run) => {
       if (run.role !== "review") return false;
       if (run.ticketId === ticket.ticketId) return true;
@@ -228,7 +195,19 @@ export function assertCanResume(
     });
     if (otherWriter !== undefined) {
       throw new Error(
-        `工单 ${ticket.ticketId} 所在工作区已有另一运行中的 impl（agentId：${otherWriter.agentId}），不能重复续聊`,
+        `工单 ${ticket.ticketId} 所在工作区已有另一运行中的 impl（agentId：${otherWriter.agentId}），不能并发写入`,
+      );
+    }
+  }
+  if (session.role === "review") {
+    const writer = runs.find((run) => {
+      if (run.role !== "impl") return false;
+      if (run.ticketId === ticket.ticketId) return true;
+      return targetWorkspaceId !== undefined && run.workspaceId === targetWorkspaceId;
+    });
+    if (writer !== undefined) {
+      throw new Error(
+        `工单 ${ticket.ticketId} 所在工作区仍有运行中的 impl 写者（agentId：${writer.agentId}），需等待其结束后再与审查会话交互`,
       );
     }
   }
@@ -292,8 +271,6 @@ export function transitionTicketStatus(
       if (hasOtherActiveRuns) return current;
       if (current === "running") return "open";
       return current;
-    case "review_exhausted":
-      return "suspended";
     case "cleaned_up":
       if (current === "suspended") return "suspended";
       return "completed";

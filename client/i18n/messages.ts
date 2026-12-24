@@ -72,7 +72,7 @@ const en = {
     fallbackModalTitleDefault: "Fallback model",
     delete: "Delete",
     done: "Done",
-    sectionLimits: "Concurrency & Review Limits",
+    sectionLimits: "Concurrency & Quota Limits",
     sectionWatchdog: "Watchdog",
     watchdogEnabledLabel: "Enable watchdog",
     watchdogEnabledHint: "Periodically inspect active runs and alert on threshold violations",
@@ -94,10 +94,6 @@ const en = {
       reviewConcurrent: {
         label: "Review concurrency limit",
         hint: "Max active review subsessions per lead agent",
-      },
-      maxReviewRounds: {
-        label: "Worktree review limit",
-        hint: "One standard review per impl worktree; exceptional re-reviews count toward this cap",
       },
       minRemainingQuotaPct: {
         label: "Quota fallback threshold (%)",
@@ -298,7 +294,7 @@ const zh = {
     fallbackModalTitleDefault: "备用模型",
     delete: "删除",
     done: "完成",
-    sectionLimits: "并发与审查限制",
+    sectionLimits: "并发与配额限制",
     sectionWatchdog: "看门狗",
     watchdogEnabledLabel: "启用看门狗",
     watchdogEnabledHint: "定期巡检活跃运行并按阈值告警",
@@ -320,10 +316,6 @@ const zh = {
       reviewConcurrent: {
         label: "审查并发上限",
         hint: "单主控同时活跃的 review 子会话数",
-      },
-      maxReviewRounds: {
-        label: "worktree 审查上限",
-        hint: "每个实现 worktree 常规只审一轮，例外复审计入上限",
       },
       minRemainingQuotaPct: {
         label: "配额回退阈值（%）",

@@ -140,12 +140,26 @@ function applySessionFailureState(
   };
 }
 
-function stripThinkingBlocks(text: string): string {
-  // Some upstream providers emit raw <thinking> tags inside text chunks before the final reply.
-  return text
+const MALFORMED_TOOL_MARKUP_PATTERN =
+  /<\/?[｜|]+DSML[｜|]+[^>]*>|<\/?(?:function_calls|invoke)\b[^>]*>/i;
+
+export function sanitizeAssistantReply(text: string): {
+  text: string;
+  malformedToolMarkup: boolean;
+} {
+  // 清理上游模型泄漏的思考块（含未闭合前缀/尾部）以及畸形工具调用标签。
+  let cleaned = text
     .replace(/<thinking>[\s\S]*?<\/thinking>\s*/g, "")
     .replace(/^[\s\S]*?<\/thinking>\s*/, "")
-    .trim();
+    .replace(/<thinking>[\s\S]*$/g, "");
+  const malformedToolMarkup = MALFORMED_TOOL_MARKUP_PATTERN.test(cleaned);
+  if (malformedToolMarkup) {
+    cleaned = cleaned.replace(
+      /<\/?[｜|]+DSML[｜|]+[\s\S]*$|<\/?(?:function_calls|invoke)\b[\s\S]*$/i,
+      "",
+    );
+  }
+  return { text: cleaned.trim(), malformedToolMarkup };
 }
 
 async function readLatestTurnSummary(
@@ -161,18 +175,31 @@ async function readLatestTurnSummary(
     const entries =
       turnId === null ? page.entries : page.entries.filter((entry) => entry.turnId === turnId);
     let lastAssistant = "";
+    let malformedDetected = false;
     const errors: string[] = [];
     for (const entry of entries) {
       if (entry.item.type === "assistant_message") {
-        const cleaned = stripThinkingBlocks(entry.item.text);
-        if (cleaned.length > 0) lastAssistant = cleaned;
+        const sanitized = sanitizeAssistantReply(entry.item.text);
+        if (sanitized.malformedToolMarkup) malformedDetected = true;
+        if (sanitized.text.length > 0) {
+          lastAssistant = sanitized.text;
+          malformedDetected = sanitized.malformedToolMarkup;
+        }
       } else if (entry.item.type === "error" && entry.item.message.length > 0) {
         errors.push(`[error] ${entry.item.message}`);
       }
     }
-    let parts = errors;
+    const parts: string[] = [];
     if (lastAssistant.length > 0) {
-      parts = includeErrorsWithAssistant ? [lastAssistant, ...errors] : [lastAssistant];
+      parts.push(lastAssistant);
+      if (includeErrorsWithAssistant) parts.push(...errors);
+    } else {
+      parts.push(...errors);
+    }
+    if (malformedDetected) {
+      parts.push(
+        `[诊断提示：该回合输出包含异常工具调用标签，可能是单次格式中断，可用 ${ROUTER_TOOL_NAMES.steer} 续接或按需新派]`,
+      );
     }
     const joined = parts.join("\n").trim();
     if (joined.length <= MAX_FORWARD_CHARS) return joined;
@@ -208,9 +235,9 @@ export function buildFailureRecoveryHint(input: FailureRecoveryHintInput): strin
   if (input.failureKind === "output_truncated") {
     const delegateCall = `${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "..." })`;
     if (hasNextFallback) {
-      return `\n\n检测到单步输出截断（max_output_tokens），原会话已禁止继续 ${ROUTER_TOOL_NAMES.resume}；请改用 ${delegateCall} 新派干净子会话重置上下文并收窄本阶段范围，或附加 useFallback: true 切换备用模型。`;
+      return `\n\n检测到单步输出截断（max_output_tokens）；可按上下文情况用 ${ROUTER_TOOL_NAMES.steer} 引导分段继续，或用 ${delegateCall} 新派干净子会话（也可附加 useFallback: true 切换备用模型）。`;
     }
-    return `\n\n检测到单步输出截断（max_output_tokens），原会话已禁止继续 ${ROUTER_TOOL_NAMES.resume}；请改用 ${delegateCall} 新派干净子会话重置上下文，并收窄本阶段任务范围。`;
+    return `\n\n检测到单步输出截断（max_output_tokens）；可按上下文情况用 ${ROUTER_TOOL_NAMES.steer} 引导分段继续，或用 ${delegateCall} 新派干净子会话。`;
   }
 
   if (!hasNextFallback || !isQuotaOrUnavailableError(input.errorText)) return "";
@@ -261,24 +288,10 @@ async function recordFusionTurnSafely(input: {
       now: input.now,
       outcome: input.outcome,
     });
-    return;
   } catch (error) {
     console.error(
       `paseo-model-fusion recordTurn failed ticket=${input.ticketId} agent=${input.agentId} outcome=${input.outcome}`,
       summarizeFusionFailure(error),
-    );
-  }
-  // 协作终态写入失败时冻结协作，主路由终态继续处理；原因只写固定类别，不落原始正文。
-  try {
-    await input.fusionService.freezeTicket({
-      ticketId: input.ticketId,
-      reason: `协作终态写入失败（${input.outcome}），请核对独立存储`,
-      now: new Date().toISOString(),
-    });
-  } catch (freezeError) {
-    console.error(
-      `paseo-model-fusion freeze after recordTurn failure ticket=${input.ticketId}`,
-      summarizeFusionFailure(freezeError),
     );
   }
 }

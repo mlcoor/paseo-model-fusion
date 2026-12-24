@@ -8,6 +8,7 @@ import {
   classifyTurnFailure,
   formatOutcomeError,
   registerRouterHooks,
+  sanitizeAssistantReply,
 } from "../server/hooks.ts";
 import { createFusionService } from "../server/fusion.ts";
 import { createFileFusionStateStore, FUSION_STATE_FILE_NAME } from "../server/fusion-state.ts";
@@ -97,7 +98,7 @@ describe("buildFailureRecoveryHint", () => {
       errorText: "Incomplete response returned, reason: max_output_tokens",
     });
     assert.match(hint, /单步输出截断/);
-    assert.match(hint, /禁止继续 fusion_resume/);
+    assert.match(hint, /fusion_steer/);
     assert.match(hint, /fusion_delegate\(\{ ticketId: "899", role: "impl", prompt: "\.\.\." \}\)/);
     assert.doesNotMatch(hint, /useFallback: true/);
   });
@@ -280,7 +281,7 @@ describe("registerRouterHooks fusion failure handling", () => {
       assert.equal(afterFailed.tickets["T-1"]?.sessions["a1"]?.consecutiveFailures, 1);
       assert.equal(await readFile(fusionPath, "utf8"), "{broken");
       await writeFile(fusionPath, originalFusion, "utf8");
-      assert.equal((await fusion.getTicket("T-1"))?.frozen, undefined);
+      assert.equal((await fusion.getTicket("T-1"))?.ticketId, "T-1");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -381,6 +382,26 @@ async function setupForwardingHooks(t: { after: (fn: () => Promise<void>) => voi
   };
   return { handlers, agent, context, fusion, stateStore, forwarded, seedActiveRun };
 }
+
+describe("sanitizeAssistantReply", () => {
+  it("strips closed, leading, and unclosed thinking blocks without flagging normal replies", () => {
+    const clean = sanitizeAssistantReply("<thinking>draft</thinking>\n完成修复<thinking>tail");
+    assert.equal(clean.text, "完成修复");
+    assert.equal(clean.malformedToolMarkup, false);
+  });
+
+  it("detects and strips leaked DSML or XML tool markup", () => {
+    const leaked = sanitizeAssistantReply(
+      "准备验证</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+    );
+    assert.equal(leaked.text, "准备验证");
+    assert.equal(leaked.malformedToolMarkup, true);
+
+    const onlyMarkup = sanitizeAssistantReply("<thinking>x</thinking></invoke>");
+    assert.equal(onlyMarkup.text, "");
+    assert.equal(onlyMarkup.malformedToolMarkup, true);
+  });
+});
 
 describe("registerRouterHooks fusion_report forwarding", () => {
   it("marks completed forwards sourced from fusion_report", async (t) => {

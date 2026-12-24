@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { hasRepeatedReads, resolveRunAnchorMs } from "../server/watchdog.ts";
+import { createFileFusionStateStore } from "../server/fusion-state.ts";
+import { createFileStateStore } from "../server/state-store.ts";
+import {
+  createPaseoAccessor,
+  createRouterWatchdog,
+  hasRepeatedReads,
+  resolveObservedCursorTime,
+  resolveRunAnchorMs,
+} from "../server/watchdog.ts";
+import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import type { ActiveRun } from "../server/types.ts";
 
 function makeRun(overrides: Partial<ActiveRun> = {}): ActiveRun {
@@ -48,6 +60,206 @@ describe("resolveRunAnchorMs", () => {
       resolveRunAnchorMs(makeRun({ turnStartedAt: "bad", startedAt: "also-bad" })),
       undefined,
     );
+  });
+});
+
+describe("resolveObservedCursorTime", () => {
+  it("uses the latest valid timeline entry timestamp within [anchor, now]", () => {
+    const anchor = Date.parse("2026-01-02T00:00:00.000Z");
+    const entry = "2026-01-02T00:01:00.000Z";
+    const now = Date.parse("2026-01-02T00:25:00.000Z");
+    assert.equal(resolveObservedCursorTime([{ timestamp: entry }], anchor, now), entry);
+    assert.equal(
+      resolveObservedCursorTime([{ timestamp: "2026-01-01T23:59:00.000Z" }], anchor, now),
+      new Date(now).toISOString(),
+    );
+    assert.equal(resolveObservedCursorTime([], anchor, now), new Date(now).toISOString());
+  });
+});
+
+describe("createRouterWatchdog runtime alerts and reconciliation", () => {
+  it("triggers silence_timeout on the first tick once silence reaches threshold without doubling delay", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-watchdog-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const stateStore = createFileStateStore(join(dir, "state.json"));
+    const fusionStore = createFileFusionStateStore(join(dir, "fusion-state.json"));
+    const now = Date.now();
+    const startedAt = new Date(now - 25 * 60_000).toISOString();
+    const lastEntryAt = new Date(now - 21 * 60_000).toISOString();
+    await stateStore.setActiveRun(
+      makeRun({
+        startedAt,
+        lastActivityAt: startedAt,
+        turnStartedAt: startedAt,
+      }),
+    );
+    const alerts: string[] = [];
+    const paseo = createPaseoAccessor();
+    paseo.set({
+      agents: {
+        list: async () => ({
+          entries: [{ agent: { id: "agent-1", status: "running", archivedAt: null } }],
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+        ref: (id: string) => ({
+          timeline: {
+            refetch: async () => ({
+              endCursor: { epoch: 1, seq: 3 },
+              entries: [{ timestamp: lastEntryAt }],
+            }),
+          },
+          send: async (message: string) => {
+            alerts.push(`${id}:${message}`);
+          },
+        }),
+      },
+    } as never);
+    const watchdog = createRouterWatchdog({
+      stateStore,
+      fusionStore,
+      settings: {
+        read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+        subscribe: () => () => undefined,
+      } as never,
+      paseo,
+      notifications: { send: async () => undefined } as never,
+    });
+
+    await watchdog.tick();
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0], /silence_timeout/);
+    assert.match(alerts[0], /静默 21 分钟/);
+  });
+
+  it("alerts quickly on permission_waiting and enforces cooldown", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-watchdog-perm-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const stateStore = createFileStateStore(join(dir, "state.json"));
+    const fusionStore = createFileFusionStateStore(join(dir, "fusion-state.json"));
+    const now = Date.now();
+    const startedAt = new Date(now - 3 * 60_000).toISOString();
+    const recentEntryAt = new Date(now - 60_000).toISOString();
+    await stateStore.setActiveRun(
+      makeRun({
+        startedAt,
+        lastActivityAt: startedAt,
+        turnStartedAt: startedAt,
+      }),
+    );
+    const alerts: string[] = [];
+    const paseo = createPaseoAccessor();
+    paseo.set({
+      agents: {
+        list: async () => ({
+          entries: [
+            {
+              agent: {
+                id: "agent-1",
+                status: "running",
+                archivedAt: null,
+                attentionReason: "permission",
+                pendingPermissions: [{ id: "p1" }, { id: "p2" }],
+              },
+            },
+          ],
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+        ref: (id: string) => ({
+          timeline: {
+            refetch: async () => ({
+              endCursor: { epoch: 1, seq: 2 },
+              entries: [{ timestamp: recentEntryAt }],
+            }),
+          },
+          send: async (message: string) => {
+            alerts.push(`${id}:${message}`);
+          },
+        }),
+      },
+    } as never);
+    const watchdog = createRouterWatchdog({
+      stateStore,
+      fusionStore,
+      settings: {
+        read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+        subscribe: () => () => undefined,
+      } as never,
+      paseo,
+      notifications: { send: async () => undefined } as never,
+    });
+
+    await watchdog.tick();
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0], /permission_waiting/);
+    assert.match(alerts[0], /有 2 项待审批权限请求/);
+    assert.match(alerts[0], /list_pending_permissions/);
+
+    // 冷却窗口内重复巡检不重复告警。
+    await watchdog.tick();
+    assert.equal(alerts.length, 1);
+  });
+
+  it("alerts on turn_timeout and reconciles stale active runs no longer running on host", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-watchdog-reconcile-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const stateStore = createFileStateStore(join(dir, "state.json"));
+    const fusionStore = createFileFusionStateStore(join(dir, "fusion-state.json"));
+    const now = Date.now();
+    const longAgo = new Date(now - 130 * 60_000).toISOString();
+    await stateStore.setActiveRun(
+      makeRun({
+        agentId: "agent-long",
+        startedAt: longAgo,
+        lastActivityAt: longAgo,
+        turnStartedAt: longAgo,
+      }),
+    );
+    await stateStore.setActiveRun(
+      makeRun({
+        agentId: "agent-gone",
+        ticketId: "T-2",
+        startedAt: longAgo,
+        lastActivityAt: longAgo,
+        turnStartedAt: longAgo,
+      }),
+    );
+    const alerts: string[] = [];
+    const paseo = createPaseoAccessor();
+    paseo.set({
+      agents: {
+        list: async () => ({
+          entries: [{ agent: { id: "agent-long", status: "running", archivedAt: null } }],
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+        ref: (id: string) => ({
+          timeline: {
+            refetch: async () => ({
+              endCursor: { epoch: 1, seq: 9 },
+              entries: [{ timestamp: new Date(now - 60_000).toISOString() }],
+            }),
+          },
+          send: async (message: string) => {
+            alerts.push(`${id}:${message}`);
+          },
+        }),
+      },
+    } as never);
+    const watchdog = createRouterWatchdog({
+      stateStore,
+      fusionStore,
+      settings: {
+        read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+        subscribe: () => () => undefined,
+      } as never,
+      paseo,
+      notifications: { send: async () => undefined } as never,
+    });
+
+    await watchdog.tick();
+    assert.equal(await stateStore.getActiveRun("agent-gone"), undefined);
+    assert.ok(await stateStore.getActiveRun("agent-long"));
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0], /turn_timeout/);
   });
 });
 

@@ -101,69 +101,7 @@ describe("Fusion ticket binding", () => {
     }
   });
 
-  it("forbids collaboration when binding records are uncertain or frozen", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-"));
-    try {
-      const store = createFileFusionStateStore(join(dir, FUSION_STATE_FILE_NAME));
-      const fusion = createFusionService({ store });
-      await fusion.bindSession({
-        ticketId: "T-1",
-        role: "impl",
-        agentId: "a1",
-        workspaceId: "ws-1",
-        profile: implProfile,
-        parentAgentId: "lead-1",
-        now: "2026-12-21T00:00:01.000Z",
-        creationId: "a1",
-      });
-      await fusion.freeze("T-1", "manual review", "2026-12-21T00:00:02.000Z");
-      await assert.rejects(
-        () => fusion.assertCollaborationAllowed({ ticketId: "T-1", agentId: "a1" }),
-        /不确定，禁止协作操作/,
-      );
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("deletes the collaboration binding on cleanup and keeps it on cleanup failure", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-"));
-    try {
-      const fusionPath = join(dir, FUSION_STATE_FILE_NAME);
-      const store = createFileFusionStateStore(fusionPath);
-      const fusion = createFusionService({ store });
-      await fusion.bindSession({
-        ticketId: "T-1",
-        role: "impl",
-        agentId: "a1",
-        workspaceId: "ws-1",
-        profile: implProfile,
-        parentAgentId: "lead-1",
-        now: "2026-12-21T00:00:01.000Z",
-        creationId: "a1",
-      });
-      await fusion.deleteTicket("T-1");
-      assert.equal(await store.getTicket("T-1"), undefined);
-
-      await fusion.bindSession({
-        ticketId: "T-2",
-        role: "impl",
-        agentId: "a2",
-        workspaceId: "ws-1",
-        profile: implProfile,
-        parentAgentId: "lead-1",
-        now: "2026-12-21T00:00:01.000Z",
-        creationId: "a2",
-      });
-      await writeFile(fusionPath, "{broken", "utf8");
-      await assert.rejects(() => fusion.deleteTicket("T-2"));
-      assert.equal(await readFile(fusionPath, "utf8"), "{broken");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("keeps a committed dispatch when binding fails after reservation and freezes the ticket", async () => {
+  it("allows subsequent reservations and bindings after a failed storage write recovers", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-"));
     try {
       const fusionPath = join(dir, FUSION_STATE_FILE_NAME);
@@ -198,12 +136,7 @@ describe("Fusion ticket binding", () => {
       assert.equal(await readFile(fusionPath, "utf8"), "{broken");
 
       await writeFile(fusionPath, original, "utf8");
-      await fusion.freezeTicket({
-        ticketId: "T-1",
-        reason: "协作绑定失败：JSON 解析失败",
-        now: "2026-12-21T00:00:03.000Z",
-      });
-      const lateBind = await fusion.bindSession({
+      const recovered = await fusion.bindSession({
         ticketId: "T-1",
         role: "research",
         agentId: "a1",
@@ -213,23 +146,17 @@ describe("Fusion ticket binding", () => {
         now: "2026-12-21T00:00:04.000Z",
         creationId: "r-1",
       });
-      assert.equal(lateBind.binding, undefined);
-      assert.ok(lateBind.record.frozen);
-      const frozen = await fusion.getTicket("T-1");
-      assert.equal(frozen?.frozen?.reason, "协作绑定失败：JSON 解析失败");
-      assert.equal(frozen?.sessions, undefined);
-      await assert.rejects(
-        () =>
-          fusion.reserveSession({
-            ticketId: "T-1",
-            role: "research",
-            reservationId: "r-2",
-            workspaceId: "ws-1",
-            parentAgentId: "lead-1",
-            now: "2026-12-21T00:00:04.000Z",
-          }),
-        /不确定，禁止新派会话/,
-      );
+      assert.equal(recovered.binding?.agentId, "a1");
+
+      const nextReserve = await fusion.reserveSession({
+        ticketId: "T-1",
+        role: "research",
+        reservationId: "r-2",
+        workspaceId: "ws-1",
+        parentAgentId: "lead-1",
+        now: "2026-12-21T00:00:05.000Z",
+      });
+      assert.equal(nextReserve.reservation.sessionGeneration, 2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

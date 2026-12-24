@@ -1,17 +1,26 @@
+import { randomUUID } from "node:crypto";
 import { defineAgentTool, type AgentToolContext, type AgentToolResult } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { REPORT_LIMITS, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { allowsRouting, resolveGuidance } from "../shared/metadata.ts";
 import { ROUTER_LABELS } from "./types.ts";
 import type { RouterToolDependencies } from "./tools.ts";
-import { assertCanResume, findSessionByAgentId } from "./policy.ts";
+import { assertCanResume, findSessionByAgentId, transitionTicketStatus } from "./policy.ts";
 import { finishDelivery, reserveEvent, type CollaborationEvent } from "./fusion-events.ts";
 
-const eventId = z.string().trim().min(1).max(128).describe("自定事件编号（1–128 字符），例如 guide-01。同一请求重试沿用原编号，新请求换编号");
-const message = z.string().trim().min(1).max(REPORT_LIMITS.maxChars).describe(`最多 ${REPORT_LIMITS.maxChars} 字符，超长请压缩`);
-const key = z.string().regex(/^[a-f0-9]{64}$/);
-const receipt = key.optional().describe(
-  "已实际处理的主控答复编号（答复通知中的 64 位编号），只有确实消费了消息才填写；未消费留空",
-);
+const optionalEventId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .optional()
+  .describe("可选幂等事件编号（1–128 字符）；省略时自动生成，重试同一请求时可显式传入原编号");
+const message = z
+  .string()
+  .trim()
+  .min(1)
+  .max(REPORT_LIMITS.maxChars)
+  .describe(`最多 ${REPORT_LIMITS.maxChars} 字符，超长请压缩`);
 const MAX_REPORT_CHARS = REPORT_LIMITS.maxChars + 1000;
 const REPORT_TRUNCATED_SUFFIX = "\n[已截断，请用 get_agent_activity 查看完整输出]";
 
@@ -22,25 +31,32 @@ function appendReport(previous: string | undefined, text: string): string {
   return `${joined.slice(0, keep)}${REPORT_TRUNCATED_SUFFIX}`;
 }
 
-export function allowedFusionTool(name: string, delegated: boolean, review: boolean) {
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function allowedFusionTool(name: string, delegated: boolean, _review = false) {
   if (!delegated) return name !== ROUTER_TOOL_NAMES.report && name !== ROUTER_TOOL_NAMES.askLead;
-  return name === ROUTER_TOOL_NAMES.report || (!review && name === ROUTER_TOOL_NAMES.askLead);
+  return name === ROUTER_TOOL_NAMES.report || name === ROUTER_TOOL_NAMES.askLead;
 }
 
 export const steerSchema = z.strictObject({
-  ticketId: z.string().min(1),
-  agentId: z.string().min(1),
-  eventId,
-  mode: z.enum(["queue", "steer"]).default("queue"),
+  agentId: z.string().min(1).describe("目标子会话 ID"),
   text: message,
-  replyTo: key.optional().describe(
-    "仅答复 open 状态的 ask 时填写该问题编号（见 ask 通知或 fusion_status({ ticketId }) 的 pending）。异议与成果不创建待决项；回应异议或补充指导时省略本字段，直接发送普通 steer。",
-  ),
+  ticketId: z.string().min(1).optional().describe("可选工单 ID；省略时按 agentId 自动定位"),
+  mode: z.enum(["queue", "steer"]).default("queue").describe("默认 queue；目标运行中时可选 steer"),
+  eventId: optionalEventId,
+  manual: z
+    .boolean()
+    .optional()
+    .describe("协作指引关闭时，确认用户显式要求的手动发送"),
 });
 
-type Outgoing = Pick<CollaborationEvent, "eventId" | "kind" | "text" | "mode" | "replyTo" | "consumed"> & {
+type Outgoing = Pick<CollaborationEvent, "kind" | "text" | "mode"> & {
   agentId: string;
+  eventId?: string;
   ticketId?: string;
+  manual?: boolean;
 };
 
 export async function collaborate(
@@ -48,13 +64,20 @@ export async function collaborate(
   context: AgentToolContext,
   input: Outgoing,
 ): Promise<AgentToolResult> {
-  const fusion = deps.fusionService;
-  if (!fusion) throw new Error("协作服务不可用");
   const { agent, paseo } = context;
   const down = input.kind === "steer";
   const settings = await deps.settings.read();
   if (settings.status !== "ready") throw new Error("无法确认插件配置");
-  if (down) await deps.ensureReconciled(paseo);
+  if (down) {
+    const guidance = resolveGuidance(settings.values, agent.metadata);
+    if (!allowsRouting(guidance, input.manual)) {
+      return {
+        isError: true,
+        text: `当前调用者的协作指引为关闭（off），已停用自动发送。请由主控直接处理当前任务；仅当用户明确要求时，才可显式传入 manual: true 调用 ${ROUTER_TOOL_NAMES.steer}。`,
+      };
+    }
+    await deps.ensureReconciled(paseo);
+  }
   const state = await deps.stateStore.load();
   const located = findSessionByAgentId(state, input.agentId);
   if (!located) throw new Error("未找到已绑定的子会话");
@@ -66,8 +89,12 @@ export async function collaborate(
     throw new Error("协作归属不明确");
   }
   if (down) {
-    if (agent.id !== lead || input.ticketId !== ticketId || agent.metadata[ROUTER_LABELS.delegated] !== undefined) {
-      throw new Error("仅所属主控可指导");
+    if (
+      agent.id !== lead ||
+      (input.ticketId !== undefined && input.ticketId !== ticketId) ||
+      agent.metadata[ROUTER_LABELS.delegated] !== undefined
+    ) {
+      throw new Error("仅所属主控可发送下行消息");
     }
     assertCanResume(ticket, session, Object.values(state.activeRuns), settings.values.limits, agent.id);
     const current = (await paseo.agents.ref(agentId).refresh())?.agent;
@@ -84,8 +111,12 @@ export async function collaborate(
     ) {
       throw new Error("目标会话已归档或工作区、模型、归属已变化");
     }
-    if (current.status !== "idle" && current.status !== "running") throw new Error("目标会话不可用，请新派");
-    if ((current.status === "running") !== Boolean(active)) throw new Error("回合状态变化，请重新核对");
+    if (current.status !== "idle" && current.status !== "running") {
+      throw new Error("目标会话不可用，请用 fusion_delegate 新派");
+    }
+    if ((current.status === "running") !== Boolean(active)) {
+      throw new Error("回合状态变化，请重新核对");
+    }
   } else {
     if (
       agent.id !== agentId ||
@@ -103,39 +134,99 @@ export async function collaborate(
       throw new Error("所属主控已归档或不可用，请使用终稿说明");
     }
   }
+
   const now = new Date().toISOString();
+  const resolvedEventId = input.eventId ?? randomUUID();
+  const fusion = deps.fusionService;
+  if (!fusion) {
+    if (!down) throw new Error("协作服务不可用");
+    const target = paseo.agents.ref(agentId);
+    const mode = active ? input.mode : "queue";
+    await target.send(input.text, { activeTurnBehavior: mode });
+    if (!active) {
+      await deps.stateStore.update((draft) => {
+        const currentTicket = draft.tickets[ticketId];
+        if (currentTicket !== undefined) {
+          draft.tickets[ticketId] = {
+            ...currentTicket,
+            status: transitionTicketStatus(currentTicket.status, { type: "turn_started", role }, false),
+            updatedAt: now,
+          };
+        }
+        draft.activeRuns[agentId] = {
+          ticketId,
+          role,
+          agentId,
+          parentAgentId: lead,
+          workspaceId,
+          startedAt: now,
+          lastActivityAt: now,
+          turnStartedAt: now,
+          consecutiveFailures: session.consecutiveFailures,
+        };
+      });
+    }
+    return { text: JSON.stringify({ ticketId, agentId, role, mode, state: "submitted" }) };
+  }
+
   const reserved = await fusion.update((draft) => {
     const record = draft.tickets[ticketId];
     if (!record) throw new Error("工单缺少协作记录");
-    return reserveEvent(record, { ...input, sender: agent.id, ticket, session, now });
+    return reserveEvent(record, {
+      ticket,
+      session,
+      sender: agent.id,
+      eventId: resolvedEventId,
+      kind: input.kind,
+      text: input.text,
+      mode: input.mode,
+      now,
+    });
   });
-  if (reserved.duplicate) return { text: JSON.stringify(reserved), isError: reserved.state === "unknown" };
+  if (reserved.duplicate) {
+    return { text: JSON.stringify(reserved), isError: reserved.state === "failed" };
+  }
   if (input.kind === "result") {
     const previous = fusion.reports.get(agentId);
     fusion.reports.set(agentId, appendReport(previous, input.text));
     return { text: JSON.stringify(reserved) };
   }
+
   const target = paseo.agents.ref(down ? agentId : lead);
   const header = down ? "主控指导" : input.kind === "ask" ? "待裁决" : "搭档异议";
-  let hint = "普通指导，无需填写 consumed。";
-  if (input.kind === "ask") hint = `请用 fusion_steer 答复，关联 replyTo="${reserved.key}"`;
-  if (input.kind === "objection") hint = "异议不创建待决项，回应时省略 replyTo。";
-  if (input.replyTo) hint = `处理答复后，下一次上报或请示请填 consumed="${reserved.key}"`;
+  const hint =
+    input.kind === "ask"
+      ? `请用 ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) 答复。`
+      : "";
   const body = `[${header}] 工单 ${ticketId}，搭档 ${agentId}。${hint}\n${input.text}`;
   let mode = active ? input.mode : "queue";
   const send = () => target.send(body, { messageId: reserved.key, activeTurnBehavior: mode });
   let submitted = false;
+  let sendError: unknown;
+  const addedRun = down && !active;
+  const previousStatus = ticket.status;
   try {
-    if (down && !active) {
-      await deps.stateStore.setActiveRun({
-        ticketId,
-        role,
-        agentId,
-        parentAgentId: lead,
-        workspaceId,
-        startedAt: now,
-        lastActivityAt: now,
-        consecutiveFailures: session.consecutiveFailures,
+    if (addedRun) {
+      await deps.stateStore.update((draft) => {
+        const currentTicket = draft.tickets[ticketId];
+        if (currentTicket !== undefined) {
+          draft.tickets[ticketId] = {
+            ...currentTicket,
+            status: transitionTicketStatus(currentTicket.status, { type: "turn_started", role }, false),
+            updatedAt: now,
+          };
+        }
+        draft.activeRuns[agentId] = {
+          ticketId,
+          role,
+          agentId,
+          parentAgentId: lead,
+          workspaceId,
+          startedAt: now,
+          lastActivityAt: now,
+          turnStartedAt: now,
+          consecutiveFailures: session.consecutiveFailures,
+        };
       });
     }
     try {
@@ -152,16 +243,44 @@ export async function collaborate(
       await send();
     }
     submitted = true;
-  } catch {
-    return { isError: true, text: `投递结果不确定，禁止重发，请核对原会话。编号 ${reserved.key}` };
+  } catch (error) {
+    sendError = error;
+    if (addedRun) {
+      // 发送失败时同步恢复工单状态，避免留下无活跃运行的 running 态。
+      await deps.stateStore
+        .update((draft) => {
+          delete draft.activeRuns[agentId];
+          const currentTicket = draft.tickets[ticketId];
+          if (currentTicket === undefined) return;
+          const hasOtherActiveRuns = Object.values(draft.activeRuns).some(
+            (run) => run.ticketId === ticketId,
+          );
+          if (!hasOtherActiveRuns) {
+            draft.tickets[ticketId] = {
+              ...currentTicket,
+              status: previousStatus,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        })
+        .catch(() => undefined);
+    }
   } finally {
     await fusion
-      .update((draft) => finishDelivery(draft.tickets[ticketId], reserved.key, agentId, submitted, new Date().toISOString()))
-      .catch(() => {
-        throw new Error(`投递状态写入失败，禁止重发，请核对编号 ${reserved.key}`);
+      .update((draft) =>
+        finishDelivery(draft.tickets[ticketId], reserved.key, agentId, submitted, new Date().toISOString()),
+      )
+      .catch((error) => {
+        console.error("paseo-model-fusion finishDelivery failed", error);
       });
   }
-  return { text: JSON.stringify({ key: reserved.key, state: "submitted", mode, received: "unknown" }) };
+  if (!submitted) {
+    return {
+      isError: true,
+      text: `消息发送失败：${errorMessage(sendError)}；请核对原会话状态后决定重试或通过 ${ROUTER_TOOL_NAMES.delegate} 新派子会话。`,
+    };
+  }
+  return { text: JSON.stringify({ ticketId, agentId, key: reserved.key, state: "submitted", mode }) };
 }
 
 export function createFusionTools(
@@ -179,94 +298,56 @@ export function createFusionTools(
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.report,
       description:
-        "向所属主控提交实质成果或异议。成果随终稿合并，异议单独通知。二者都不创建待决项，主控回应时直接发送普通 steer（不传 replyTo）。禁止进度打卡。",
+        "向所属主控提交实质成果或异议。成果随终稿合并，异议单独通知。禁止进度打卡。",
       input: z.strictObject({
-        eventId,
+        eventId: optionalEventId,
         kind: z.enum(["result", "objection"]),
         summary: message,
         evidence: z.string().max(1000).optional().describe("证据定位，最多 1000 字符"),
-        consumed: receipt,
       }),
       execute: (input, context) =>
         execute(context, {
           agentId: context.agent.id,
-          eventId: input.eventId,
+          ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
           kind: input.kind,
           text: [input.summary, input.evidence].filter(Boolean).join("\n"),
           mode: "queue",
-          consumed: input.consumed,
         }),
     }),
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.askLead,
       description:
-        "遇到必须裁决的阻塞问题才调用。提交后结束回合，等待主控答复，禁止轮询。只有本工具创建待决项，主控答复时用 fusion_steer 的 replyTo 关联返回的编号。",
+        "遇到必须裁决的阻塞问题才调用。提交后结束回合，等待主控通过 fusion_steer 答复，禁止轮询。",
       input: z.strictObject({
-        eventId,
+        eventId: optionalEventId,
         question: message,
         options: z.array(z.string().trim().min(1).max(300)).max(5).optional(),
         recommendation: z.string().max(500).optional(),
-        consumed: receipt,
       }),
       execute: (input, context) =>
         execute(context, {
           agentId: context.agent.id,
-          eventId: input.eventId,
+          ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
           kind: "ask",
           text: [input.question, ...(input.options ?? []), input.recommendation].filter(Boolean).join("\n"),
           mode: "queue",
-          consumed: input.consumed,
         }),
     }),
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.steer,
       description:
-        "同票同范围指导或答复直属搭档，默认 queue。仅活跃回合可选 steer，不保证本轮送达。重试沿用 eventId。replyTo 只用于答复 open 的 ask；异议与成果不创建待决项，回应时省略 replyTo。",
-      input: steerSchema.partial({ eventId: true, text: true }).extend({
-        confirmConsumed: key.optional().describe("主控核对原会话后确认已消费的答复编号，仅结清待决项，不发送消息"),
-      }),
-      execute: async (input, context) => {
-        const { confirmConsumed, ...request } = input;
-        if (!confirmConsumed) {
-          if (!request.eventId || !request.text) return { isError: true, text: "指导或答复需要 eventId 和 text；例如 eventId=guide-01，同一请求重试沿用原编号。" };
-          return execute(context, { ...request, eventId: request.eventId, text: request.text, kind: "steer" });
-        }
-        try {
-          if (request.eventId || request.text || request.replyTo) throw new Error("确认消费时不得附带新消息");
-          return await exclusive(async () => {
-            const ticket = await deps.stateStore.getTicket(input.ticketId);
-            const session = ticket?.sessions[input.agentId];
-            if (
-              !ticket ||
-              ticket.cleanedAt ||
-              ticket.parentAgentId !== context.agent.id ||
-              !session ||
-              session.role === "review" ||
-              !deps.fusionService
-            ) {
-              throw new Error("无权确认此答复");
-            }
-            return deps.fusionService.update((state) => {
-              const record = state.tickets[input.ticketId];
-              const pending = Object.values(record?.pending ?? {}).find((item) => item.replyKey === confirmConsumed);
-              if (
-                !pending ||
-                pending.agentId !== input.agentId ||
-                pending.state !== "submitted" ||
-                record.parentAgentId !== context.agent.id ||
-                record.sessions?.[input.agentId]?.sessionGeneration !== pending.sessionGeneration
-              ) {
-                throw new Error("未找到当前会话已提交的关联答复");
-              }
-              pending.state = "resolved";
-              pending.updatedAt = record.updatedAt = new Date().toISOString();
-              return { text: JSON.stringify({ state: "resolved", sent: false }) };
-            });
-          });
-        } catch (error) {
-          return { isError: true, text: error instanceof Error ? error.message : "协作失败" };
-        }
-      },
+        "向已有子会话发送续接指令、追问、补充指导或答复待决请示（空闲时自动唤起，运行中默认 queue、可选 steer；若该会话存在待决请示将自动结清）。协作指引关闭时仅支持用户显式要求的 manual: true 调用。",
+      input: steerSchema,
+      execute: (input, context) =>
+        execute(context, {
+          agentId: input.agentId,
+          ...(input.ticketId !== undefined ? { ticketId: input.ticketId } : {}),
+          ...(input.eventId !== undefined ? { eventId: input.eventId } : {}),
+          ...(input.manual !== undefined ? { manual: input.manual } : {}),
+          text: input.text,
+          mode: input.mode,
+          kind: "steer",
+        }),
     }),
   ];
 }

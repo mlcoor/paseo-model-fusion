@@ -84,6 +84,20 @@ export interface RouterWatchdogDependencies {
 const RECONCILE_MAX_PAGES = 50;
 const RECONCILE_PAGE_LIMIT = 200;
 
+export function resolveObservedCursorTime(
+  entries: readonly Pick<TimelinePage["entries"][number], "timestamp">[],
+  anchorMs: number,
+  nowMs: number,
+): string {
+  const latest = entries[entries.length - 1]?.timestamp;
+  const parsed = latest === undefined ? NaN : Date.parse(latest);
+  // 用时间线末条记录时间做基准，避免首轮采样延后导致静默计时加倍。
+  if (Number.isFinite(parsed) && parsed >= anchorMs && parsed <= nowMs) {
+    return new Date(parsed).toISOString();
+  }
+  return new Date(nowMs).toISOString();
+}
+
 export function resolveRunAnchorMs(run: ActiveRun): number | undefined {
   const turnStartedAt = run.turnStartedAt === undefined ? NaN : Date.parse(run.turnStartedAt);
   if (Number.isFinite(turnStartedAt)) return turnStartedAt;
@@ -164,7 +178,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     run: ActiveRun,
     kind: WatchdogAlertKind,
     settings: RouterSettings,
-    metrics: { elapsedMinutes?: number; silenceMinutes?: number },
+    metrics: { elapsedMinutes?: number; silenceMinutes?: number; detail?: string },
   ): Promise<boolean> => {
     if (!settings.watchdog.enabled) return false;
     const lastAlertAt = run.lastAlertAt?.[kind];
@@ -180,6 +194,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       role: run.role,
       ...(metrics.elapsedMinutes !== undefined ? { elapsedMinutes: metrics.elapsedMinutes } : {}),
       ...(metrics.silenceMinutes !== undefined ? { silenceMinutes: metrics.silenceMinutes } : {}),
+      ...(metrics.detail !== undefined ? { detail: metrics.detail } : {}),
       ...(kind === "consecutive_failures" ? { consecutiveFailures: run.consecutiveFailures } : {}),
     });
 
@@ -199,9 +214,10 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
   const reconcileActiveRuns = async (
     paseo: RouterPaseo,
     gracePeriodMs: number,
-  ): Promise<void> => {
+  ): Promise<Map<string, number>> => {
+    const permissionCounts = new Map<string, number>();
     const runs = await deps.stateStore.listActiveRuns();
-    if (runs.length === 0) return;
+    if (runs.length === 0) return permissionCounts;
     const snapshotNowMs = Date.now();
     const activeAgentIds = new Set<string>();
     let cursor: string | undefined;
@@ -221,6 +237,10 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
         if (agent.archivedAt !== undefined && agent.archivedAt !== null) continue;
         if (agent.status === "running" || agent.status === "initializing") {
           activeAgentIds.add(agent.id);
+          const pendingCount = Array.isArray(agent.pendingPermissions) ? agent.pendingPermissions.length : 0;
+          if (pendingCount > 0 || agent.attentionReason === "permission") {
+            permissionCounts.set(agent.id, Math.max(1, pendingCount));
+          }
         }
       }
       if (!result.pageInfo.hasMore) {
@@ -235,7 +255,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       console.warn(
         "paseo-model-fusion watchdog reconcile skipped deletion due to incomplete pagination",
       );
-      return;
+      return permissionCounts;
     }
     const threshold = snapshotNowMs - gracePeriodMs;
     const stale = runs.filter((run) => {
@@ -249,7 +269,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       }
       return anchor <= threshold;
     });
-    if (stale.length === 0) return;
+    if (stale.length === 0) return permissionCounts;
     await deps.stateStore.update((state) => {
       for (const run of stale) {
         const current = state.activeRuns[run.agentId];
@@ -263,14 +283,17 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
         delete state.activeRuns[run.agentId];
       }
     });
+    return permissionCounts;
   };
 
   const reconcileOnce = (paseo: RouterPaseo): Promise<void> => {
     if (reconcilePromise !== undefined) return reconcilePromise;
-    reconcilePromise = reconcileActiveRuns(paseo, 0).catch((error) => {
-      reconcilePromise = undefined;
-      throw error;
-    });
+    reconcilePromise = reconcileActiveRuns(paseo, 0)
+      .then(() => undefined)
+      .catch((error) => {
+        reconcilePromise = undefined;
+        throw error;
+      });
     return reconcilePromise;
   };
 
@@ -296,6 +319,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
   const inspectSilence = async (
     run: ActiveRun,
     settings: RouterSettings,
+    anchorMs: number,
     nowMs: number,
     elapsedMinutes: number,
   ): Promise<void> => {
@@ -303,7 +327,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     if (paseo === undefined) return;
     const checkReads = run.role === "impl" && elapsedMinutes >= settings.watchdog.maxTurnMinutes / 2 &&
       elapsedMinutes < settings.watchdog.maxTurnMinutes &&
-      (!run.lastAlertAt?.repeated_reads || Date.parse(run.lastAlertAt.repeated_reads) < Date.parse(run.turnStartedAt ?? run.startedAt));
+      (!run.lastAlertAt?.repeated_reads || Date.parse(run.lastAlertAt.repeated_reads) < anchorMs);
     let payload: TimelinePage;
     try {
       payload = await paseo.agents
@@ -316,15 +340,14 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     }
     const cursor =
       payload.endCursor === null ? undefined : `${payload.endCursor.epoch}:${payload.endCursor.seq}`;
-    const nowIso = new Date(nowMs).toISOString();
     if (cursor !== run.lastEndCursor) {
+      const observedAt = resolveObservedCursorTime(payload.entries, anchorMs, nowMs);
       run.lastEndCursor = cursor;
-      run.lastCursorChangedAt = nowIso;
-      await mergeCursor(run.agentId, cursor, nowIso);
-      if (checkReads && hasRepeatedReads(payload.entries, Date.parse(run.turnStartedAt ?? run.startedAt))) {
+      run.lastCursorChangedAt = observedAt;
+      await mergeCursor(run.agentId, cursor, observedAt);
+      if (checkReads && hasRepeatedReads(payload.entries, anchorMs)) {
         await dispatchAlert(run, "repeated_reads", settings, { elapsedMinutes });
       }
-      return;
     }
     const lastChangeAt = run.lastCursorChangedAt ?? run.turnStartedAt ?? run.startedAt;
     const silenceMinutes = (nowMs - Date.parse(lastChangeAt)) / 60_000;
@@ -332,16 +355,25 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     await dispatchAlert(run, "silence_timeout", settings, { elapsedMinutes, silenceMinutes });
   };
 
-  const inspectRun = async (run: ActiveRun, settings: RouterSettings, nowMs: number): Promise<void> => {
+  const inspectRun = async (
+    run: ActiveRun,
+    settings: RouterSettings,
+    nowMs: number,
+    permissionCount: number,
+  ): Promise<void> => {
     const anchor = resolveRunAnchorMs(run);
     if (anchor === undefined) return;
     const elapsedMinutes = (nowMs - anchor) / 60_000;
-    if (elapsedMinutes >= settings.watchdog.silenceTimeoutMinutes) {
-      try {
-        await inspectSilence(run, settings, nowMs, elapsedMinutes);
-      } catch (error) {
-        console.error("paseo-model-fusion watchdog timeline unavailable", error);
-      }
+    if (permissionCount > 0 && elapsedMinutes >= settings.watchdog.pollIntervalMinutes) {
+      await dispatchAlert(run, "permission_waiting", settings, {
+        elapsedMinutes,
+        detail: `有 ${permissionCount} 项待审批权限请求`,
+      });
+    }
+    try {
+      await inspectSilence(run, settings, anchor, nowMs, elapsedMinutes);
+    } catch (error) {
+      console.error("paseo-model-fusion watchdog timeline unavailable", error);
     }
     if (elapsedMinutes >= settings.watchdog.maxTurnMinutes) {
       const current = (await deps.stateStore.load()).activeRuns[run.agentId];
@@ -360,9 +392,10 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       const settings = settingsState.values;
       const paseo = deps.paseo.get();
       let runs = await deps.stateStore.listActiveRuns();
+      let permissionCounts = new Map<string, number>();
       if (paseo !== undefined && runs.length > 0) {
         try {
-          await reconcileActiveRuns(paseo, 30_000);
+          permissionCounts = await reconcileActiveRuns(paseo, 30_000);
         } catch (error) {
           console.error("paseo-model-fusion watchdog reconcile during tick failed", error);
         }
@@ -371,7 +404,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       const nowMs = Date.now();
       for (const run of runs) {
         try {
-          await inspectRun(run, settings, nowMs);
+          await inspectRun(run, settings, nowMs, permissionCounts.get(run.agentId) ?? 0);
         } catch (error) {
           console.error(`paseo-model-fusion watchdog run ${run.agentId} failed`, error);
         }

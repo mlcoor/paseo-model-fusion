@@ -30,7 +30,6 @@ const customSettings: RouterSettings = routerSettingsSchema.parse({
       impl: 4,
       review: 3,
     },
-    maxReviewRounds: 2,
     minRemainingQuotaPct: 15,
   },
   watchdog: {
@@ -52,7 +51,6 @@ const disabledSettings: RouterSettings = routerSettingsSchema.parse({
 function assertLeadToolNames(text: string): void {
   const leadTools = [
     ROUTER_TOOL_NAMES.delegate,
-    ROUTER_TOOL_NAMES.resume,
     ROUTER_TOOL_NAMES.status,
     ROUTER_TOOL_NAMES.cleanup,
     ROUTER_TOOL_NAMES.steer,
@@ -78,10 +76,9 @@ describe("formatReportLimitText", () => {
 });
 
 describe("shared instruction constants", () => {
-  it("exposes the seven fusion tools, labels, and slash command name", () => {
+  it("exposes the six fusion tools, labels, and slash command name", () => {
     assert.deepEqual(ROUTER_TOOL_NAMES, {
       delegate: "fusion_delegate",
-      resume: "fusion_resume",
       status: "fusion_status",
       cleanup: "fusion_cleanup",
       report: "fusion_report",
@@ -138,7 +135,7 @@ describe("buildOrchestratorInstructions", () => {
   it("derives every number from settings instead of hardcoding defaults", () => {
     const text = buildOrchestratorInstructions(customSettings);
     assert.match(text, /research 7、plan 2、impl 4、review 3/);
-    assert.match(text, /审查上限 2 轮/);
+    assert.doesNotMatch(text, /审查上限|reReviewReason|replyTo|confirmConsumed|fusion_resume/);
     assert.match(text, /静默超过 33 分钟/);
     assert.match(text, /单轮超过 90 分钟/);
     assert.match(text, /连续失败 4 次/);
@@ -155,15 +152,15 @@ describe("buildOrchestratorInstructions", () => {
   it("omits the fallback hint without fallbacks or a quota threshold", () => {
     const text = buildOrchestratorInstructions(disabledSettings);
     assert.doesNotMatch(text, /useFallback: true/);
-    assert.match(text, /max_output_tokens/);
   });
 
-  it("guides fresh-first delegation, agentId resume, unified fallback, and omits main-checkout review cap exception", () => {
+  it("keeps orchestration instructions concise and delegates session reuse choices to the lead", () => {
     const text = buildOrchestratorInstructions(customSettings);
     assert.match(text, /fusion_delegate\(\.\.\., useFallback: true\)/);
-    assert.match(text, /fusion_resume\(\{ agentId, prompt \}\)/);
-    assert.match(text, /`review` 禁止续聊/);
-    assert.doesNotMatch(text, /主 checkout|main checkout|不受上限/i);
+    assert.match(text, /fusion_steer\(\{ agentId, text \}\)/);
+    assert.match(text, /主控自主决策/);
+    assert.match(text, /新派还是继续原会话由主控结合上下文自行判断/);
+    assert.doesNotMatch(text, /默认优先用|禁止发送下行消息|仅紧耦合追问|主 checkout|main checkout|不受上限|fusion_resume/i);
     assert.match(text, /refs\/heads\/<branch>/);
     assert.match(text, /origin\/<branch>/);
     assert.doesNotMatch(text, /planning-with-files|PLAN_ID|PWF_PLAN_ROOT|progress\.md|4–5 张票/);
@@ -196,18 +193,19 @@ describe("parseRouterSettingsOrDefault", () => {
       DEFAULT_ROUTER_SETTINGS,
     );
     assert.deepEqual(
-      parseRouterSettingsOrDefault({ limits: { maxReviewRounds: -5 } }),
+      parseRouterSettingsOrDefault({ limits: { minRemainingQuotaPct: -5 } }),
       DEFAULT_ROUTER_SETTINGS,
     );
   });
 
-  it("parses ready settings RPC payloads and raw settings objects", () => {
+  it("parses ready settings RPC payloads and raw settings objects while ignoring legacy maxReviewRounds", () => {
     const fromRpc = parseRouterSettingsOrDefault({
       status: "ready",
       revision: "r1",
-      values: { limits: { maxReviewRounds: 3 }, autoInstructions: false },
+      values: { limits: { maxReviewRounds: 3, minRemainingQuotaPct: 10 }, autoInstructions: false },
     });
-    assert.equal(fromRpc.limits.maxReviewRounds, 3);
+    assert.equal(fromRpc.limits.minRemainingQuotaPct, 10);
+    assert.equal("maxReviewRounds" in fromRpc.limits, false);
     assert.equal(fromRpc.autoInstructions, false);
 
     const fromRaw = parseRouterSettingsOrDefault({

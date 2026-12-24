@@ -1,6 +1,5 @@
 import {
   deriveFusionScopeId,
-  hasUncertainFusionRecords,
   type FusionReservationRecord,
   type FusionSessionBinding,
   type FusionStateStore,
@@ -65,9 +64,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
           created: false,
           alreadyBound: existing.sessions?.[input.reservationId] !== undefined,
         };
-      }
-      if (existing !== undefined && hasUncertainFusionRecords(existing)) {
-        throw new Error(`工单 ${input.ticketId} 的协作记录不确定，禁止新派会话`);
       }
       const base: FusionTicketRecord =
         existing ?? {
@@ -137,9 +133,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
     deps.store.update((state) => {
       const scopeId = deriveFusionScopeId(input.workspaceId);
       const existing = state.tickets[input.ticketId];
-      if (existing?.frozen !== undefined) {
-        return { record: existing, binding: undefined, created: false };
-      }
       const base: FusionTicketRecord =
         existing ?? {
           ticketId: input.ticketId,
@@ -198,21 +191,12 @@ export function createFusionService(deps: { store: FusionStateStore }) {
       };
     });
 
-  const freezeTicket = (input: {
-    ticketId: string;
-    reason: string;
-    now: string;
-  }): Promise<void> => freeze(input.ticketId, input.reason, input.now);
-
   const assertCollaborationAllowed = async (input: {
     ticketId: string;
     agentId: string;
   }): Promise<{ record: FusionTicketRecord; binding: FusionSessionBinding }> => {
     const record = await deps.store.getTicket(input.ticketId);
     if (record === undefined) throw new Error(`工单 ${input.ticketId} 缺少协作记录`);
-    if (hasUncertainFusionRecords(record)) {
-      throw new Error(`工单 ${input.ticketId} 的协作记录不确定，禁止协作操作`);
-    }
     const binding = record.sessions?.[input.agentId];
     if (binding === undefined) throw new Error(`会话 ${input.agentId} 未绑定到工单 ${input.ticketId}`);
     return { record, binding };
@@ -247,14 +231,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
     });
   };
 
-  const freeze = async (ticketId: string, reason: string, now: string): Promise<void> => {
-    await deps.store.update((state) => {
-      const record = state.tickets[ticketId];
-      if (record === undefined) return;
-      state.tickets[ticketId] = { ...record, updatedAt: now, frozen: { reason, at: now } };
-    });
-  };
-
   const deleteTicket = async (ticketId: string): Promise<void> => {
     await deps.store.deleteTicket(ticketId);
   };
@@ -279,8 +255,6 @@ export function createFusionService(deps: { store: FusionStateStore }) {
     bindSession,
     assertCollaborationAllowed,
     recordTurn,
-    freeze,
-    freezeTicket,
     deleteTicket,
     getTicket,
     findSessionBinding,

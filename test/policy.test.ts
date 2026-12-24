@@ -4,16 +4,13 @@ import {
   assertCanDelegate,
   assertCanResume,
   assertDelegateGate,
-  assertReviewReason,
   assertTicketNotTerminal,
   assertWithinConcurrencyLimit,
   countActiveByRole,
   filterStatusView,
   findLatestRoleSession,
   findSessionByAgentId,
-  isWorktreeReviewExhausted,
   resolveUpgradeProfile,
-  shouldEnforceWorktreeReviewCap,
   transitionTicketStatus,
 } from "../server/policy.ts";
 import type {
@@ -32,7 +29,6 @@ const limits = {
     impl: 2,
     review: 2,
   },
-  maxReviewRounds: 2,
   minRemainingQuotaPct: 0,
 };
 
@@ -142,27 +138,6 @@ describe("session lookup helpers", () => {
   });
 });
 
-describe("worktree review cap helpers", () => {
-  it("enforces review cap only on tickets with a dedicated impl worktree", () => {
-    assert.equal(shouldEnforceWorktreeReviewCap(undefined), false);
-    assert.equal(shouldEnforceWorktreeReviewCap(makeTicket({ workspaceId: undefined })), false);
-    assert.equal(shouldEnforceWorktreeReviewCap(makeTicket({ workspaceId: "ws-1" })), true);
-
-    assert.equal(
-      isWorktreeReviewExhausted(makeTicket({ workspaceId: undefined, reviewRounds: 99 }), limits),
-      false,
-    );
-    assert.equal(
-      isWorktreeReviewExhausted(makeTicket({ workspaceId: "ws-1", reviewRounds: 1 }), limits),
-      false,
-    );
-    assert.equal(
-      isWorktreeReviewExhausted(makeTicket({ workspaceId: "ws-1", reviewRounds: 2 }), limits),
-      true,
-    );
-  });
-});
-
 describe("assertCanDelegate and assertDelegateGate", () => {
   it("allows delegating all four roles including fresh sessions after ended historical sessions", () => {
     const ticket = makeTicket({
@@ -232,13 +207,10 @@ describe("assertCanDelegate and assertDelegateGate", () => {
     );
   });
 
-  it("requires a reason for subsequent worktree reviews and leaves ordinary fixes alone", () => {
-    const context = { ticketId: "T-1", existingTicket: makeTicket({ reviewRounds: 1 }) };
-    assertReviewReason(makeTicket(), undefined);
-    assert.throws(() => assertReviewReason(context.existingTicket, undefined), /reReviewReason/);
-    assertDelegateGate([], "impl", context);
-    assertReviewReason(context.existingTicket, "blocking_risk");
-    assertReviewReason(context.existingTicket, "user_requested");
+  it("allows subsequent reviews without a review cap or reason parameter", () => {
+    const context = { ticketId: "T-1", existingTicket: makeTicket({ reviewRounds: 5 }) };
+    assert.doesNotThrow(() => assertCanDelegate([], "review", limits, "parent", context));
+    assert.doesNotThrow(() => assertDelegateGate([], "impl", context));
   });
 
   it("serializes reviews per implementation worktree and preserves shared workspace concurrency", () => {
@@ -332,33 +304,32 @@ describe("assertTicketNotTerminal and assertWithinConcurrencyLimit", () => {
 });
 
 describe("assertCanResume", () => {
-  it("forbids resuming review sessions and directs callers to fusion_delegate", () => {
+  it("allows continuing review sessions when no impl writer is active and blocks writer conflict", () => {
+    const reviewSession = makeSession("agent-review", "review", { workspaceId: "ws-1" });
+    assert.doesNotThrow(() => assertCanResume(makeTicket(), reviewSession, [], limits, "parent"));
     assert.throws(
       () =>
         assertCanResume(
           makeTicket(),
-          makeSession("agent-review", "review", { workspaceId: "ws-1" }),
-          [],
+          reviewSession,
+          [{ ...makeRun("agent-impl", "impl", "ws-1"), ticketId: "T-1" }],
           limits,
           "parent",
         ),
-      /审查会话禁止续聊.*fusion_delegate/,
+      /仍有运行中的 impl 写者/,
     );
   });
 
-  it("forbids resuming sessions whose last turn failed with output truncation", () => {
+  it("allows lead to choose whether to continue a session after output truncation", () => {
     const truncated = makeSession("agent-impl-trunc", "impl", {
       workspaceId: "ws-1",
       consecutiveFailures: 1,
       lastFailureKind: "output_truncated",
       lastFailureMessage: "Incomplete response returned, reason: max_output_tokens",
     });
-    assert.throws(
-      () => assertCanResume(makeTicket({ ticketId: "899" }), truncated, [], limits, "parent"),
-      /输出截断.*max_output_tokens.*fusion_delegate\(\{ ticketId: "899", role: "impl"/,
+    assert.doesNotThrow(() =>
+      assertCanResume(makeTicket({ ticketId: "899" }), truncated, [], limits, "parent"),
     );
-    const recovered = makeSession("agent-impl-ok", "impl", { workspaceId: "ws-1" });
-    assert.doesNotThrow(() => assertCanResume(makeTicket(), recovered, [], limits, "parent"));
   });
 
   it("rejects completed and suspended tickets", () => {
@@ -623,11 +594,6 @@ describe("transitionTicketStatus", () => {
     assert.equal(transitionTicketStatus("running", "agent_archived", false), "open");
     assert.equal(transitionTicketStatus("review", "agent_archived", false), "review");
     assert.equal(transitionTicketStatus("suspended", "agent_archived", false), "suspended");
-  });
-
-  it("suspends on exhausted review rounds", () => {
-    assert.equal(transitionTicketStatus("review", "review_exhausted", false), "suspended");
-    assert.equal(transitionTicketStatus("running", "review_exhausted", true), "suspended");
   });
 
   it("only cleanup marks completed and preserves suspended", () => {

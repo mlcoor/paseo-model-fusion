@@ -58,7 +58,22 @@ describe("buildWatchdogAlert", () => {
     assert.match(text, /静默 21 分钟/);
     assert.match(text, /get_agent_activity/);
     assert.match(text, /cancel_agent/);
-    assert.match(text, /挂起/);
+    assert.match(text, /交用户处理/);
+  });
+
+  it("renders permission waiting alerts with list_pending_permissions guidance", () => {
+    const text = buildWatchdogAlert({
+      kind: "permission_waiting",
+      ticketId: "T-42",
+      agentId: "agent-7",
+      role: "impl",
+      elapsedMinutes: 3,
+      detail: "有 2 项待审批权限请求",
+    });
+    assert.match(text, /等待权限审批/);
+    assert.match(text, /permission_waiting/);
+    assert.match(text, /有 2 项待审批权限请求/);
+    assert.match(text, /list_pending_permissions/);
   });
 
   it("includes failure counts for consecutive failures", () => {

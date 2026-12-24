@@ -9,7 +9,6 @@ import {
   createFileFusionStateStore,
   FUSION_STATE_FILE_NAME,
   FUSION_STATE_VERSION,
-  hasUncertainFusionRecords,
   type FusionTicketRecord,
 } from "../server/fusion-state.ts";
 
@@ -213,80 +212,34 @@ describe("createFileFusionStateStore", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
-});
-
-describe("hasUncertainFusionRecords", () => {
-  it("freezes frozen, sending, unknown and orphan reservation records", () => {
-    assert.equal(hasUncertainFusionRecords(makeRecord("T-clean")), false);
-    assert.equal(
-      hasUncertainFusionRecords(
-        makeRecord("T-frozen", {
-          frozen: { reason: "manual review", at: "2026-12-21T00:00:00.000Z" },
-        }),
-      ),
-      true,
-    );
-    assert.equal(
-      hasUncertainFusionRecords(
-        makeRecord("T-sending", {
-          deliveries: {
-            e1: {
-              eventKey: "e1",
-              state: "sending",
-              createdAt: "2026-12-21T00:00:00.000Z",
-              updatedAt: "2026-12-21T00:00:00.000Z",
+  it("loads legacy frozen records and strips the legacy field on next write", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-fusion-state-"));
+    try {
+      const filePath = join(dir, FUSION_STATE_FILE_NAME);
+      await writeFile(
+        filePath,
+        JSON.stringify({
+          version: FUSION_STATE_VERSION,
+          updatedAt: "2026-12-21T00:00:00.000Z",
+          tickets: {
+            "T-legacy": {
+              ...makeRecord("T-legacy"),
+              frozen: { reason: "manual review", at: "2026-12-21T00:00:00.000Z" },
             },
           },
         }),
-      ),
-      true,
-    );
-    assert.equal(
-      hasUncertainFusionRecords(
-        makeRecord("T-reserved", {
-          sessionGeneration: 1,
-          reservations: {
-            r1: {
-              reservationId: "r1",
-              role: "impl",
-              sessionGeneration: 1,
-              scopeId: "ws-1",
-              createdAt: "2026-12-21T00:00:00.000Z",
-              state: "reserved",
-            },
-          },
-        }),
-      ),
-      true,
-    );
-    assert.equal(
-      hasUncertainFusionRecords(
-        makeRecord("T-bound", {
-          sessionGeneration: 1,
-          reservations: {
-            r1: {
-              reservationId: "r1",
-              role: "impl",
-              sessionGeneration: 1,
-              scopeId: "ws-1",
-              createdAt: "2026-12-21T00:00:00.000Z",
-              state: "bound",
-            },
-          },
-          sessions: {
-            a1: {
-              agentId: "a1",
-              role: "impl",
-              sessionGeneration: 1,
-              scopeId: "ws-1",
-              modelProvider: "pi",
-              model: "m",
-              boundAt: "2026-12-21T00:00:00.000Z",
-            },
-          },
-        }),
-      ),
-      false,
-    );
+        "utf8",
+      );
+      const store = createFileFusionStateStore(filePath);
+      const loaded = await store.getTicket("T-legacy");
+      assert.equal(loaded?.ticketId, "T-legacy");
+      assert.equal("frozen" in (loaded ?? {}), false);
+      await store.update((state) => {
+        state.tickets["T-legacy"].wakeups = 1;
+      });
+      assert.doesNotMatch(await readFile(filePath, "utf8"), /"frozen"/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -20,7 +20,8 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.6",

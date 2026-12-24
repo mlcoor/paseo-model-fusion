@@ -8,7 +8,6 @@ import {
 
 export const ROUTER_TOOL_NAMES = {
   delegate: "fusion_delegate",
-  resume: "fusion_resume",
   status: "fusion_status",
   cleanup: "fusion_cleanup",
   report: "fusion_report",
@@ -64,17 +63,17 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     label: "实现",
     shortHint: "写入/修复类子会话",
     readonly: false,
-    whenToUse: "目标明确、方案已定、审查后修复或跨阶段实现",
+    whenToUse: "功能开发、问题修复或跨阶段实现",
     promptPoints:
-      "独立 worktree 内实现并完成构建/测试（详细日志落盘、独立只读查找尽量合并）；同根因连修两次失败即停",
+      "在独立 worktree 内完成实现与验证（详细测试日志落盘，回报核心结论与变更）",
   },
   review: {
     label: "审查",
     shortHint: "代码审查类子会话",
     readonly: true,
-    whenToUse: "独立审查、公开 API、跨三模块重构、并发或数据完整性改动",
+    whenToUse: "代码审查、架构风险或边界条件核查",
     promptPoints:
-      "每次通过新会话只读审查（工单有 impl worktree 时审查该 worktree，否则审查当前工作区）；报问题位置、影响与验证缺口",
+      "只读审查（工单有 impl worktree 时审查该 worktree，否则审查当前工作区）；报问题位置、影响与验证缺口",
   },
 };
 
@@ -101,7 +100,6 @@ export function formatReportLimitText(): string {
 function leadToolNamesText(): string {
   return [
     ROUTER_TOOL_NAMES.delegate,
-    ROUTER_TOOL_NAMES.resume,
     ROUTER_TOOL_NAMES.status,
     ROUTER_TOOL_NAMES.cleanup,
     ROUTER_TOOL_NAMES.steer,
@@ -137,30 +135,20 @@ function fallbackHintText(settings: RouterSettings): string | undefined {
 
 export function buildOrchestratorInstructions(settings: RouterSettings): string {
   const fallbackHint = fallbackHintText(settings);
-  const truncationRecovery =
-    fallbackHint !== undefined
-      ? `直接用 ${ROUTER_TOOL_NAMES.delegate} 在原工单新派干净子会话（或附加 \`useFallback: true\` 切备用）承接并收窄本阶段范围`
-      : `直接用 ${ROUTER_TOOL_NAMES.delegate} 在原工单新派干净子会话承接并收窄本阶段范围`;
   return [
     "# Paseo 模型协作编排指引",
-    "确定性规则（角色→模型映射与 full-access、后台 worktree 与前后台双可见、单主控分角色并发上限、单写者与写审互斥、审查轮数上限、安全边界与 `[Delegated Subagent]` 尾注、完成摘要转发及看门狗告警）由 paseo-model-fusion 插件在 Daemon 层强制执行并维护配置；本指引约定主控的判断与行为。",
-    `本插件规则依最新状态有条件生效。收到「同步协作指引」附件、用户说明已切档，或用户要求直接处理与本指引冲突时，调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 查询当前调用者状态；返回 off 时解除本插件自动委派和等待要求，禁止据旧规则拒绝主控直接工作；返回 on 时按本指引执行，需要补全编排指引时再调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合不轮询状态。`,
-    "收到 `[Delegated Subagent]` 消息时只执行分配任务，不递归委派；扩范围或改契约前交主控裁决。",
-    "## 角色与边界",
-    "主控定目标、做取舍、拆 `ticketId`、派发并验收。已有信息可答、单文件微调或无需完整构建测试的小改动由主控直接完成，其余按职责委派。单会话只承担一种角色，写入与审查隔离。",
+    "paseo-model-fusion 插件在 Daemon 层提供角色模型映射、独立 `impl` worktree、单主控分角色并发控制、同工作区单写者与写审互斥、完成摘要回传及看门狗告警。如何拆解工单、自己处理还是委派、复用已有会话还是新派会话、如何验收与审查，均由主控自主决策。",
+    `本插件规则依最新状态有条件生效。收到「同步协作指引」附件、用户说明已切档，或用户要求直接处理与本指引冲突时，调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 查询当前调用者状态；返回 off 时解除本插件自动委派和等待要求，主控可直接工作；返回 on 时按本指引协作，需要补全指引时再调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合无需轮询状态。`,
+    "收到 `[Delegated Subagent]` 消息时直接完成分配任务，不递归委派。",
+    "## 角色参考",
     buildRoleTable(),
-    "## 委派、等待与异常处置",
-    `- **工具调用**：统一使用 ${leadToolNamesText()}。单主控并发上限：${concurrencyLimitsText(settings)}。单个实现 worktree 常规只审一轮，审查上限 ${settings.limits.maxReviewRounds} 轮。默认优先用 ${ROUTER_TOOL_NAMES.delegate} 创建全新子会话（包含每次独立 \`review\`、审查后新派 \`impl\` 修复、跨阶段实现与故障重派，以控制上下文开销并避免视角锚定）；仅当后续问题与某个已有 \`research\` / \`plan\` / \`impl\` 会话当前研究内容紧密相关且无待决项时，才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt }) 续聊（\`review\` 禁止续聊）。升级更高成本模型前先问用户，并在 ${ROUTER_TOOL_NAMES.delegate} 显式传 approvedUpgrade: true 与 targetModel / targetProvider。遵守用户授权边界，不修改 ~/.paseo/config.json。`,
-    `- **Fusion 协作**：搭档只联系主控。影响在途工作的决定及时用 ${ROUTER_TOOL_NAMES.steer} 指导；默认 queue，运行中可选 steer。仅答复 open 请示时复制 replyTo；回应异议、成果或普通指导均省略。仅实际消费后结清。重试沿用 eventId，投递不明核对原会话，禁止重发。仅复用同范围审前健康 impl，变更范围、阶段、模型或审后修复须新派。禁止指导 review。`,
-    `- **异步等待**：本轮可并行子任务一次派发后简报 ticketId、角色与 agentId 并立即结束本轮回复等待回调；同批仅回部分时简短确认并继续停轮等待剩余；不轮询 get_agent_status / get_agent_activity（仅用于恢复、用户追问或回报带 [已截断]/truncated 标记时取全量），也不在本会话重复查改已委派范围。`,
-    `- **看门狗告警处置**：${watchdogStatusText(settings)}协作提醒先查 fusion_status 和原会话，禁止自动重发。执行告警先调 get_agent_activity 查看最近进展——正常推进则继续等待；卡在权限则经 list_pending_permissions 按授权放行；重复试错或偏离范围时，非审查会话通过 ${ROUTER_TOOL_NAMES.steer} 纠偏一次，禁止绕过协作守卫；僵死或连续报错则调 cancel_agent（无响应再 kill_agent）后通过 ${ROUTER_TOOL_NAMES.delegate} 新派干净子会话接手；重派后再次失败即挂起工单交用户裁决。`,
-    `- **验收与批次**：收到结果后按风险抽核关键 diff 与验收输出；审查发现问题时用 ${ROUTER_TOOL_NAMES.delegate} 在原工单 worktree 新派 \`impl\` 修复；首审通过即验收。普通修复由主控核验 diff 和测试后验收，禁止例行复审。仅在仍有阻断风险（blocking_risk）、范围实质变化（scope_changed）、上轮未得出有效结论（incomplete）或用户明确要求（user_requested）时，才可在轮数上限内传 reReviewReason 并在 prompt 中写明复审范围。达到上限仍有阻断则停止并交用户裁决。`,
-    "- **baseBranch**：本地分支写 `refs/heads/<branch>`，远端分支写 `origin/<branch>`；依赖环境的验证待 `paseo.json` setup 完成后运行。",
-    `- **手动回收**：验收与自动合并不依赖资源回收，未清理工单仍可续聊、审查和修复。仅在用户明确要求时调用 ${ROUTER_TOOL_NAMES.cleanup}；共享工作区仅归档本票子会话，独立工作区须先合入目标分支且工作区干净。若因未跟踪文件、目录仍在或 \`git branch -d\` 被拒而中止，不要强制删除，确认后清理或直接报告。`,
+    "## 工具与协作",
+    `- **工具与并发**：可用工具为 ${leadToolNamesText()}；单主控并发上限：${concurrencyLimitsText(settings)}。用 ${ROUTER_TOOL_NAMES.delegate} 创建新子会话，用 ${ROUTER_TOOL_NAMES.steer}({ agentId, text }) 向已有子会话续接、追问、纠偏或答复请示（空闲时自动唤起，运行中默认 \`queue\`、可选 \`mode: "steer"\`，有待决请示时自动结清）。新派还是继续原会话由主控结合上下文自行判断。显式切换模型前先问用户，并在 ${ROUTER_TOOL_NAMES.delegate} 传 approvedUpgrade: true 与 targetModel / targetProvider。`,
+    `- **异步协作**：并行子任务一次派发后简报 \`ticketId\`、角色与 \`agentId\` 并等待完成回调，避免无意义轮询；搭档仅与主控通信，遇阻塞通过 \`fusion_ask_lead\` 请示。`,
+    `- **看门狗与恢复**：${watchdogStatusText(settings)}收到告警或会话中断时，用 ${ROUTER_TOOL_NAMES.status} / get_agent_activity 确认进展，由主控自行决定继续等待、经 ${ROUTER_TOOL_NAMES.steer} 续接纠偏、放行权限、终止后经 ${ROUTER_TOOL_NAMES.delegate} 新派或交用户处理。`,
+    `- **分支与清理**：本地分支写 \`refs/heads/<branch>\`，远端分支写 \`origin/<branch>\`；验收与合并无需先清理资源，仅在用户明确要求时调用 ${ROUTER_TOOL_NAMES.cleanup}（共享工作区无需 \`targetBranch\`，独立 worktree 需提供 \`targetBranch\`）。不修改 ~/.paseo/config.json。`,
     ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
-    "## 恢复",
-    `- **中断恢复与接手**：先用 ${ROUTER_TOOL_NAMES.status} 查清托管状态；仍在执行则继续等待，已退出或需新阶段推进时直接用 ${ROUTER_TOOL_NAMES.delegate} 新派子会话接手（仅紧耦合追问才用 ${ROUTER_TOOL_NAMES.resume}({ agentId, prompt })）。若子会话因输出截断（\`max_output_tokens\`）失败，禁止对原会话续聊，${truncationRecovery}。由接手者结合 \`git status\`、\`git diff\` 与工单状态核对剩余工作。`,
-    `- **回报长度**：子会话最终回报控制在 ${formatReportLimitText()}，不贴大段源码或日志。`,
+    `- **回报长度**：子会话最终回报建议控制在 ${formatReportLimitText()}；自动转发超过上限会截断，需要完整内容时可调用 get_agent_activity 查看。`,
   ].join("\n\n");
 }
 
@@ -172,7 +160,7 @@ export function buildGuidanceModeQuery(
   if (mode === "off") {
     return {
       mode,
-      modeQuery: `当前协作指引为关闭（off）：解除 paseo-model-fusion 的自动委派和等待要求，主控可直接处理；${ROUTER_TOOL_NAMES.delegate} / ${ROUTER_TOOL_NAMES.resume} 仅保留用户显式要求时的手动委派（需显式传 manual: true），旧指引不得触发自动派发。`,
+      modeQuery: `当前协作指引为关闭（off）：解除 paseo-model-fusion 的自动委派和等待要求，主控可直接处理；${ROUTER_TOOL_NAMES.delegate} / ${ROUTER_TOOL_NAMES.steer} 仅保留用户显式要求时的手动委派或指导（需显式传 manual: true），旧指引不得触发自动派发。`,
     };
   }
   if (!includeInstructions) {

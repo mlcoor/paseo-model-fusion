@@ -24,7 +24,6 @@ describe("routerSettingsSchema", () => {
         impl: 5,
         review: 5,
       },
-      maxReviewRounds: 2,
       minRemainingQuotaPct: 0,
     });
     assert.deepEqual(values.roleFallbacks, {
@@ -92,7 +91,7 @@ describe("routerSettingsSchema", () => {
     });
   });
 
-  it("fills partial per-role limits and watchdog overrides with defaults", () => {
+  it("fills partial per-role limits and watchdog overrides with defaults and ignores legacy maxReviewRounds", () => {
     const values = routerSettingsSchema.parse({
       limits: {
         maxConcurrentByRole: { plan: 2, review: 4 },
@@ -107,9 +106,9 @@ describe("routerSettingsSchema", () => {
         impl: 5,
         review: 4,
       },
-      maxReviewRounds: 4,
       minRemainingQuotaPct: 0,
     });
+    assert.equal("maxReviewRounds" in values.limits, false);
     assert.equal(values.watchdog.pollIntervalMinutes, 5);
     assert.equal(values.watchdog.forwardCompletion, false);
     assert.equal(values.watchdog.silenceTimeoutMinutes, 20);

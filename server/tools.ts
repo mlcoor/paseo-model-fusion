@@ -5,7 +5,7 @@ import type {
   AgentToolResult,
   PluginSettings,
 } from "@getpaseo/plugin/server";
-import { collaborate, createFusionTools } from "./fusion-tools.ts";
+import { createFusionTools } from "./fusion-tools.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -17,17 +17,11 @@ import {
 } from "./cleanup.ts";
 import { deleteFusionRecordAfterCleanup, markCleaned } from "./ticket-state.ts";
 import {
-  RE_REVIEW_REASONS,
-  assertCanResume,
   assertDelegateGate,
-  assertReviewReason,
   assertWithinConcurrencyLimit,
   filterStatusView,
   findLatestRoleSession,
-  findSessionByAgentId,
-  isWorktreeReviewExhausted,
   resolveUpgradeProfile,
-  shouldEnforceWorktreeReviewCap,
   transitionTicketStatus,
 } from "./policy.ts";
 import { buildDelegatedPrompt } from "./prompts.ts";
@@ -83,19 +77,6 @@ export interface RouterToolDependencies {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-async function freezeFusionTicketSafely(
-  fusionService: FusionService,
-  input: { ticketId: string; reason: string; now: string },
-): Promise<boolean> {
-  try {
-    await fusionService.freezeTicket(input);
-    return true;
-  } catch (freezeError) {
-    console.error("paseo-model-fusion freeze failed after bind failure", freezeError);
-    return false;
-  }
 }
 
 async function rollbackCreatedResources(
@@ -212,6 +193,65 @@ function readCachedSlot<T>(
   if (cached === undefined || cached.value === undefined) return undefined;
   if (Date.now() - cached.at >= PROVIDER_AVAILABILITY_TTL_MS) return undefined;
   return cached.value;
+}
+
+async function collectSharedSessionsForWorktreeCleanup(
+  ticket: TicketRecord,
+  worktreeWorkspaceId: string,
+  context: AgentToolContext,
+): Promise<string[]> {
+  const sharedIds: string[] = [];
+  for (const session of Object.values(ticket.sessions)) {
+    if (session.workspaceId === undefined || session.workspaceId === worktreeWorkspaceId) continue;
+    const current = await context.paseo.agents.ref(session.agentId).refresh();
+    if (!current) throw new Error(`无法核验共享工作区子会话 ${session.agentId}`);
+    const agent = current.agent;
+    if (agent.archivedAt) continue;
+    assertSessionCleanupSafe(ticket.ticketId, context.agent.id, session, agent);
+    sharedIds.push(session.agentId);
+  }
+  return sharedIds;
+}
+
+function isMissingWorkspaceError(message: string): boolean {
+  return /workspace.*not found|archived|does not exist|no such workspace|工作区.*不存在|已归档/i.test(
+    message,
+  );
+}
+
+function summarizeStatusTicket(
+  ticket: TicketRecord,
+  activeRuns: readonly ActiveRun[],
+  openPendingCount: number,
+) {
+  const activeAgentIds = activeRuns
+    .filter((run) => run.ticketId === ticket.ticketId)
+    .map((run) => run.agentId);
+  let latest: TicketSession | undefined;
+  for (const session of Object.values(ticket.sessions)) {
+    if (latest === undefined || session.createdAt >= latest.createdAt) {
+      latest = session;
+    }
+  }
+  return {
+    ticketId: ticket.ticketId,
+    title: ticket.title,
+    status: ticket.status,
+    ...(ticket.branchName !== undefined ? { branchName: ticket.branchName } : {}),
+    activeAgentIds,
+    openPendingCount,
+    ...(latest !== undefined
+      ? {
+          latestSession: {
+            agentId: latest.agentId,
+            role: latest.role,
+            ...(latest.lastFailureMessage !== undefined
+              ? { lastFailureMessage: latest.lastFailureMessage }
+              : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 async function cleanupSharedSessions(
@@ -422,17 +462,38 @@ async function createAgentWithFallback(
   }
   if (input.candidates.length === 1) {
     const profile = input.candidates[0];
-    const agentId = await createRouterAgent({
-      paseo: input.paseo,
-      context: input.context,
-      ticketId: input.ticketId,
-      role: input.role,
-      title: input.title,
-      prompt: input.prompt,
-      profile,
-      workspaceId: input.workspaceId,
-      deferInitialPrompt: input.deferInitialPrompt,
-    });
+    let agentId: string;
+    try {
+      agentId = await createRouterAgent({
+        paseo: input.paseo,
+        context: input.context,
+        ticketId: input.ticketId,
+        role: input.role,
+        title: input.title,
+        prompt: input.prompt,
+        profile,
+        workspaceId: input.workspaceId,
+        deferInitialPrompt: input.deferInitialPrompt,
+      });
+    } catch (error) {
+      const rawMessage = errorMessage(error);
+      if (isMissingWorkspaceError(rawMessage)) {
+        throw new Error(
+          `创建子会话失败（${rawMessage}）：工单 ${input.ticketId} 的工作区可能已被清理或归档，请使用新 ticketId 重新派发`,
+        );
+      }
+      const availability = await readProviderAvailability(input.paseo);
+      const evaluation = evaluateProfileAvailability(
+        profile,
+        availability.snapshot,
+        availability.usage,
+        input.minRemainingQuotaPct,
+      );
+      if (!evaluation.available) {
+        throw new Error(`创建子会话失败（${evaluation.reason}）：${rawMessage}`);
+      }
+      throw error;
+    }
     const triedProfiles = uniqueProfiles(input.priorTried);
     const fallbackUsed = triedProfiles.length > 0;
     return {
@@ -499,25 +560,6 @@ async function createAgentWithFallback(
   throw new Error(
     `角色 ${input.role} 的所有候选模型均不可用或创建失败：${attempts.length > 0 ? attempts : "无候选模型"}`,
   );
-}
-
-async function suspendReviewExhaustedTicket(
-  stateStore: RouterStateStore,
-  ticketId: string,
-): Promise<void> {
-  const suspendedAt = new Date().toISOString();
-  await stateStore.update((state) => {
-    const current = state.tickets[ticketId];
-    if (current === undefined) return;
-    const hasOtherActiveRuns = Object.values(state.activeRuns).some(
-      (run) => run.ticketId === ticketId,
-    );
-    state.tickets[ticketId] = {
-      ...current,
-      status: transitionTicketStatus(current.status, "review_exhausted", hasOtherActiveRuns),
-      updatedAt: suspendedAt,
-    };
-  });
 }
 
 interface CandidatePlan {
@@ -614,9 +656,6 @@ export function createRouterTools(
     input: z.object({
       ticketId: ticketIdSchema,
       role: roleSchema,
-      reReviewReason: z.enum(RE_REVIEW_REASONS).optional().describe(
-        "仅用于例外复审。常规只审一轮，普通修复由主控核验。复审须在 prompt 中写明具体风险和范围。",
-      ),
       title: z
         .string()
         .min(1)
@@ -704,20 +743,6 @@ export function createRouterTools(
             ...(targetWorkspaceId !== undefined ? { targetWorkspaceId } : {}),
           });
 
-          const countsTowardWorktreeCap =
-            input.role === "review" && shouldEnforceWorktreeReviewCap(existingTicket);
-          if (
-            input.role === "review" &&
-            isWorktreeReviewExhausted(existingTicket, settings.limits)
-          ) {
-            await suspendReviewExhaustedTicket(deps.stateStore, input.ticketId);
-            return {
-              isError: true,
-              text: `工单 ${input.ticketId} 审查轮次已达上限（${existingTicket?.reviewRounds ?? 0}/${settings.limits.maxReviewRounds}），已挂起该工单交用户裁决；建议转推其他无依赖工单。`,
-            };
-          }
-
-          if (input.role === "review") assertReviewReason(existingTicket, input.reReviewReason);
           assertWithinConcurrencyLimit(runs, input.role, settings.limits, context.agent.id);
 
           const candidatePlan = buildDelegateCandidatePlan(settings, input.role, existingTicket, {
@@ -825,13 +850,13 @@ export function createRouterTools(
             turnStartedAt: now,
             consecutiveFailures: 0,
           };
-          const updatedTicket = await deps.stateStore.update((state) => {
+          await deps.stateStore.update((state) => {
             const current = state.tickets[input.ticketId] ?? existingTicket;
             const ticketWorkspaceId =
               current?.workspaceId ??
               (input.role === "impl" ? plannedWorkspaceId : undefined);
             const nextReviewRounds =
-              countsTowardWorktreeCap ? (current?.reviewRounds ?? 0) + 1 : (current?.reviewRounds ?? 0);
+              input.role === "review" ? (current?.reviewRounds ?? 0) + 1 : (current?.reviewRounds ?? 0);
             const ticket: TicketRecord = {
               ticketId: input.ticketId,
               title: current?.title ?? title,
@@ -864,16 +889,14 @@ export function createRouterTools(
             };
             state.tickets[input.ticketId] = ticket;
             state.activeRuns[agentId] = run;
-            return ticket;
           });
           newAgentId = undefined;
           newWorkspaceId = undefined;
           reservation = undefined;
           let bindingWarning: string | undefined;
           if (deps.fusionService !== undefined && reservationId !== undefined) {
-            const fusionService = deps.fusionService;
             try {
-              const bound = await fusionService.bindSession({
+              await deps.fusionService.bindSession({
                 ticketId: input.ticketId,
                 role: input.role,
                 agentId,
@@ -883,31 +906,39 @@ export function createRouterTools(
                 now,
                 creationId: reservationId,
               });
-              if (!bound.binding) {
-                if (!bound.record.frozen) throw new Error("未取得协作绑定");
-                bindingWarning = `已派发但协作冻结：${bound.record.frozen.reason}`;
-              }
             } catch (error) {
-              const reason = `协作绑定失败：${errorMessage(error)}`;
-              bindingWarning = `已派发但协作冻结：${reason}`;
+              bindingWarning = `已派发但协作绑定失败：${errorMessage(error)}`;
               console.error("paseo-model-fusion bind failed after route commit", error);
-              const frozen = await freezeFusionTicketSafely(fusionService, {
-                ticketId: input.ticketId,
-                reason,
-                now: new Date().toISOString(),
-              });
-              if (!frozen) {
-                bindingWarning = `${bindingWarning}；协作冻结状态写入失败，请人工核对`;
-              }
             }
           }
           if (deferInitialPrompt) {
             try {
               await context.paseo.agents.ref(agentId).send(prompt, { activeTurnBehavior: "queue", messageId: randomUUID() });
-            } catch {
-              const reason = "首轮投递结果不确定，禁止重发，请核对原会话";
-              if (deps.fusionService) await freezeFusionTicketSafely(deps.fusionService, { ticketId: input.ticketId, reason, now });
-              return { isError: true, text: JSON.stringify({ ticketId: input.ticketId, agentId, reason }) };
+            } catch (error) {
+              // 首轮投递失败时回收活跃占位并回退工单状态，避免卡在 running。
+              await deps.stateStore
+                .update((draft) => {
+                  delete draft.activeRuns[agentId];
+                  const currentTicket = draft.tickets[input.ticketId];
+                  if (currentTicket === undefined) return;
+                  const hasOtherActiveRuns = Object.values(draft.activeRuns).some(
+                    (activeRun) => activeRun.ticketId === input.ticketId,
+                  );
+                  draft.tickets[input.ticketId] = {
+                    ...currentTicket,
+                    status: transitionTicketStatus(currentTicket.status, "turn_failed", hasOtherActiveRuns),
+                    updatedAt: new Date().toISOString(),
+                  };
+                })
+                .catch(() => undefined);
+              return {
+                isError: true,
+                text: JSON.stringify({
+                  ticketId: input.ticketId,
+                  agentId,
+                  reason: `首轮任务发送失败：${errorMessage(error)}；请核对原会话状态后重试或新派`,
+                }),
+              };
             }
           }
           return {
@@ -921,10 +952,7 @@ export function createRouterTools(
               ...(created.fallbackReason !== undefined
                 ? { fallbackReason: created.fallbackReason }
                 : {}),
-              ...(countsTowardWorktreeCap ? { reviewRounds: updatedTicket.reviewRounds } : {}),
-              ...(bindingWarning !== undefined
-                ? { collaborationFrozen: true, warning: bindingWarning }
-                : {}),
+              ...(bindingWarning !== undefined ? { warning: bindingWarning } : {}),
             }),
           };
         });
@@ -957,133 +985,17 @@ export function createRouterTools(
     },
   });
 
-  const routeResumeTool = defineAgentTool({
-    name: ROUTER_TOOL_NAMES.resume,
-    title: "Resume session",
-    description:
-      `Asynchronously send a tightly coupled follow-up prompt to an existing non-review delegated session by agentId; prefer ${ROUTER_TOOL_NAMES.delegate} for fresh sessions, reviews, post-review fixes, fallback, or upgrades. When the latest guidance mode for this caller is off, automatic resume is rejected before sending unless the user explicitly requests it and the call passes manual: true.`,
-    input: z.object({
-      agentId: z.string().min(1).describe("Agent ID of the existing delegated session to resume."),
-      prompt: z.string().min(1).describe("Follow-up prompt for the existing session."),
-      manual: z
-        .boolean()
-        .optional()
-        .describe("Confirm an explicit user-requested manual resume when guidance mode is off."),
-    }),
-    execute: async (input, context) => {
-      deps.paseoAccessor.set(context.paseo);
-      try {
-        return await runExclusive(async () => {
-          const settings = await readSettings(deps.settings);
-          const guidance = resolveGuidance(settings, context.agent.metadata);
-          if (!allowsRouting(guidance, input.manual)) {
-            return {
-              isError: true,
-              text: `当前调用者的协作指引为关闭（off），已停用自动续聊，未向任何子会话发送消息。请由主控直接处理当前任务；仅当用户明确要求续聊时，才可显式手动调用 ${ROUTER_TOOL_NAMES.resume}({ ..., manual: true })。`,
-            };
-          }
-          await deps.ensureReconciled(context.paseo);
-          const state = await deps.stateStore.load();
-          const located = findSessionByAgentId(state, input.agentId);
-          if (located === undefined) {
-            throw new Error(`未找到已托管的子会话：${input.agentId}`);
-          }
-          const { ticket, session } = located;
-          if (ticket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可续聊");
-          const target = (await context.paseo.agents.ref(session.agentId).refresh())?.agent;
-          if (!target || target.archivedAt || target.workspaceId !== session.workspaceId ||
-              target.labels?.["paseo.parent-agent-id"] !== context.agent.id) throw new Error("无法核验续聊目标归属");
-          if (deps.fusionService !== undefined) {
-            return collaborate(deps, context, {
-              kind: "steer",
-              ticketId: ticket.ticketId,
-              agentId: session.agentId,
-              eventId: randomUUID(),
-              text: input.prompt,
-              mode: "queue",
-            });
-          }
-          const runs = Object.values(state.activeRuns);
-          assertCanResume(ticket, session, runs, settings.limits, context.agent.id);
-
-          try {
-            await context.paseo.agents
-              .ref(session.agentId)
-              .send(input.prompt, { activeTurnBehavior: "queue" });
-          } catch (error) {
-            throw new Error(
-              `续聊发送失败：${errorMessage(error)}；请改用 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${ticket.ticketId}", role: "${session.role}", prompt: "..." }) 新派子会话接手。`,
-            );
-          }
-
-          const now = new Date().toISOString();
-          const workspaceId = session.workspaceId ?? ticket.workspaceId;
-          await deps.stateStore.update((draft) => {
-            const current = draft.tickets[ticket.ticketId];
-            if (current === undefined) throw new Error(`工单不存在：${ticket.ticketId}`);
-            const currentSession = current.sessions[session.agentId] ?? session;
-            const currentRun = draft.activeRuns[session.agentId];
-            const run: ActiveRun =
-              currentRun !== undefined
-                ? {
-                    ...currentRun,
-                    ticketId: ticket.ticketId,
-                    role: currentSession.role,
-                    ...(workspaceId !== undefined ? { workspaceId } : {}),
-                    parentAgentId: context.agent.id,
-                    lastActivityAt: now,
-                    turnStartedAt: now,
-                    consecutiveFailures: currentSession.consecutiveFailures,
-                  }
-                : {
-                    ticketId: ticket.ticketId,
-                    role: currentSession.role,
-                    agentId: session.agentId,
-                    ...(workspaceId !== undefined ? { workspaceId } : {}),
-                    parentAgentId: context.agent.id,
-                    startedAt: now,
-                    lastActivityAt: now,
-                    turnStartedAt: now,
-                    consecutiveFailures: currentSession.consecutiveFailures,
-                  };
-            draft.tickets[ticket.ticketId] = {
-              ...current,
-              parentAgentId: current.parentAgentId ?? context.agent.id,
-              status: transitionTicketStatus(
-                current.status,
-                { type: "turn_started", role: currentSession.role },
-                false,
-              ),
-              updatedAt: now,
-            };
-            draft.activeRuns[session.agentId] = run;
-          });
-          return {
-            text: JSON.stringify({
-              ticketId: ticket.ticketId,
-              role: session.role,
-              agentId: session.agentId,
-              ...(workspaceId !== undefined ? { workspaceId } : {}),
-              profile: session.profile,
-            }),
-          };
-        });
-      } catch (error) {
-        return { isError: true, text: errorMessage(error) };
-      }
-    },
-  });
-
   const routeCleanupTool = defineAgentTool({
     name: ROUTER_TOOL_NAMES.cleanup,
     title: "Cleanup ticket",
-    description: "Only call when the user explicitly asks to clean up a ticket. Archive only the ticket sessions in a shared workspace, or archive the clean merged worktree and delete its branch.",
+    description: "Only call when the user explicitly asks to clean up a ticket. Archive only the ticket sessions in a shared workspace (no targetBranch needed), or archive the clean merged worktree and delete its branch (requires targetBranch).",
     input: z.object({
       ticketId: ticketIdSchema,
       targetBranch: z
         .string()
         .min(1)
-        .describe("Merge target ref such as main, refs/heads/main, or origin/main."),
+        .optional()
+        .describe("Merge target ref such as main, refs/heads/main, or origin/main; required for independent worktrees and omitted for shared workspace tickets."),
       dryRun: z
         .boolean()
         .default(false)
@@ -1118,6 +1030,10 @@ export function createRouterTools(
           if (workspaceId === undefined) {
             return cleanupSharedSessions(ticket, context, deps, input.dryRun);
           }
+          const targetBranch = input.targetBranch;
+          if (targetBranch === undefined) {
+            throw new Error("独立工作区回收需提供 targetBranch（如 main、refs/heads/main 或 origin/main）");
+          }
           const activeAgents = await context.paseo.agents.list({
             scope: "active",
             includeBackground: true,
@@ -1139,14 +1055,19 @@ export function createRouterTools(
           const directory = await resolveWorkspaceDirectory(
             context.paseo.workspaces.ref(workspaceId),
           );
-          const inspection = await inspectWorktreeForCleanup(directory, input.targetBranch);
+          const sharedSessionIds = await collectSharedSessionsForWorktreeCleanup(
+            ticket,
+            workspaceId,
+            context,
+          );
+          const inspection = await inspectWorktreeForCleanup(directory, targetBranch);
           const checks = {
             ticketExists: true,
             workspaceIdPresent: true,
             noActiveRuns: true,
             noBusyAgents: true,
             branch: inspection.branch,
-            mergedInto: input.targetBranch,
+            mergedInto: targetBranch,
             clean: true,
           };
           if (input.dryRun) {
@@ -1156,15 +1077,19 @@ export function createRouterTools(
                 workspaceId,
                 branch: inspection.branch,
                 directory,
-                targetBranch: input.targetBranch,
+                targetBranch,
                 dryRun: true,
                 checks,
+                ...(sharedSessionIds.length > 0 ? { sharedSessionIds } : {}),
                 branchDeleted: false,
                 warnings: [],
               }),
             };
           }
 
+          for (const sharedId of sharedSessionIds) {
+            await context.paseo.agents.ref(sharedId).archive();
+          }
           const archiveResult = await context.paseo.workspaces.ref(workspaceId).archive();
           if (archiveResult.error) {
             throw new Error(`归档工作区 ${workspaceId} 失败：${archiveResult.error}`);
@@ -1187,7 +1112,7 @@ export function createRouterTools(
             await deps.stateStore.update((state) => {
               const current = state.tickets[input.ticketId];
               current.branchName = inspection.branch;
-              current.baseBranch = input.targetBranch;
+              current.baseBranch = targetBranch;
               current.cleanupRepoDir = inspection.commonRepoDir;
               current.cleanupPending = pending;
             });
@@ -1203,7 +1128,7 @@ export function createRouterTools(
             workspaceId,
             branch: inspection.branch,
             directory,
-            targetBranch: input.targetBranch,
+            targetBranch,
             dryRun: false,
             checks,
             branchDeleted: branchResult.deleted,
@@ -1235,11 +1160,7 @@ export function createRouterTools(
     description:
       "Report routing status for owned tickets. With modeOnly: true, only read the caller agent's latest guidance mode from its metadata plus global defaults and return no ticket data; pass includeInstructions: true to also receive the full orchestration instructions when guidance is enabled.",
     input: z.object({
-      ticketId: ticketIdSchema.optional().describe("Ticket to inspect; omit to list all tickets."),
-      scope: z
-        .enum(["mine", "all"])
-        .default("mine")
-        .describe("Only the caller’s tickets are visible."),
+      ticketId: ticketIdSchema.optional().describe("Ticket to inspect; omit to list owned tickets with collaboration summaries."),
       includeCompleted: z
         .boolean()
         .default(false)
@@ -1273,12 +1194,11 @@ export function createRouterTools(
           if (ticket.parentAgentId !== context.agent.id) throw new Error("仅所属主控可查询");
           const record = await deps.fusionService?.getTicket(ticket.ticketId).catch(() => undefined);
           const collaboration = record !== undefined ? {
-            pending: Object.values(record.pending ?? {}).filter(item => item.state !== "resolved"),
-            wakeups: record.wakeups, frozen: record.frozen,
-            deliveries: Object.values(record.deliveries ?? {}).map(item => ({
+            pending: Object.values(record.pending ?? {}).filter((item) => item.state !== "resolved"),
+            wakeups: record.wakeups,
+            deliveries: Object.values(record.deliveries ?? {}).map((item) => ({
               ...item,
               kind: record.events?.[item.eventKey]?.kind,
-              state: item.state === "sending" ? "unknown" : item.state,
             })),
           } : undefined;
           const activeRuns = Object.values(state.activeRuns).filter(
@@ -1291,14 +1211,38 @@ export function createRouterTools(
           scope: "mine",
           includeCompleted: input.includeCompleted,
         });
-        return { text: JSON.stringify(view) };
+        const collaboration: Record<string, { openPendingCount: number; pendingAgentIds: string[]; wakeups: number }> = {};
+        if (deps.fusionService !== undefined) {
+          for (const ticket of view.tickets) {
+            const record = await deps.fusionService.getTicket(ticket.ticketId).catch(() => undefined);
+            if (record === undefined) continue;
+            const pendingAgentIds = Object.values(record.pending ?? {})
+              .filter((item) => item.state !== "resolved")
+              .map((item) => item.agentId);
+            collaboration[ticket.ticketId] = {
+              openPendingCount: pendingAgentIds.length,
+              pendingAgentIds,
+              wakeups: record.wakeups,
+            };
+          }
+        }
+        const summary = [...view.tickets]
+          .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+          .map((ticket) =>
+            summarizeStatusTicket(
+              ticket,
+              view.activeRuns,
+              collaboration[ticket.ticketId]?.openPendingCount ?? 0,
+            ),
+          );
+        return { text: JSON.stringify({ ...view, summary, collaboration }) };
       } catch (error) {
         return { isError: true, text: errorMessage(error) };
       }
     },
   });
 
-  return [routeDelegateTool, routeResumeTool, routeCleanupTool, routeStatusTool,
+  return [routeDelegateTool, routeCleanupTool, routeStatusTool,
     ...createFusionTools(deps, runExclusive)];
 }
 

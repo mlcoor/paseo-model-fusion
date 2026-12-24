@@ -515,10 +515,6 @@ describe("activity model helpers", () => {
     });
     assert.equal(describeToolCallLabel(steer, "other"), "指导搭档");
     assert.equal(describeToolCall(steer), "工单 T-1 · 搭档 a1\n请补充测试");
-    assert.equal(
-      describeToolCall(unknownCall("fusion_steer", { ticketId: "T-1", agentId: "a1", confirmConsumed: "abc" })),
-      "工单 T-1 · 搭档 a1\n确认消费 abc",
-    );
 
     const delegate = unknownCall("mcp__paseo__fusion_delegate", {
       ticketId: "T-1",
@@ -547,8 +543,8 @@ describe("activity model helpers", () => {
     assert.equal(describeToolCall(unknownCall("fusion_status", { modeOnly: true })), "查询指引模式");
     assert.equal(describeToolCall(unknownCall("fusion_status", { ticketId: "T-1" })), "工单 T-1");
     assert.equal(
-      describeToolCall(unknownCall("fusion_status", { scope: "all", includeCompleted: true })),
-      "工单列表（全部）（含已完成）",
+      describeToolCall(unknownCall("fusion_status", { includeCompleted: true })),
+      "工单列表（含已完成）",
     );
 
     const genericInput = unknownCall("mcp__custom__search_docs", {

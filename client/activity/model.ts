@@ -555,14 +555,12 @@ function buildFusionToolSummary(
     }
     case "fusion_steer": {
       const text = stringValue(input.text);
-      const confirmConsumed = stringValue(input.confirmConsumed);
-      const body = text ?? (confirmConsumed !== undefined ? `确认消费 ${confirmConsumed}` : undefined);
-      if (body === undefined) return undefined;
+      if (text === undefined) return undefined;
       const target = [
         stringValue(input.ticketId) !== undefined ? `工单 ${stringValue(input.ticketId)}` : undefined,
         stringValue(input.agentId) !== undefined ? `搭档 ${stringValue(input.agentId)}` : undefined,
       ].filter((part): part is string => part !== undefined);
-      return target.length > 0 ? `${target.join(" · ")}\n${body}` : body;
+      return target.length > 0 ? `${target.join(" · ")}\n${text}` : text;
     }
     case "fusion_delegate": {
       const prompt = stringValue(input.prompt);
@@ -597,9 +595,8 @@ function buildFusionToolSummary(
       }
       const ticketId = stringValue(input.ticketId);
       if (ticketId !== undefined) return `工单 ${ticketId}`;
-      const scope = stringValue(input.scope);
       const includeCompleted = input.includeCompleted === true ? "（含已完成）" : "";
-      return `工单列表${scope === "all" ? "（全部）" : ""}${includeCompleted}`;
+      return `工单列表${includeCompleted}`;
     }
     default:
       return undefined;

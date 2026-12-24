@@ -7,9 +7,10 @@ import { test, type TestContext } from "node:test";
 import { createFileFusionStateStore, FUSION_LIMITS } from "../server/fusion-state.ts";
 import { createFusionService } from "../server/fusion.ts";
 import { takeCompletion, reserveEvent, finishDelivery, type CollaborationEvent } from "../server/fusion-events.ts";
-import { allowedFusionTool, createFusionTools, steerSchema } from "../server/fusion-tools.ts";
+import { allowedFusionTool, steerSchema } from "../server/fusion-tools.ts";
+import { createRouterTools } from "../server/tools.ts";
 import { createFileStateStore } from "../server/state-store.ts";
-import { REPORT_LIMITS } from "../shared/instructions.ts";
+import { REPORT_LIMITS, ROUTER_LABELS } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import type { RouterRole, TicketRecord, TicketSession } from "../server/types.ts";
 
@@ -20,107 +21,183 @@ async function setup(t: TestContext, role: RouterRole) {
   const store = createFileFusionStateStore(path);
   const service = createFusionService({ store });
   const now = new Date().toISOString();
-  const session: TicketSession = { agentId: "child", role, workspaceId: "ws", createdAt: now,
-    profile: DEFAULT_ROUTER_SETTINGS.roles[role], consecutiveFailures: 0 };
-  const ticket: TicketRecord = { ticketId: "T", title: "task", parentAgentId: "lead", status: "open", sessions: { child: session },
-    createdAt: now, updatedAt: now, reviewRounds: 0, workspaceId: "ws" };
-  await service.bindSession({ ticketId: "T", role, agentId: "child", workspaceId: "ws", profile: session.profile,
-    parentAgentId: "lead", now, creationId: "creation" });
-  const event: CollaborationEvent = { ticket, session, kind: "ask", eventId: "ask1", now, sender: "child", mode: "queue", text: "private question" };
-  const send = (change: Partial<CollaborationEvent>) => store.update(state => reserveEvent(state.tickets.T, { ...event, ...change }));
-  const finish = (key: string) => store.update(state => finishDelivery(state.tickets.T, key, "child", true, now));
+  const session: TicketSession = {
+    agentId: "child",
+    role,
+    workspaceId: "ws",
+    createdAt: now,
+    profile: DEFAULT_ROUTER_SETTINGS.roles[role],
+    consecutiveFailures: 0,
+  };
+  const ticket: TicketRecord = {
+    ticketId: "T",
+    title: "task",
+    parentAgentId: "lead",
+    status: "open",
+    sessions: { child: session },
+    createdAt: now,
+    updatedAt: now,
+    reviewRounds: 0,
+    workspaceId: "ws",
+  };
+  await service.bindSession({
+    ticketId: "T",
+    role,
+    agentId: "child",
+    workspaceId: "ws",
+    profile: session.profile,
+    parentAgentId: "lead",
+    now,
+    creationId: "creation",
+  });
+  const event: CollaborationEvent = {
+    ticket,
+    session,
+    kind: "ask",
+    eventId: "ask1",
+    now,
+    sender: "child",
+    mode: "queue",
+    text: "private question",
+  };
+  const send = (change: Partial<CollaborationEvent>) =>
+    store.update((state) => reserveEvent(state.tickets.T, { ...event, ...change }));
+  const finish = (key: string, submitted = true) =>
+    store.update((state) => finishDelivery(state.tickets.T, key, "child", submitted, now));
   return { store, path, send, finish, ticket, session, event };
 }
 
-test("one question, one linked answer, explicit consumption, no persisted body", async t => {
+test("one question auto-resolves on steer reply without persisted body", async (t) => {
   const { send, finish, store, path } = await setup(t, "impl");
   const ask = await send({});
   await finish(ask.key);
   assert.equal((await send({})).duplicate, true);
   await assert.rejects(send({ text: "changed" }), /不一致/);
-  await assert.rejects(send({ eventId: "another" }), /已有待决/);
-  const reply = { kind: "steer", sender: "lead", text: "private answer", eventId: "answer" } as const;
-  await assert.rejects(send(reply), /关联/);
-  const answer = await send({ ...reply, replyTo: ask.key });
+  await assert.rejects(send({ eventId: "another" }), /已有待裁决/);
+
+  const answer = await send({
+    kind: "steer",
+    sender: "lead",
+    text: "private answer",
+    eventId: "answer",
+  });
   await finish(answer.key);
-  assert.equal((await store.getTicket("T"))?.pending?.[ask.key].state, "submitted");
-  await assert.rejects(send({ kind: "result", eventId: "done", consumed: ask.key }), /回执/);
-  await send({ kind: "result", eventId: "done", consumed: answer.key });
   const record = await store.getTicket("T");
-  assert.equal(record?.pending?.[ask.key].state, "resolved");
+  assert.equal(record?.pending?.[ask.key]?.state, "resolved");
   assert.equal(record?.wakeups, 1);
-  await assert.rejects(send({ ...reply, eventId: "again", replyTo: ask.key }), /已结清/);
   assert.doesNotMatch(await readFile(path, "utf8"), /private/);
+
+  // 结清后可继续发起新的请示。
+  const nextAsk = await send({ eventId: "ask2" });
+  await finish(nextAsk.key);
+  assert.equal((await store.getTicket("T"))?.pending?.[nextAsk.key]?.state, "open");
 });
 
-test("concurrent duplicate events have one reservation and restart never resends", async t => {
-  const { send, path, event } = await setup(t, "research");
+test("failed delivery rolls back wakeup budget and pending ask without freezing ticket", async (t) => {
+  const { send, finish, store } = await setup(t, "research");
+  const ask = await send({ eventId: "ask-fail" });
+  await finish(ask.key, false);
+  const afterAskFail = await store.getTicket("T");
+  assert.equal(afterAskFail?.wakeups, 0);
+  assert.equal(afterAskFail?.pending?.[ask.key], undefined);
+  assert.equal(afterAskFail?.deliveries?.[ask.key]?.state, "failed");
+
+  const askRetry = await send({ eventId: "ask-ok" });
+  await finish(askRetry.key, true);
+  const steerFail = await send({ kind: "steer", sender: "lead", eventId: "reply-fail" });
+  await finish(steerFail.key, false);
+  assert.equal((await store.getTicket("T"))?.pending?.[askRetry.key]?.state, "open");
+
+  const steerOk = await send({ kind: "steer", sender: "lead", eventId: "reply-ok" });
+  await finish(steerOk.key, true);
+  assert.equal((await store.getTicket("T"))?.pending?.[askRetry.key]?.state, "resolved");
+});
+
+test("concurrent duplicate events share one reservation", async (t) => {
+  const { send, finish } = await setup(t, "research");
   const reservations = await Promise.all([send({}), send({})]);
-  assert.equal(reservations.filter(r => !r.duplicate).length, 1);
-  const reopened = createFileFusionStateStore(path);
-  const retry = await reopened.update(state => reserveEvent(state.tickets.T, event));
-  assert.equal(retry.state, "unknown");
+  assert.equal(reservations.filter((r) => !r.duplicate).length, 1);
+  await finish(reservations[0].key);
+  const retry = await send({});
   assert.equal(retry.duplicate, true);
-  await assert.rejects(send({ eventId: "new" }), /不确定/);
+  assert.equal(retry.state, "submitted");
 });
 
-test("review isolation and sender, scope, profile and generation checks", async t => {
-  const { send, session, store } = await setup(t, "review");
-  await assert.rejects(send({}), /审查/);
-  await assert.rejects(send({ kind: "steer", sender: "lead" }), /审查/);
-  await assert.rejects(send({ kind: "result", sender: "sibling" }), /绑定/);
-  await assert.rejects(send({ kind: "result", session: { ...session, workspaceId: "other" } }), /绑定/);
-  await assert.rejects(send({ kind: "result", session: { ...session, profile: { ...session.profile, model: "different" } } }), /绑定/);
-  assert.equal((await send({ kind: "result" })).state, "recorded");
-  await store.update(state => { state.tickets.T.sessionGeneration = 0; });
-  await assert.rejects(send({ kind: "result" }), /绑定/);
-});
-
-test("only healthy pre-review implementations accept repeated guidance", async t => {
-  const { send, finish, ticket, session } = await setup(t, "impl");
-  const down = { kind: "steer", sender: "lead" } as const;
-  await assert.rejects(send({ ...down, ticket: { ...ticket, reviewRounds: 1 } }), /审前/);
-  await assert.rejects(send({ ...down, session: { ...session, consecutiveFailures: 1 } }), /健康/);
-  for (let i = 0; i < 5; i++) {
-    const r = await send({ ...down, eventId: String(i) });
-    await finish(r.key);
-    assert.equal((await send({ ...down, eventId: String(i) })).duplicate, true);
-  }
+test("review sessions allow collaboration and still enforce binding checks", async (t) => {
+  const { send, finish, session, store } = await setup(t, "review");
   const ask = await send({});
   await finish(ask.key);
-  await finish((await send({ ...down, replyTo: ask.key })).key);
+  const steer = await send({ kind: "steer", sender: "lead", eventId: "reply" });
+  await finish(steer.key);
+  await assert.rejects(send({ kind: "result", sender: "sibling" }), /绑定/);
+  await assert.rejects(send({ kind: "result", session: { ...session, workspaceId: "other" } }), /绑定/);
+  await assert.rejects(
+    send({ kind: "result", session: { ...session, profile: { ...session.profile, model: "different" } } }),
+    /绑定/,
+  );
+  assert.equal((await send({ kind: "result", eventId: "res" })).state, "recorded");
+  await store.update((state) => {
+    state.tickets.T.sessionGeneration = 0;
+  });
+  await assert.rejects(send({ kind: "result", eventId: "res2" }), /绑定/);
 });
 
-test("objections stop at budget and guidance cannot interrupt", async t => {
+test("post-review and non-truncated impl sessions accept steer and ask", async (t) => {
+  const { send, finish, ticket, session } = await setup(t, "impl");
+  const down = { kind: "steer", sender: "lead" } as const;
+  const postReview = await send({ ...down, eventId: "g1", ticket: { ...ticket, reviewRounds: 2 } });
+  await finish(postReview.key);
+  const afterFailure = await send({
+    ...down,
+    eventId: "g2",
+    session: { ...session, consecutiveFailures: 1 },
+  });
+  await finish(afterFailure.key);
+  const askPostReview = await send({ eventId: "a1", ticket: { ...ticket, reviewRounds: 2 } });
+  await finish(askPostReview.key);
+  const reply = await send({ ...down, eventId: "r1", ticket: { ...ticket, reviewRounds: 2 } });
+  await finish(reply.key);
+  await assert.rejects(
+    send({ ...down, eventId: "bad-ws", ticket: { ...ticket, workspaceId: "ws-other" } }),
+    /工作区与工单不一致/,
+  );
+});
+
+test("objections stop at budget and guidance cannot interrupt", async (t) => {
   const { send, finish } = await setup(t, "research");
   for (let i = 0; i < FUSION_LIMITS.maxWakeupsPerTicket; i++) {
     const r = await send({ eventId: String(i), kind: "objection" });
     await finish(r.key);
   }
   await assert.rejects(send({}), /预算/);
-  const input = { ticketId: "T", agentId: "child", eventId: "guide", text: "question" };
+  const input = { agentId: "child", text: "question" };
   assert.equal(steerSchema.parse(input).mode, "queue");
   assert.equal(steerSchema.safeParse({ ...input, mode: "interrupt" }).success, false);
 });
 
-test("only the lead can steer and independent reviewers cannot ask", () => {
-  const names = ["fusion_delegate", "fusion_report", "fusion_ask_lead", "fusion_steer", "fusion_resume"];
-  assert.deepEqual(names.filter(n => allowedFusionTool(n, true, true)), ["fusion_report"]);
-  assert.deepEqual(names.filter(n => allowedFusionTool(n, true, false)), ["fusion_report", "fusion_ask_lead"]);
-  assert.deepEqual(names.filter(n => allowedFusionTool(n, false, false)), ["fusion_delegate", "fusion_steer", "fusion_resume"]);
+test("delegated agents only receive upward collaboration tools and lead receives orchestration tools", () => {
+  const names = ["fusion_delegate", "fusion_report", "fusion_ask_lead", "fusion_steer", "fusion_status", "fusion_cleanup"];
+  assert.deepEqual(names.filter((n) => allowedFusionTool(n, true, true)), ["fusion_report", "fusion_ask_lead"]);
+  assert.deepEqual(names.filter((n) => allowedFusionTool(n, true, false)), ["fusion_report", "fusion_ask_lead"]);
+  assert.deepEqual(names.filter((n) => allowedFusionTool(n, false, false)), [
+    "fusion_delegate",
+    "fusion_steer",
+    "fusion_status",
+    "fusion_cleanup",
+  ]);
 });
 
-test("waiting for a decision suppresses success and replayed end events stay silent", async t => {
+test("waiting for a decision suppresses success and replayed end events stay silent", async (t) => {
   const { store, send, finish } = await setup(t, "research");
   await finish((await send({})).key);
-  const complete = (turn: string) => store.update(s => takeCompletion(s.tickets.T, "child", turn, true));
+  const complete = (turn: string) => store.update((s) => takeCompletion(s.tickets.T, "child", turn, true));
   assert.equal(await complete("first"), false);
   assert.equal(await complete("first"), false);
   assert.equal(await complete("second"), true);
   assert.equal(await complete("second"), false);
 });
 
-async function setupTools(t: TestContext) {
+async function setupTools(t: TestContext, options: { sendFails?: boolean; guidanceOff?: boolean } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "fusion-tools-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const stateStore = createFileStateStore(join(dir, "state.json"));
@@ -169,84 +246,125 @@ async function setupTools(t: TestContext) {
     now,
     creationId: "child",
   });
+  const settingsValues = options.guidanceOff
+    ? { ...DEFAULT_ROUTER_SETTINGS, autoInstructions: false }
+    : DEFAULT_ROUTER_SETTINGS;
   const deps = {
-    settings: { read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }) },
+    settings: { read: async () => ({ status: "ready", revision: "1", values: settingsValues }) },
     stateStore,
     fusionService,
     paseoAccessor: { set: () => undefined },
     ensureReconciled: async () => undefined,
   } as never;
-  const tools = createFusionTools(deps, async (operation) => operation());
-  const reportTool = tools.find((tool) => tool.name === "fusion_report");
-  const steerTool = tools.find((tool) => tool.name === "fusion_steer");
-  if (reportTool === undefined || steerTool === undefined) throw new Error("missing fusion tools");
-  const reportSchema = reportTool.input;
-  const reportExecute = reportTool.execute;
+  const sentMessages: Array<{ target: string; body: string }> = [];
+  const tools = createRouterTools(deps, async (operation) => operation());
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  const reportTool = byName.get("fusion_report")!;
+  const askTool = byName.get("fusion_ask_lead")!;
+  const steerTool = byName.get("fusion_steer")!;
+  const statusTool = byName.get("fusion_status")!;
+  const cleanupTool = byName.get("fusion_cleanup")!;
+  const delegateTool = byName.get("fusion_delegate")!;
+  let createdCount = 0;
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        refresh: async () => ({
+          agent:
+            id === "lead"
+              ? {
+                  id: "lead",
+                  archivedAt: null,
+                  workspaceId: "ws-lead",
+                  status: "idle",
+                  labels: {},
+                  metadata: {},
+                  provider: profile.provider,
+                  model: profile.model,
+                }
+              : {
+                  id,
+                  archivedAt: null,
+                  workspaceId: "ws",
+                  status: "running",
+                  labels: { "paseo.parent-agent-id": "lead" },
+                  metadata: {
+                    [ROUTER_LABELS.ticket]: "T",
+                    [ROUTER_LABELS.role]: "impl",
+                    [ROUTER_LABELS.delegated]: "true",
+                  },
+                  provider: profile.provider,
+                  model: profile.model,
+                },
+        }),
+        archive: async () => undefined,
+        send: async (body: string) => {
+          if (options.sendFails) throw new Error("host unreachable");
+          sentMessages.push({ target: id, body });
+        },
+      }),
+      list: async () => ({ entries: [], pageInfo: { hasMore: false, nextCursor: null } }),
+    },
+    workspaces: {
+      ref: (workspaceId: string) => ({
+        id: workspaceId,
+        directory: dir,
+        agents: {
+          create: async () => ({ id: `created-${++createdCount}` }),
+        },
+      }),
+    },
+  };
   const childContext = {
     agent: {
       id: "child",
       parentAgentId: "lead",
       workspaceId: "ws",
       metadata: {
-        "paseo-model-fusion.ticket": "T",
-        "paseo-model-fusion.role": "impl",
-        "paseo-model-fusion.delegated": "true",
+        [ROUTER_LABELS.ticket]: "T",
+        [ROUTER_LABELS.role]: "impl",
+        [ROUTER_LABELS.delegated]: "true",
       },
     },
-    paseo: {
-      agents: {
-        ref: () => ({
-          refresh: async () => ({
-            agent: {
-              id: "lead",
-              archivedAt: null,
-              workspaceId: "ws-lead",
-              status: "idle",
-              labels: {},
-              metadata: {},
-              provider: DEFAULT_ROUTER_SETTINGS.roles.impl.provider,
-              model: DEFAULT_ROUTER_SETTINGS.roles.impl.model,
-            },
-          }),
-          send: async () => undefined,
-        }),
-      },
-    },
+    paseo,
   } as never;
   const leadContext = {
-    ...(childContext as Record<string, unknown>),
     agent: {
       id: "lead",
       parentAgentId: null,
       workspaceId: "ws-lead",
+      cwd: dir,
       metadata: {},
     },
+    paseo,
   } as never;
   return {
     deps,
     stateStore,
     fusionService,
-    reportSchema,
-    reportExecute,
+    reportTool,
+    askTool,
     steerTool,
+    statusTool,
+    cleanupTool,
+    delegateTool,
     childContext,
     leadContext,
+    sentMessages,
   };
 }
 
-test("fusion_report accepts the report limit and rejects one character more", async t => {
-  const { reportSchema } = await setupTools(t);
+test("fusion_report accepts the report limit and rejects one character more without requiring eventId", async (t) => {
+  const { reportTool } = await setupTools(t);
   assert.equal(
-    reportSchema.safeParse({
-      eventId: "ok",
+    reportTool.input.safeParse({
       kind: "result",
       summary: "a".repeat(REPORT_LIMITS.maxChars),
     }).success,
     true,
   );
   assert.equal(
-    reportSchema.safeParse({
-      eventId: "too-long",
+    reportTool.input.safeParse({
       kind: "result",
       summary: "a".repeat(REPORT_LIMITS.maxChars + 1),
     }).success,
@@ -254,14 +372,14 @@ test("fusion_report accepts the report limit and rejects one character more", as
   );
 });
 
-test("multiple fusion_report results keep the beginning and append a truncation marker", async t => {
-  const { reportExecute, childContext, fusionService } = await setupTools(t);
-  await reportExecute(
-    { eventId: "first", kind: "result", summary: `开头结论 ${"x".repeat(3000)}` },
+test("multiple fusion_report results keep the beginning and append a truncation marker", async (t) => {
+  const { reportTool, childContext, fusionService } = await setupTools(t);
+  await reportTool.execute(
+    { kind: "result", summary: `开头结论 ${"x".repeat(3000)}` },
     childContext,
   );
-  await reportExecute(
-    { eventId: "second", kind: "result", summary: `第二段 ${"y".repeat(2000)}` },
+  await reportTool.execute(
+    { kind: "result", summary: `第二段 ${"y".repeat(2000)}` },
     childContext,
   );
   const stored = fusionService.reports.get("child") ?? "";
@@ -270,38 +388,103 @@ test("multiple fusion_report results keep the beginning and append a truncation 
   assert.ok(stored.length <= REPORT_LIMITS.maxChars + 1000);
 });
 
-test("fusion_steer confirmConsumed failures return an error result instead of throwing", async t => {
-  const { steerTool, leadContext } = await setupTools(t);
-  const result = await steerTool.execute(
-    { ticketId: "T", agentId: "child", confirmConsumed: "f".repeat(64) },
-    leadContext,
-  );
-  assert.equal(result.isError, true);
-  assert.equal(result.text, "未找到当前会话已提交的关联答复");
+test("fusion_steer resolves pending ask automatically without ticketId or eventId and status list includes summary", async (t) => {
+  const { askTool, steerTool, statusTool, childContext, leadContext } = await setupTools(t);
+  const askRes = await askTool.execute({ question: "是否改接口？" }, childContext);
+  assert.equal(askRes.isError, undefined);
+
+  const listBefore = JSON.parse((await statusTool.execute({}, leadContext)).text ?? "");
+  assert.equal(listBefore.collaboration.T.openPendingCount, 1);
+  assert.deepEqual(listBefore.collaboration.T.pendingAgentIds, ["child"]);
+
+  const steerRes = await steerTool.execute({ agentId: "child", text: "保持原接口" }, leadContext);
+  assert.equal(steerRes.isError, undefined);
+
+  const listAfter = JSON.parse((await statusTool.execute({}, leadContext)).text ?? "");
+  assert.equal(listAfter.collaboration.T.openPendingCount, 0);
 });
 
-test("legacy counters are discarded on the next update", async t => {
+test("fusion_steer enforces guidance off unless manual: true and returns error on send failure", async (t) => {
+  const { steerTool, leadContext } = await setupTools(t, { guidanceOff: true });
+  const rejected = await steerTool.execute({ agentId: "child", text: "继续" }, leadContext);
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.text ?? "", /manual: true/);
+
+  const allowed = await steerTool.execute({ agentId: "child", text: "继续", manual: true }, leadContext);
+  assert.equal(allowed.isError, undefined);
+
+  const failing = await setupTools(t, { sendFails: true });
+  await failing.stateStore.deleteActiveRun("child");
+  await failing.stateStore.update((state) => {
+    state.tickets.T.status = "open";
+  });
+  const idlePaseo = (failing.leadContext as { paseo: { agents: { ref: (id: string) => unknown } } }).paseo;
+  const origRef = idlePaseo.agents.ref;
+  idlePaseo.agents.ref = (id: string) => {
+    const handle = origRef(id) as { refresh: () => Promise<{ agent: Record<string, unknown> }> };
+    return {
+      ...handle,
+      refresh: async () => {
+        const res = await handle.refresh();
+        return { agent: { ...res.agent, status: "idle" } };
+      },
+    };
+  };
+  const failed = await failing.steerTool.execute({ agentId: "child", text: "重试" }, failing.leadContext);
+  assert.equal(failed.isError, true);
+  assert.match(failed.text ?? "", /host unreachable/);
+  assert.equal(await failing.stateStore.getActiveRun("child"), undefined);
+  assert.equal((await failing.stateStore.getTicket("T"))?.status, "open");
+});
+
+test("fusion_cleanup omits targetBranch for shared tickets and requires it for worktree tickets", async (t) => {
+  const { cleanupTool, stateStore, leadContext } = await setupTools(t);
+  await stateStore.deleteActiveRun("child");
+  const missingBranch = await cleanupTool.execute({ ticketId: "T", dryRun: true }, leadContext);
+  assert.equal(missingBranch.isError, true);
+  assert.match(missingBranch.text ?? "", /targetBranch/);
+
+  await stateStore.upsertTicket({
+    ticketId: "T-shared",
+    title: "shared",
+    parentAgentId: "lead",
+    status: "open",
+    sessions: {},
+    reviewRounds: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  const sharedOk = await cleanupTool.execute({ ticketId: "T-shared", dryRun: true }, leadContext);
+  assert.equal(sharedOk.isError, undefined);
+  assert.equal(JSON.parse(sharedOk.text ?? "").sessionsOnly, true);
+});
+
+test("fusion_delegate permits repeated reviews without review cap or reReviewReason", async (t) => {
+  const { delegateTool, stateStore, leadContext } = await setupTools(t);
+  await stateStore.deleteActiveRun("child");
+  await stateStore.update((state) => {
+    state.tickets.T.reviewRounds = 5;
+  });
+  const res = await delegateTool.execute(
+    { ticketId: "T", role: "review", prompt: "再次核查边界条件" },
+    leadContext,
+  );
+  assert.equal(res.isError, undefined);
+  assert.equal((await stateStore.getTicket("T"))?.reviewRounds, 6);
+});
+
+test("legacy counters and frozen fields are discarded on the next update", async (t) => {
   const { path, send, finish } = await setup(t, "impl");
   const old = JSON.parse(await readFile(path, "utf8"));
   old.tickets.T.implReuses = 2;
+  old.tickets.T.frozen = { reason: "old", at: new Date().toISOString() };
   old.tickets.T.sessions.child.reuseCount = 2;
   await writeFile(path, JSON.stringify(old));
   await finish((await send({ kind: "steer", sender: "lead" })).key);
-  assert.doesNotMatch(await readFile(path, "utf8"), /reuseCount|implReuses/);
+  assert.doesNotMatch(await readFile(path, "utf8"), /reuseCount|implReuses|frozen/);
 });
 
-test("objections cannot be mistaken for questions or silently resent", async t => {
-  const { send, finish, store } = await setup(t, "impl");
-  const objection = await send({ kind: "objection" });
-  await finish(objection.key);
-  const guidance = { kind: "steer", sender: "lead", eventId: "guide" } as const;
-  await assert.rejects(send({ ...guidance, replyTo: objection.key }), /省略 replyTo/);
-  await assert.rejects(send({ ...guidance, replyTo: "0".repeat(64) }), /fusion_status/);
-  assert.equal(Object.keys((await store.getTicket("T"))!.events!).length, 1);
-  await finish((await send(guidance)).key);
-});
-
-test("watchdog claims overdue asks once and distinguishes replies after restart", async t => {
+test("watchdog claims overdue asks once and stops reminding after steer resolves them", async (t) => {
   const { ticket, store, send, finish, path, event } = await setup(t, "impl");
   const settings = DEFAULT_ROUTER_SETTINGS.watchdog;
   const now = Date.parse(event.now);
@@ -317,26 +500,11 @@ test("watchdog claims overdue asks once and distinguishes replies after restart"
   const claim = (ms: number) => reserveReminder(reopened, snapshot, ticket, settings, ms);
   assert.match((await claim(now + timeout))!, /等待裁决/);
   assert.equal(await claim(now + 10 * timeout), undefined);
-  const answer = await send({ kind: "steer", sender: "lead", eventId: "answer", replyTo: ask.key });
+  const answer = await send({ kind: "steer", sender: "lead", eventId: "answer" });
   const sentAt = new Date(now + timeout + 1000).toISOString();
-  await store.update(s => finishDelivery(s.tickets.T, answer.key, "child", true, sentAt));
-  assert.equal(await claim(now + 2 * timeout + 1000), undefined);
-  assert.match((await claim(now + 4 * timeout))!, /未确认消费/);
-  await send({ kind: "result", eventId: "done", consumed: answer.key });
-  assert.equal(await claim(now + 6 * timeout), undefined);
+  await store.update((s) => finishDelivery(s.tickets.T, answer.key, "child", true, sentAt));
+  assert.equal(await claim(now + 4 * timeout), undefined);
   await store.deleteTicket("T");
   assert.equal(await claim(now + 7 * timeout), undefined);
   assert.equal(await store.getTicket("T"), undefined);
-});
-
-test("uncertain deliveries take priority over pending questions", async t => {
-  const { ticket, store, send, event } = await setup(t, "research");
-  const ask = await send({});
-  const settings = DEFAULT_ROUTER_SETTINGS.watchdog;
-  const now = Date.parse(event.now) + settings.silenceTimeoutMinutes * 60_000;
-  const check = async () => collaborationReminder((await store.getTicket("T"))!, ticket, settings, now)!;
-  assert.match(await check(), /投递结果不明/);
-  await store.update(s => finishDelivery(s.tickets.T, ask.key, "child", false, event.now));
-  assert.match(await check(), /禁止重发/);
-  assert.doesNotMatch(await check(), /等待裁决/);
 });

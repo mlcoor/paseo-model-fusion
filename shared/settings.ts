@@ -65,7 +65,6 @@ export const routerSettingsSchema = z.object({
   limits: z
     .object({
       maxConcurrentByRole: maxConcurrentByRoleSchema.prefault({}),
-      maxReviewRounds: z.number().int().positive().default(2),
       minRemainingQuotaPct: z.number().min(0).max(100).default(0),
     })
     .prefault({}),

@@ -42,7 +42,6 @@ type SettingsFieldId =
   | "planConcurrent"
   | "implConcurrent"
   | "reviewConcurrent"
-  | "maxReviewRounds"
   | "minRemainingQuotaPct"
   | "pollIntervalMinutes"
   | "silenceTimeoutMinutes"
@@ -63,7 +62,6 @@ const NUMBER_FIELD_DEFS = [
   { key: "limits.maxConcurrentByRole.plan", fieldId: "planConcurrent", integer: true },
   { key: "limits.maxConcurrentByRole.impl", fieldId: "implConcurrent", integer: true },
   { key: "limits.maxConcurrentByRole.review", fieldId: "reviewConcurrent", integer: true },
-  { key: "limits.maxReviewRounds", fieldId: "maxReviewRounds", integer: true },
   { key: "limits.minRemainingQuotaPct", fieldId: "minRemainingQuotaPct", integer: false, allowZero: true, max: 100 },
   { key: "watchdog.pollIntervalMinutes", fieldId: "pollIntervalMinutes", integer: false },
   { key: "watchdog.silenceTimeoutMinutes", fieldId: "silenceTimeoutMinutes", integer: false },
@@ -83,7 +81,6 @@ function readNumberField(values: RouterSettings, key: NumberKey): number {
     case "limits.maxConcurrentByRole.plan": return values.limits.maxConcurrentByRole.plan;
     case "limits.maxConcurrentByRole.impl": return values.limits.maxConcurrentByRole.impl;
     case "limits.maxConcurrentByRole.review": return values.limits.maxConcurrentByRole.review;
-    case "limits.maxReviewRounds": return values.limits.maxReviewRounds;
     case "limits.minRemainingQuotaPct": return values.limits.minRemainingQuotaPct;
     case "watchdog.pollIntervalMinutes": return values.watchdog.pollIntervalMinutes;
     case "watchdog.silenceTimeoutMinutes": return values.watchdog.silenceTimeoutMinutes;
@@ -127,8 +124,6 @@ function writeNumberField(values: RouterSettings, key: NumberKey, parsed: number
           maxConcurrentByRole: { ...values.limits.maxConcurrentByRole, review: parsed },
         },
       };
-    case "limits.maxReviewRounds":
-      return { ...values, limits: { ...values.limits, maxReviewRounds: parsed } };
     case "limits.minRemainingQuotaPct":
       return { ...values, limits: { ...values.limits, minRemainingQuotaPct: parsed } };
     case "watchdog.pollIntervalMinutes":
