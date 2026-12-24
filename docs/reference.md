@@ -32,7 +32,7 @@
 
 - `fusion_delegate`：`{ ticketId, role, title?, prompt, baseBranch?, branchName?, sourceCwd?, useFallback?, approvedUpgrade?, targetModel?, targetProvider?, manual? }`
 - `fusion_steer`：`{ agentId, text, ticketId?, mode?, eventId?, manual? }`
-- `fusion_cleanup`：`{ ticketId, targetBranch?, dryRun? }`。所属主控仅在用户明确要求清理时调用，`dryRun: true` 只做预检。共享工作区工单无需传入 `targetBranch`，仅核验并归档本票已停止的子会话；独立工作区工单需提供 `targetBranch`，先核验并归档同票留在共享工作区中的空闲子会话，再通过合并及干净检查后归档 worktree 并删除已合入分支。清理成功后自动滚动保留最近 100 张已清理且无 `cleanupPending` 的历史工单，避免 `state.json` 无限增长。单次回合结束只释放运行占位，保留后续协作、审查和修复所需的资源。
+- `fusion_cleanup`：`{ ticketId, dryRun? }`。所属主控仅在用户明确要求清理时调用，`dryRun: true` 只做预检。共享工作区工单仅核验并归档本票已停止的子会话；独立工作区工单先核验并归档同票留在共享工作区中的空闲子会话，通过工作区干净检查后归档 worktree 并保留分支。清理成功后自动滚动保留最近 100 张已清理且无 `cleanupPending` 的历史工单，避免 `state.json` 无限增长。单次回合结束只释放运行占位，保留后续协作、审查和修复所需的资源。
 - `fusion_status`：`{ ticketId?, includeCompleted?, modeOnly?, includeInstructions? }`（`includeCompleted` 默认 `false`）
 
 ### Fusion 双向协作
@@ -81,7 +81,7 @@
 - **常规新派事前筛选与缓存**：未传 `useFallback: true` 时，`fusion_delegate` 始终从该角色的完整候选列表开始评估；多候选时读取 provider 快照与用量报告（`snapshot` 与 `listUsage` 各自 30 秒 TTL 缓存与独立 in-flight 复用），跳过被禁用、非 `ready` 或匹配窗口 `remainingPct <= limits.minRemainingQuotaPct` 的候选。
 - **创建期顺延**：创建时若抛错且属于明确的额度、限流或不可用错误，则顺延下一个候选；普通断流或中断错误直接抛出。全部候选失败时，错误文本包含各候选的跳过或失败原因。
 - **运行期回退（`useFallback: true`）**：`fusion_delegate(..., useFallback: true)` 查找该工单该角色最近一次会话（按 `createdAt`），跳过其已尝试过的模型（`triedProfiles` 与实际所用 `profile`），从剩余备用候选中顺延新派，无需 `approvedUpgrade: true`；首次委派或无剩余候选时报错提示。
-- **失败转发提示**：`agent.turn.after` 的失败分支会基于回合错误与末轮摘要在会话记录中保存 `lastFailureKind` / `lastFailureMessage`（下轮成功后自动清除）。若识别到单步输出截断（`max_output_tokens`），在转发消息末尾提示主控可按上下文选择用 `fusion_steer` 引导分段继续，或用 `fusion_delegate({ ticketId, role, prompt: "..." })` 新派干净子会话（有未尝试备用候选时同时提示可附加 `useFallback: true`）；若识别到额度或可用性错误且该角色仍有未尝试备用候选，追加回退提示：`fusion_delegate({ ticketId, role, prompt: "...", useFallback: true })`。
+- **失败转发提示**：`agent.turn.after` 的失败分支会基于回合错误与末轮摘要在会话记录中保存 `lastFailureKind` / `lastFailureMessage`（下轮成功后自动清除）。若识别到单步输出截断（`max_output_tokens`），转发消息记录截断事实（存在未尝试备用候选时附 `useFallback: true` 切换调用）；若识别到额度或可用性错误且该角色仍有未尝试备用候选，追加回退提示：`fusion_delegate({ ticketId, role, prompt: "...", useFallback: true })`。
 
 ## 配置与指引注入机制
 

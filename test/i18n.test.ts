@@ -33,7 +33,7 @@ import {
   cleanupSkipLabel,
   isForceableCleanupSkipReason,
 } from "../shared/cleanup.ts";
-import { resolveAppLocale } from "../shared/locale.ts";
+import { resolveAppLocale, resolveRuntimeLocale } from "../shared/locale.ts";
 
 function flattenKeys(
   node: Readonly<Record<string, unknown>>,
@@ -63,6 +63,11 @@ describe("locale resolution and translation catalog", () => {
     assert.equal(resolveAppLocale("fr-FR"), "en");
     assert.equal(resolveAppLocale(undefined), "en");
     assert.equal(resolveAppLocale(undefined, "zh-CN"), "zh-CN");
+    assert.equal(resolveRuntimeLocale({ LC_ALL: "en_US.UTF-8" }), "en");
+    assert.equal(resolveRuntimeLocale({ LANG: "zh_CN.UTF-8" }), "zh-CN");
+    assert.equal(resolveRuntimeLocale({ LANG: "C" }, "zh-CN"), "zh-CN");
+    assert.equal(resolveRuntimeLocale({ LANG: "POSIX" }, "en"), "en");
+    assert.equal(resolveRuntimeLocale({}, "zh-CN"), "zh-CN");
   });
 
   it("keeps complete key parity between en and zh-CN catalogs", () => {

@@ -10,7 +10,7 @@ import { createFileStateStore } from "./server/state-store";
 import { createRouterTools, createRouterExclusive } from "./server/tools";
 import { createPaseoAccessor, createRouterWatchdog } from "./server/watchdog";
 import { cleanupRpc } from "./shared/cleanup.ts";
-import { resolveAppLocale } from "./shared/locale.ts";
+import { resolveAppLocale, resolveRuntimeLocale } from "./shared/locale.ts";
 import {
   buildCleanupPlan,
   runManualCleanup,
@@ -23,7 +23,8 @@ const STATE_FILE_PATH = join(PLUGIN_DATA_DIR, "state.json");
 const FUSION_STATE_FILE_PATH = join(PLUGIN_DATA_DIR, FUSION_STATE_FILE_NAME);
 
 export default function contribute(server: PluginServerContext) {
-  server.handle(guidanceSource.search, searchGuidance);
+  const runtimeLocale = resolveRuntimeLocale();
+  server.handle(guidanceSource.search, (input) => searchGuidance(input, runtimeLocale));
   const settings = server.registerSettings(routerSettings);
   const stateStore = createFileStateStore(STATE_FILE_PATH);
   const fusionStore = createFileFusionStateStore(FUSION_STATE_FILE_PATH);
@@ -35,6 +36,7 @@ export default function contribute(server: PluginServerContext) {
     settings,
     paseo: paseoAccessor,
     notifications: server.notifications,
+    locale: runtimeLocale,
   });
   const runExclusive = createRouterExclusive();
   const tools = createRouterTools({
@@ -43,6 +45,7 @@ export default function contribute(server: PluginServerContext) {
     fusionService,
     paseoAccessor,
     ensureReconciled: (paseo) => watchdog.ensureReconciled(paseo),
+    locale: runtimeLocale,
   }, runExclusive);
   const manualCleanupDeps = (
     paseo: Parameters<typeof buildCleanupPlan>[0]["paseo"],
@@ -87,6 +90,7 @@ export default function contribute(server: PluginServerContext) {
     tools,
     paseoAccessor,
     fusionService,
+    locale: runtimeLocale,
   });
 
   watchdog.start();

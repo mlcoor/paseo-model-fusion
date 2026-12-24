@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { defineAgentTool, type AgentToolContext, type AgentToolResult } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { REPORT_LIMITS, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { isZhLocale, type AppLocale } from "../shared/locale.ts";
 import { allowsRouting, resolveGuidance } from "../shared/metadata.ts";
 import { ROUTER_LABELS } from "./types.ts";
 import type { RouterToolDependencies } from "./tools.ts";
@@ -44,7 +45,7 @@ export const steerSchema = z.strictObject({
   agentId: z.string().min(1).describe("目标子会话 ID"),
   text: message,
   ticketId: z.string().min(1).optional().describe("可选工单 ID；省略时按 agentId 自动定位"),
-  mode: z.enum(["queue", "steer"]).default("queue").describe("默认 queue；目标运行中时可选 steer"),
+  mode: z.enum(["queue", "steer"]).default("queue").describe("默认 queue；目标运行中传 steer 立即插队"),
   eventId: optionalEventId,
   manual: z
     .boolean()
@@ -65,6 +66,8 @@ export async function collaborate(
   input: Outgoing,
 ): Promise<AgentToolResult> {
   const { agent, paseo } = context;
+  const locale: AppLocale = deps.locale ?? "zh-CN";
+  const zh = isZhLocale(locale);
   const down = input.kind === "steer";
   const settings = await deps.settings.read();
   if (settings.status !== "ready") throw new Error("无法确认插件配置");
@@ -73,7 +76,9 @@ export async function collaborate(
     if (!allowsRouting(guidance, input.manual)) {
       return {
         isError: true,
-        text: `当前调用者的协作指引为关闭（off），已停用自动发送。请由主控直接处理当前任务；仅当用户明确要求时，才可显式传入 manual: true 调用 ${ROUTER_TOOL_NAMES.steer}。`,
+        text: zh
+          ? `当前调用者的协作指引为关闭（off），已拒绝自动发送。未经用户明确要求禁止传 manual: true 调用 ${ROUTER_TOOL_NAMES.steer}。`
+          : `Guidance mode is off for this caller; auto-send was rejected. Never pass manual: true to ${ROUTER_TOOL_NAMES.steer} without an explicit user request.`,
       };
     }
     await deps.ensureReconciled(paseo);
@@ -193,12 +198,20 @@ export async function collaborate(
   }
 
   const target = paseo.agents.ref(down ? agentId : lead);
-  const header = down ? "主控指导" : input.kind === "ask" ? "待裁决" : "搭档异议";
+  const header = down
+    ? zh ? "主控指导" : "Lead Guidance"
+    : input.kind === "ask"
+      ? zh ? "待裁决" : "Decision Needed"
+      : zh ? "搭档异议" : "Partner Objection";
   const hint =
     input.kind === "ask"
-      ? `请用 ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) 答复。`
+      ? zh
+        ? `请用 ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }) 答复。`
+        : `Reply via ${ROUTER_TOOL_NAMES.steer}({ agentId: "${agentId}", text: "..." }).`
       : "";
-  const body = `[${header}] 工单 ${ticketId}，搭档 ${agentId}。${hint}\n${input.text}`;
+  const body = zh
+    ? `[${header}] 工单 ${ticketId}，搭档 ${agentId}。${hint}\n${input.text}`
+    : `[${header}] Ticket ${ticketId}, partner ${agentId}. ${hint}\n${input.text}`;
   let mode = active ? input.mode : "queue";
   const send = () => target.send(body, { messageId: reserved.key, activeTurnBehavior: mode });
   let submitted = false;
@@ -336,7 +349,7 @@ export function createFusionTools(
     defineAgentTool({
       name: ROUTER_TOOL_NAMES.steer,
       description:
-        "向已有子会话发送续接指令、追问、补充指导或答复待决请示（空闲时自动唤起，运行中默认 queue、可选 steer；若该会话存在待决请示将自动结清）。协作指引关闭时仅支持用户显式要求的 manual: true 调用。",
+        "向已有子会话发送续接指令、追问、补充指导或答复待决请示（空闲时自动唤起，运行中默认 queue、传 steer 立即插队；若该会话存在待决请示将自动结清）。协作指引关闭时仅支持用户显式要求的 manual: true 调用。",
       input: steerSchema,
       execute: (input, context) =>
         execute(context, {

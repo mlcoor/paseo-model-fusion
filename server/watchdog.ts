@@ -6,6 +6,7 @@ import type {
 import { collaborationReminder, reserveReminder } from "./collaboration-watch.ts";
 import type { FusionStateStore } from "./fusion-state.ts";
 import { buildWatchdogAlert } from "./prompts.ts";
+import { isZhLocale, type AppLocale } from "../shared/locale.ts";
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import type { RouterStateStore } from "./state-store";
 import type { ActiveRun, WatchdogAlertKind } from "./types";
@@ -79,6 +80,7 @@ export interface RouterWatchdogDependencies {
   settings: PluginSettings<RouterSettingsSchema>;
   paseo: RouterPaseoAccessor;
   notifications: PluginNotifications;
+  locale?: AppLocale;
 }
 
 const RECONCILE_MAX_PAGES = 50;
@@ -107,6 +109,7 @@ export function resolveRunAnchorMs(run: ActiveRun): number | undefined {
 }
 
 export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWatchdog {
+  const locale = deps.locale ?? "zh-CN";
   let timer: ReturnType<typeof setInterval> | undefined;
   let started = false;
   let unsubscribeSettings: (() => void) | undefined;
@@ -162,7 +165,7 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     if (!sent) {
       try {
         await deps.notifications.send({
-          title: "paseo-model-fusion 看门狗告警",
+          title: isZhLocale(locale) ? "paseo-model-fusion 看门狗告警" : "paseo-model-fusion Watchdog Alert",
           body: message,
           open: { type: "agent", agentId: agentId },
         });
@@ -187,16 +190,19 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       if (sinceLast < settings.watchdog.alertCooldownMinutes) return false;
     }
 
-    const message = buildWatchdogAlert({
-      kind,
-      ticketId: run.ticketId,
-      agentId: run.agentId,
-      role: run.role,
-      ...(metrics.elapsedMinutes !== undefined ? { elapsedMinutes: metrics.elapsedMinutes } : {}),
-      ...(metrics.silenceMinutes !== undefined ? { silenceMinutes: metrics.silenceMinutes } : {}),
-      ...(metrics.detail !== undefined ? { detail: metrics.detail } : {}),
-      ...(kind === "consecutive_failures" ? { consecutiveFailures: run.consecutiveFailures } : {}),
-    });
+    const message = buildWatchdogAlert(
+      {
+        kind,
+        ticketId: run.ticketId,
+        agentId: run.agentId,
+        role: run.role,
+        ...(metrics.elapsedMinutes !== undefined ? { elapsedMinutes: metrics.elapsedMinutes } : {}),
+        ...(metrics.silenceMinutes !== undefined ? { silenceMinutes: metrics.silenceMinutes } : {}),
+        ...(metrics.detail !== undefined ? { detail: metrics.detail } : {}),
+        ...(kind === "consecutive_failures" ? { consecutiveFailures: run.consecutiveFailures } : {}),
+      },
+      locale,
+    );
 
     const sent = await notify(run.parentAgentId, run.agentId, message);
     if (!sent) return false;
@@ -309,8 +315,8 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     const { tickets } = await deps.stateStore.load();
     for (const record of records) {
       const ticket = tickets[record.ticketId];
-      if (!ticket?.parentAgentId || !collaborationReminder(record, ticket, settings.watchdog, nowMs)) continue;
-      const message = await reserveReminder(store, record, ticket, settings.watchdog, nowMs);
+      if (!ticket?.parentAgentId || !collaborationReminder(record, ticket, settings.watchdog, nowMs, locale)) continue;
+      const message = await reserveReminder(store, record, ticket, settings.watchdog, nowMs, locale);
       if (!message) continue;
       await notify(ticket.parentAgentId, ticket.parentAgentId, message);
     }
@@ -367,7 +373,9 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
     if (permissionCount > 0 && elapsedMinutes >= settings.watchdog.pollIntervalMinutes) {
       await dispatchAlert(run, "permission_waiting", settings, {
         elapsedMinutes,
-        detail: `有 ${permissionCount} 项待审批权限请求`,
+        detail: isZhLocale(locale)
+          ? `有 ${permissionCount} 项待审批权限请求`
+          : `${permissionCount} pending permission approval(s)`,
       });
     }
     try {

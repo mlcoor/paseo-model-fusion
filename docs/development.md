@@ -68,7 +68,7 @@ paseo plugin logs paseo-model-fusion
 核心编排、看门狗、安全/手动清理、按角色 fallback、双向 Fusion 协作与右侧边栏观测均已实现，并在 Paseo `>= 0.21.6` 完成接入验证（Antigravity、Codex、Pi）：
 
 - 并发上限按主控 `parentAgentId` 与四角色（`research` / `plan` / `impl` / `review`）分别独立计数；
-- `fusion_delegate` 负责创建新子会话、备用回退与授权升级，`fusion_steer` 统一负责向已有子会话续接、追问、指导与自动结清待决请示；新派还是复用已有会话由主控自主决策；
+- `fusion_delegate` 负责创建新子会话、备用回退与授权升级，`fusion_steer` 统一负责向已有子会话续接、追问、指导与自动结清待决请示；
 - 双向协作提供 `fusion_report`、`fusion_ask_lead` 与 `fusion_steer`，受唤醒预算与可选幂等 `eventId` 保护；
 - `forwardCompletion` 默认开启，自动向父主控排队转发末轮摘要（超过 3,500 字截断），清理思考块残留并提示畸形工具调用标签；
 - 看门狗支持权限等待快速告警、基于时间线末条记录的准确静默计时、单轮超时、连续失败与实现回合重复读取提醒；

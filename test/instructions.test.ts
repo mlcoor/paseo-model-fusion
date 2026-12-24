@@ -143,10 +143,10 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /config\.json/);
   });
 
-  it("marks the watchdog as disabled when settings disable it", () => {
+  it("marks the watchdog as disabled without printing thresholds when settings disable it", () => {
     const text = buildOrchestratorInstructions(disabledSettings);
-    assert.match(text, /看门狗已关闭/);
-    assert.doesNotMatch(text, /看门狗已启用/);
+    assert.match(text, /看门狗已关闭。/);
+    assert.doesNotMatch(text, /看门狗已启用|巡检一次/);
   });
 
   it("omits the fallback hint without fallbacks or a quota threshold", () => {
@@ -154,17 +154,40 @@ describe("buildOrchestratorInstructions", () => {
     assert.doesNotMatch(text, /useFallback: true/);
   });
 
-  it("keeps orchestration instructions concise and delegates session reuse choices to the lead", () => {
+  it("focuses on mandatory rules, bidirectional collaboration, and avoids permissive phrasing", () => {
     const text = buildOrchestratorInstructions(customSettings);
     assert.match(text, /fusion_delegate\(\.\.\., useFallback: true\)/);
     assert.match(text, /fusion_steer\(\{ agentId, text \}\)/);
-    assert.match(text, /主控自主决策/);
-    assert.match(text, /新派还是继续原会话由主控结合上下文自行判断/);
-    assert.doesNotMatch(text, /默认优先用|禁止发送下行消息|仅紧耦合追问|主 checkout|main checkout|不受上限|fusion_resume/i);
+    assert.match(text, /禁止调用 `send_agent_prompt` 绕过/);
+    assert.match(text, /收到 `\[待裁决\]` 时必须通过 `fusion_steer` 答复/);
+    assert.match(text, /禁止循环轮询或 `sleep` 等待子会话完成/);
+    assert.doesNotMatch(
+      text,
+      /主控自主决策|自行判断|自行决定|建议控制|主控可直接工作|角色参考|可选 `mode: "steer"`|targetBranch|默认优先用|禁止发送下行消息|仅紧耦合追问|主 checkout|main checkout|不受上限|fusion_resume/i,
+    );
     assert.match(text, /refs\/heads\/<branch>/);
     assert.match(text, /origin\/<branch>/);
     assert.doesNotMatch(text, /planning-with-files|PLAN_ID|PWF_PLAN_ROOT|progress\.md|4–5 张票/);
     assert.ok(text.includes(formatReportLimitText()));
+  });
+
+  it("renders full English orchestration instructions when locale is en", () => {
+    const text = buildOrchestratorInstructions(customSettings, "en");
+    assertLeadToolNames(text);
+    assertAllRoles(text);
+    assert.match(text, /# Paseo Model Fusion Orchestration Guide/);
+    assert.match(text, /research 7, plan 2, impl 4, review 3/);
+    assert.match(text, /33 min of silence/);
+    assert.match(text, /90 min in a single turn/);
+    assert.match(text, /4 consecutive failures/);
+    assert.match(text, /quota threshold is 15%/);
+    assert.match(text, /never bypass it with `send_agent_prompt`/);
+    assert.match(text, /Never poll in a loop or `sleep` waiting for completion/);
+    assert.ok(text.includes(formatReportLimitText("en")));
+
+    const disabledEn = buildOrchestratorInstructions(disabledSettings, "en");
+    assert.match(disabledEn, /Watchdog is disabled\./);
+    assert.doesNotMatch(disabledEn, /polling every/);
   });
 });
 
@@ -176,10 +199,14 @@ describe("buildSlashCommandPrompt", () => {
     assert.doesNotMatch(text, /请简短确认已加载模型协作指引/);
   });
 
-  it("falls back to an acknowledgement request for empty args", () => {
-    const text = buildSlashCommandPrompt(customSettings, "   ");
-    assert.ok(text.startsWith(buildOrchestratorInstructions(customSettings)));
-    assert.ok(text.endsWith("\n\n请简短确认已加载模型协作指引，并等待下一步任务。"));
+  it("falls back to an acknowledgement request for empty args in both locales", () => {
+    const zhText = buildSlashCommandPrompt(customSettings, "   ", "zh-CN");
+    assert.ok(zhText.startsWith(buildOrchestratorInstructions(customSettings, "zh-CN")));
+    assert.ok(zhText.endsWith("\n\n请简短确认已加载模型协作指引，并等待下一步任务。"));
+
+    const enText = buildSlashCommandPrompt(customSettings, "   ", "en");
+    assert.ok(enText.startsWith(buildOrchestratorInstructions(customSettings, "en")));
+    assert.match(enText, /Briefly confirm that the Model Fusion orchestration guide is loaded/);
   });
 });
 

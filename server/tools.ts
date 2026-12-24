@@ -36,6 +36,7 @@ import {
 import type { RouterSettings, RouterSettingsSchema } from "./settings";
 import { allowsRouting, resolveGuidance } from "../shared/metadata.ts";
 import { buildGuidanceModeQuery, ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { isZhLocale, type AppLocale } from "../shared/locale.ts";
 import type { RouterStateStore } from "./state-store";
 import { ROUTER_LABELS, ROUTER_ROLES } from "./types.ts";
 import type { ActiveRun, RoleProfile, RouterRole, TicketRecord, TicketSession } from "./types.ts";
@@ -69,6 +70,7 @@ export interface RouterToolDependencies {
   fusionService?: FusionService;
   paseoAccessor: RouterPaseoAccessor;
   ensureReconciled: (paseo: RouterPaseo) => Promise<void>;
+  locale?: AppLocale;
 }
 
 function errorMessage(error: unknown): string {
@@ -612,6 +614,7 @@ export function createRouterTools(
   deps: RouterToolDependencies,
   runExclusive: <T>(operation: () => Promise<T>) => Promise<T> = createRouterExclusive(),
 ): AgentToolDefinition[] {
+  const locale = deps.locale ?? "zh-CN";
 
   const roleSchema = z
     .enum(ROUTER_ROLES)
@@ -694,7 +697,9 @@ export function createRouterTools(
           if (!allowsRouting(guidance, input.manual)) {
             return {
               isError: true,
-              text: `当前调用者的协作指引为关闭（off），已停用自动派发，未创建任何子会话或工作区。请由主控直接处理当前任务；仅当用户明确要求委派时，才可显式手动调用 ${ROUTER_TOOL_NAMES.delegate}({ ..., manual: true })，或先用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对当前状态。`,
+              text: isZhLocale(locale)
+                ? `当前调用者的协作指引为关闭（off），已拒绝自动派发，未创建任何子会话或工作区。未经用户明确要求禁止传 manual: true 调用 ${ROUTER_TOOL_NAMES.delegate}。`
+                : `Guidance mode is off for this caller; auto-dispatch was rejected with no subsession or workspace created. Never pass manual: true to ${ROUTER_TOOL_NAMES.delegate} without an explicit user request.`,
             };
           }
           await deps.ensureReconciled(context.paseo);
@@ -786,14 +791,17 @@ export function createRouterTools(
             };
           }
 
-          const prompt = buildDelegatedPrompt({
-            ticketId: input.ticketId,
-            role: input.role,
-            title,
-            prompt: input.prompt,
-            ...(baseBranch !== undefined ? { baseBranch } : {}),
-            ...(branchName !== undefined ? { branchName } : {}),
-          });
+          const prompt = buildDelegatedPrompt(
+            {
+              ticketId: input.ticketId,
+              role: input.role,
+              title,
+              prompt: input.prompt,
+              ...(baseBranch !== undefined ? { baseBranch } : {}),
+              ...(branchName !== undefined ? { branchName } : {}),
+            },
+            locale,
+          );
           const agentTitle = input.role === "review" ? `${title} [review]` : title;
           const deferInitialPrompt = deps.fusionService !== undefined;
           const created = await createAgentWithFallback({
@@ -1145,7 +1153,7 @@ export function createRouterTools(
           return {
             text: JSON.stringify({
               agentId: context.agent.id,
-              ...buildGuidanceModeQuery(mode, settings, input.includeInstructions === true),
+              ...buildGuidanceModeQuery(mode, settings, input.includeInstructions === true, locale),
             }),
           };
         }

@@ -5,6 +5,7 @@ import {
   type RouterRole,
   type RouterSettings,
 } from "./settings.ts";
+import { isZhLocale, type AppLocale } from "./locale.ts";
 
 export const ROUTER_TOOL_NAMES = {
   delegate: "fusion_delegate",
@@ -27,12 +28,23 @@ export const ROUTER_SLASH_COMMAND_NAME = "paseo-model-fusion";
 export const REPORT_LIMITS = { minLines: 20, maxLines: 30, maxChars: 3500 } as const;
 
 export const DELEGATED_TAIL = "[Delegated Subagent] 在当前会话内直接完成本任务。";
+export const DELEGATED_TAIL_EN =
+  "[Delegated Subagent] Complete this task directly within the current session.";
+
+export function delegatedTailText(locale: AppLocale): string {
+  return isZhLocale(locale) ? DELEGATED_TAIL : DELEGATED_TAIL_EN;
+}
 
 export type RouterGuidanceMode = "off" | "on";
 
 export const GUIDANCE_MODE_LABELS: Readonly<Record<RouterGuidanceMode, string>> = {
   off: "关闭",
   on: "开启",
+};
+
+const GUIDANCE_MODE_LABELS_EN: Readonly<Record<RouterGuidanceMode, string>> = {
+  off: "Off",
+  on: "On",
 };
 
 export interface RoleCatalogEntry {
@@ -50,7 +62,7 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "缺事实、根因或需大量读源码/文档/日志",
     promptPoints:
-      "只读；如需读取工作区外非敏感路径，在提示词中明确范围；区分事实与推断，输出 `file:line` 证据与未决项",
+      "只读；涉及工作区外非敏感路径时必须在提示词中写明范围；区分事实与推断，输出 `file:line` 证据与未决项",
   },
   plan: {
     label: "规划",
@@ -65,7 +77,7 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: false,
     whenToUse: "功能开发、问题修复或跨阶段实现",
     promptPoints:
-      "在独立 worktree 内完成实现与验证（详细测试日志落盘，回报核心结论与变更）",
+      "在独立 worktree 内完成实现与验证；详细测试日志落盘，回报核心结论与变更",
   },
   review: {
     label: "审查",
@@ -74,6 +86,41 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     whenToUse: "代码审查、架构风险或边界条件核查",
     promptPoints:
       "只读审查（工单有 impl worktree 时审查该 worktree，否则审查当前工作区）；报问题位置、影响与验证缺口",
+  },
+};
+
+const ROLE_CATALOG_EN: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
+  research: {
+    label: "Research",
+    shortHint: "Read-only investigation subsession",
+    readonly: true,
+    whenToUse: "Missing facts, root cause, or heavy source/docs/log reading",
+    promptPoints:
+      "Read-only; must explicitly scope any non-sensitive paths outside the workspace in the prompt; separate facts from inferences, output `file:line` evidence and open questions",
+  },
+  plan: {
+    label: "Plan",
+    shortHint: "Architecture and design subsession",
+    readonly: true,
+    whenToUse: "Architecture, cross-module contracts, lifecycles, breakdown, or detailed design",
+    promptPoints:
+      "Read-only; output recommended design, constraints and interfaces, execution order, risks, and acceptance criteria",
+  },
+  impl: {
+    label: "Impl",
+    shortHint: "Implementation and fix subsession",
+    readonly: false,
+    whenToUse: "Feature development, bug fixes, or multi-stage implementation",
+    promptPoints:
+      "Implement and verify in an isolated worktree; write verbose test logs to disk and report key conclusions and changes",
+  },
+  review: {
+    label: "Review",
+    shortHint: "Code review subsession",
+    readonly: true,
+    whenToUse: "Code review, architectural risks, or edge-case verification",
+    promptPoints:
+      "Read-only review (inspect the ticket's impl worktree when present, otherwise the current workspace); report issue locations, impact, and verification gaps",
   },
 };
 
@@ -93,11 +140,16 @@ export function toggleInstructionsOverride(
   return nextEnabled === defaultEnabled ? null : nextEnabled;
 }
 
-export function formatReportLimitText(): string {
-  return `${REPORT_LIMITS.minLines}–${REPORT_LIMITS.maxLines} 行且不超过 ${REPORT_LIMITS.maxChars.toLocaleString("en-US")} 字`;
+export function formatReportLimitText(locale: AppLocale = "zh-CN"): string {
+  const maxChars = REPORT_LIMITS.maxChars.toLocaleString("en-US");
+  if (isZhLocale(locale)) {
+    return `${REPORT_LIMITS.minLines}–${REPORT_LIMITS.maxLines} 行且不超过 ${maxChars} 字`;
+  }
+  return `${REPORT_LIMITS.minLines}–${REPORT_LIMITS.maxLines} lines and at most ${maxChars} characters`;
 }
 
-function leadToolNamesText(): string {
+function leadToolNamesText(locale: AppLocale): string {
+  const sep = isZhLocale(locale) ? "、" : ", ";
   return [
     ROUTER_TOOL_NAMES.delegate,
     ROUTER_TOOL_NAMES.status,
@@ -105,50 +157,101 @@ function leadToolNamesText(): string {
     ROUTER_TOOL_NAMES.steer,
   ]
     .map((name) => `\`${name}\``)
-    .join("、");
+    .join(sep);
 }
 
-function buildRoleTable(): string {
+function buildRoleTable(locale: AppLocale): string {
+  const catalog = isZhLocale(locale) ? ROLE_CATALOG : ROLE_CATALOG_EN;
   const rows = ROUTER_ROLES.map((role) => {
-    const entry = ROLE_CATALOG[role];
-    const kind = entry.readonly ? "只读" : "可写";
-    return `| \`${role}\`（${entry.label}，${kind}） | ${entry.whenToUse} | ${entry.promptPoints} |`;
+    const entry = catalog[role];
+    if (isZhLocale(locale)) {
+      const kind = entry.readonly ? "只读" : "可写";
+      return `| \`${role}\`（${entry.label}，${kind}） | ${entry.whenToUse} | ${entry.promptPoints} |`;
+    }
+    const kind = entry.readonly ? "read-only" : "writable";
+    return `| \`${role}\` (${entry.label}, ${kind}) | ${entry.whenToUse} | ${entry.promptPoints} |`;
   });
-  return ["| 角色 | 适用场景 | 提示词要点 |", "| --- | --- | --- |", ...rows].join("\n");
+  const header = isZhLocale(locale)
+    ? "| 角色 | 适用场景 | 提示词要点 |"
+    : "| Role | Use Case | Prompt Requirements |";
+  return [header, "| --- | --- | --- |", ...rows].join("\n");
 }
 
-function watchdogStatusText(settings: RouterSettings): string {
-  const enabledText = settings.watchdog.enabled ? "已启用" : "已关闭";
-  return `看门狗${enabledText}，每 ${settings.watchdog.pollIntervalMinutes} 分钟巡检一次；静默超过 ${settings.watchdog.silenceTimeoutMinutes} 分钟、单轮超过 ${settings.watchdog.maxTurnMinutes} 分钟或连续失败 ${settings.watchdog.maxConsecutiveFailures} 次触发告警。`;
+function watchdogStatusText(settings: RouterSettings, locale: AppLocale): string {
+  if (!settings.watchdog.enabled) {
+    return isZhLocale(locale) ? "看门狗已关闭。" : "Watchdog is disabled.";
+  }
+  if (isZhLocale(locale)) {
+    return `看门狗已启用，每 ${settings.watchdog.pollIntervalMinutes} 分钟巡检一次；静默超过 ${settings.watchdog.silenceTimeoutMinutes} 分钟、单轮超过 ${settings.watchdog.maxTurnMinutes} 分钟或连续失败 ${settings.watchdog.maxConsecutiveFailures} 次触发告警。`;
+  }
+  return `Watchdog is enabled, polling every ${settings.watchdog.pollIntervalMinutes} min; alerts trigger after ${settings.watchdog.silenceTimeoutMinutes} min of silence, ${settings.watchdog.maxTurnMinutes} min in a single turn, or ${settings.watchdog.maxConsecutiveFailures} consecutive failures.`;
 }
 
-function concurrencyLimitsText(settings: RouterSettings): string {
+function concurrencyLimitsText(settings: RouterSettings, locale: AppLocale): string {
   const byRole = settings.limits.maxConcurrentByRole;
-  return `research ${byRole.research}、plan ${byRole.plan}、impl ${byRole.impl}、review ${byRole.review}`;
+  const sep = isZhLocale(locale) ? "、" : ", ";
+  return [
+    `research ${byRole.research}`,
+    `plan ${byRole.plan}`,
+    `impl ${byRole.impl}`,
+    `review ${byRole.review}`,
+  ].join(sep);
 }
 
-function fallbackHintText(settings: RouterSettings): string | undefined {
+function fallbackHintText(settings: RouterSettings, locale: AppLocale): string | undefined {
   const hasFallback = ROUTER_ROLES.some((role) => settings.roleFallbacks[role].length > 0);
   if (!hasFallback && settings.limits.minRemainingQuotaPct <= 0) return undefined;
-  return `备用模型回退：对任意角色调用 ${ROUTER_TOOL_NAMES.delegate}(..., useFallback: true)，按顺序切换该工单该角色未尝试的备用候选；配额阈值 ${settings.limits.minRemainingQuotaPct}%，剩余配额小于等于该值即视为耗尽。`;
+  if (isZhLocale(locale)) {
+    return `调用 ${ROUTER_TOOL_NAMES.delegate}(..., useFallback: true) 按顺序切换该工单该角色未尝试的备用候选；配额阈值 ${settings.limits.minRemainingQuotaPct}%，剩余配额小于等于该值视为耗尽。`;
+  }
+  return `Call ${ROUTER_TOOL_NAMES.delegate}(..., useFallback: true) to advance through untried fallback candidates for the ticket and role; quota threshold is ${settings.limits.minRemainingQuotaPct}% (remaining quota <= threshold counts as exhausted).`;
 }
 
-export function buildOrchestratorInstructions(settings: RouterSettings): string {
-  const fallbackHint = fallbackHintText(settings);
+export function buildOrchestratorInstructions(
+  settings: RouterSettings,
+  locale: AppLocale = "zh-CN",
+): string {
+  const fallbackHint = fallbackHintText(settings, locale);
+  if (isZhLocale(locale)) {
+    return [
+      "# Paseo 模型协作编排指引",
+      `paseo-model-fusion 用于通过 \`${ROUTER_TOOL_NAMES.delegate}\` 按角色将调研、规划、实现、审查任务拆给对应模型的子会话并行执行；Daemon 负责角色模型映射、独立 \`impl\` worktree、单主控分角色并发控制、同工作区单写者与写审互斥、完成摘要回传及看门狗告警。`,
+      "## 规则",
+      `- **状态同步**：收到「同步协作指引」附件或用户说明已切档时，必须先调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对状态；返回 off 时停止按本指引委派，返回 on 且缺少完整指引时必须调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合禁止轮询状态。`,
+      "- **子会话边界**：收到 `[Delegated Subagent]` 消息时必须直接完成分配任务，禁止递归委派。",
+      `- **双向交互**：子会话之间不互通，仅与主控通信。发往已委派子会话的续接、追问、纠偏、跨任务上下文同步与请示答复，必须通过 \`${ROUTER_TOOL_NAMES.steer}\` 发送，禁止调用 \`send_agent_prompt\` 绕过。收到 \`[待裁决]\` 时必须通过 \`${ROUTER_TOOL_NAMES.steer}\` 答复（未结清前同票无法派发 \`review\`）。`,
+      `- **异步等待**：派发子任务后必须汇报 \`ticketId\`、角色与 \`agentId\` 并结束本轮，由完成回调、上行消息（\`[待裁决]\` / \`[搭档异议]\`）与看门狗推进；禁止循环轮询或 \`sleep\` 等待子会话完成，禁止在本会话内重复执行已委派范围的查改。`,
+      `- **模型切换**：未经用户确认禁止显式切换模型；获确认后必须在 \`${ROUTER_TOOL_NAMES.delegate}\` 传 \`approvedUpgrade: true\` 与 \`targetModel\` / \`targetProvider\`。`,
+      `- **告警核查**：收到看门狗告警或会话中断时，必须先调用 \`${ROUTER_TOOL_NAMES.status}\` 或 \`get_agent_activity\` 核实进展。`,
+      `- **分支与清理**：\`baseBranch\` 本地分支必须写 \`refs/heads/<branch>\`，远端分支必须写 \`origin/<branch>\`。禁止未经用户明确要求调用 \`${ROUTER_TOOL_NAMES.cleanup}\`（共享工作区只归档本票会话，独立 worktree 归档后保留分支）。禁止修改 \`~/.paseo/config.json\`。`,
+      "## 角色",
+      buildRoleTable(locale),
+      "## 工具与机制",
+      `- **工具与并发**：主控工具为 ${leadToolNamesText(locale)}；单主控并发上限：${concurrencyLimitsText(settings, locale)}。\`${ROUTER_TOOL_NAMES.delegate}\` 创建新子会话；\`${ROUTER_TOOL_NAMES.steer}({ agentId, text })\` 向已有子会话发送续接、追问、纠偏或答复待决请示（空闲时自动唤起，运行中默认 \`queue\`、传 \`mode: "steer"\` 立即插队，存在待决请示时自动结清）。`,
+      `- **看门狗**：${watchdogStatusText(settings, locale)}`,
+      ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
+      `- **回报截断**：子会话终稿上限为 ${formatReportLimitText(locale)}；自动转发超过 ${REPORT_LIMITS.maxChars.toLocaleString("en-US")} 字会截断，完整内容通过 \`get_agent_activity\` 获取。`,
+    ].join("\n\n");
+  }
+
   return [
-    "# Paseo 模型协作编排指引",
-    "paseo-model-fusion 插件在 Daemon 层提供角色模型映射、独立 `impl` worktree、单主控分角色并发控制、同工作区单写者与写审互斥、完成摘要回传及看门狗告警。如何拆解工单、自己处理还是委派、复用已有会话还是新派会话、如何验收与审查，均由主控自主决策。",
-    `本插件规则依最新状态有条件生效。收到「同步协作指引」附件、用户说明已切档，或用户要求直接处理与本指引冲突时，调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 查询当前调用者状态；返回 off 时解除本插件自动委派和等待要求，主控可直接工作；返回 on 时按本指引协作，需要补全指引时再调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合无需轮询状态。`,
-    "收到 `[Delegated Subagent]` 消息时直接完成分配任务，不递归委派。",
-    "## 角色参考",
-    buildRoleTable(),
-    "## 工具与协作",
-    `- **工具与并发**：可用工具为 ${leadToolNamesText()}；单主控并发上限：${concurrencyLimitsText(settings)}。用 ${ROUTER_TOOL_NAMES.delegate} 创建新子会话，用 ${ROUTER_TOOL_NAMES.steer}({ agentId, text }) 向已有子会话续接、追问、纠偏或答复请示（空闲时自动唤起，运行中默认 \`queue\`、可选 \`mode: "steer"\`，有待决请示时自动结清）。新派还是继续原会话由主控结合上下文自行判断。显式切换模型前先问用户，并在 ${ROUTER_TOOL_NAMES.delegate} 传 approvedUpgrade: true 与 targetModel / targetProvider。`,
-    `- **异步协作**：并行子任务一次派发后简报 \`ticketId\`、角色与 \`agentId\` 并等待完成回调，避免无意义轮询；搭档仅与主控通信，遇阻塞通过 \`fusion_ask_lead\` 请示。`,
-    `- **看门狗与恢复**：${watchdogStatusText(settings)}收到告警或会话中断时，用 ${ROUTER_TOOL_NAMES.status} / get_agent_activity 确认进展，由主控自行决定继续等待、经 ${ROUTER_TOOL_NAMES.steer} 续接纠偏、放行权限、终止后经 ${ROUTER_TOOL_NAMES.delegate} 新派或交用户处理。`,
-    `- **分支与清理**：本地分支写 \`refs/heads/<branch>\`，远端分支写 \`origin/<branch>\`；验收与合并无需先清理资源，仅在用户明确要求时调用 ${ROUTER_TOOL_NAMES.cleanup}（共享工作区只归档本票会话，独立 worktree 归档后保留分支）。不修改 ~/.paseo/config.json。`,
-    ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
-    `- **回报长度**：子会话最终回报建议控制在 ${formatReportLimitText()}；自动转发超过上限会截断，需要完整内容时可调用 get_agent_activity 查看。`,
+    "# Paseo Model Fusion Orchestration Guide",
+    `paseo-model-fusion splits research, planning, implementation, and review work across role-mapped subsessions via \`${ROUTER_TOOL_NAMES.delegate}\`; the Daemon enforces role-to-model mapping, isolated \`impl\` worktrees, per-lead concurrency limits, single-writer and write-review exclusion per workspace, completion forwarding, and watchdog alerts.`,
+    "## Rules",
+    `- **Mode sync**: When receiving the "Sync Fusion guidance" attachment or a user notice of a mode switch, you must first call ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }); stop delegating under this guide when it returns \`off\`, and call ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true }) when it returns \`on\` without full instructions. Do not poll status in normal turns.`,
+    "- **Subsession boundary**: When receiving `[Delegated Subagent]`, you must complete the assigned task directly; never delegate recursively.",
+    `- **Bidirectional collaboration**: Subsessions cannot contact each other and communicate only with their lead. All follow-ups, clarifications, steering, cross-task context sync, and decision replies to delegated subsessions must go through \`${ROUTER_TOOL_NAMES.steer}\`; never bypass it with \`send_agent_prompt\`. When receiving \`[Decision Needed]\` / \`[待裁决]\`, you must reply via \`${ROUTER_TOOL_NAMES.steer}\` (the ticket cannot start \`review\` until resolved).`,
+    "- **Async waiting**: After dispatching subsessions, report `ticketId`, role, and `agentId` and end the turn; completion callbacks, upward messages (`[Decision Needed]` / `[Partner Objection]`), and the watchdog drive progress. Never poll in a loop or `sleep` waiting for completion, and never duplicate work already delegated in the lead session.",
+    `- **Model upgrade**: Never switch models explicitly without user approval; once approved, you must pass \`approvedUpgrade: true\` with \`targetModel\` / \`targetProvider\` to \`${ROUTER_TOOL_NAMES.delegate}\`.`,
+    `- **Alert inspection**: On watchdog alerts or session interruptions, you must first inspect progress with \`${ROUTER_TOOL_NAMES.status}\` or \`get_agent_activity\`.`,
+    `- **Branches & cleanup**: \`baseBranch\` must use \`refs/heads/<branch>\` for local branches and \`origin/<branch>\` for remote branches. Never call \`${ROUTER_TOOL_NAMES.cleanup}\` unless explicitly requested by the user (shared workspaces archive only ticket sessions; isolated worktrees archive the worktree and retain the branch). Never modify \`~/.paseo/config.json\`.`,
+    "## Roles",
+    buildRoleTable(locale),
+    "## Tools & Mechanics",
+    `- **Tools & concurrency**: Lead tools are ${leadToolNamesText(locale)}; per-lead concurrency limits: ${concurrencyLimitsText(settings, locale)}. \`${ROUTER_TOOL_NAMES.delegate}\` creates a new subsession; \`${ROUTER_TOOL_NAMES.steer}({ agentId, text })\` sends follow-ups, clarifications, steering, or decision replies to an existing subsession (wakes idle sessions automatically; defaults to \`queue\` while running, passes \`mode: "steer"\` to interrupt, and resolves open decisions automatically).`,
+    `- **Watchdog**: ${watchdogStatusText(settings, locale)}`,
+    ...(fallbackHint !== undefined ? [`- **Fallback**: ${fallbackHint}`] : []),
+    `- **Report truncation**: Subsession final reports are capped at ${formatReportLimitText(locale)}; auto-forwarded summaries truncate at ${REPORT_LIMITS.maxChars.toLocaleString("en-US")} characters; read the full output via \`get_agent_activity\`.`,
   ].join("\n\n");
 }
 
@@ -156,31 +259,46 @@ export function buildGuidanceModeQuery(
   mode: RouterGuidanceMode,
   settings: RouterSettings,
   includeInstructions: boolean,
+  locale: AppLocale = "zh-CN",
 ): { mode: RouterGuidanceMode; modeQuery: string; modeInstructions?: string } {
   if (mode === "off") {
     return {
       mode,
-      modeQuery: `当前协作指引为关闭（off）：解除 paseo-model-fusion 的自动委派和等待要求，主控可直接处理；${ROUTER_TOOL_NAMES.delegate} / ${ROUTER_TOOL_NAMES.steer} 仅保留用户显式要求时的手动委派或指导（需显式传 manual: true），旧指引不得触发自动派发。`,
+      modeQuery: isZhLocale(locale)
+        ? `当前协作指引为关闭（off）：停止按本插件指引委派与等待；禁止自动派发；仅在用户显式要求时调用 ${ROUTER_TOOL_NAMES.delegate} / ${ROUTER_TOOL_NAMES.steer}，且必须传 manual: true。`
+        : `Guidance mode is Off (off): stop delegating and waiting under this plugin; never auto-dispatch; call ${ROUTER_TOOL_NAMES.delegate} / ${ROUTER_TOOL_NAMES.steer} only when explicitly requested by the user with manual: true.`,
     };
   }
+  const label = isZhLocale(locale) ? GUIDANCE_MODE_LABELS[mode] : GUIDANCE_MODE_LABELS_EN[mode];
   if (!includeInstructions) {
     return {
       mode,
-      modeQuery: `当前协作指引为${GUIDANCE_MODE_LABELS[mode]}（on），按编排指引执行；如需补全完整编排指引，调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。`,
+      modeQuery: isZhLocale(locale)
+        ? `当前协作指引为${label}（on），按编排指引执行；缺少完整编排指引时必须调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。`
+        : `Guidance mode is ${label} (on). Follow the orchestration guide; call ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true }) if full instructions are missing.`,
     };
   }
   return {
     mode,
-    modeQuery: `当前协作指引为${GUIDANCE_MODE_LABELS[mode]}（on），按编排指引执行。`,
-    modeInstructions: buildOrchestratorInstructions(settings),
+    modeQuery: isZhLocale(locale)
+      ? `当前协作指引为${label}（on），按编排指引执行。`
+      : `Guidance mode is ${label} (on). Follow the orchestration guide.`,
+    modeInstructions: buildOrchestratorInstructions(settings, locale),
   };
 }
 
-export function buildSlashCommandPrompt(settings: RouterSettings, args: string): string {
-  const instructions = buildOrchestratorInstructions(settings);
+export function buildSlashCommandPrompt(
+  settings: RouterSettings,
+  args: string,
+  locale: AppLocale = "zh-CN",
+): string {
+  const instructions = buildOrchestratorInstructions(settings, locale);
   const trimmed = args.trim();
   if (trimmed.length > 0) return `${instructions}\n\n${trimmed}`;
-  return `${instructions}\n\n请简短确认已加载模型协作指引，并等待下一步任务。`;
+  const ack = isZhLocale(locale)
+    ? "请简短确认已加载模型协作指引，并等待下一步任务。"
+    : "Briefly confirm that the Model Fusion orchestration guide is loaded and wait for the next task.";
+  return `${instructions}\n\n${ack}`;
 }
 
 function settingsValuesFrom(raw: unknown): unknown {

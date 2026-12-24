@@ -1,4 +1,5 @@
 import { ROUTER_TOOL_NAMES } from "../shared/instructions.ts";
+import { isZhLocale, type AppLocale } from "../shared/locale.ts";
 import type { FusionStateStore, FusionTicketRecord } from "./fusion-state.ts";
 import type { RouterSettings } from "./settings";
 import type { TicketRecord } from "./types";
@@ -8,6 +9,7 @@ export function collaborationReminder(
   ticket: TicketRecord | undefined,
   settings: RouterSettings["watchdog"],
   nowMs: number,
+  locale: AppLocale = "zh-CN",
 ): string | undefined {
   if (
     !settings.enabled ||
@@ -38,10 +40,16 @@ export function collaborationReminder(
     ) {
       continue;
     }
-    issues.push(`${item.agentId} 等待裁决，请确认后用 ${ROUTER_TOOL_NAMES.steer} 答复`);
+    issues.push(
+      isZhLocale(locale)
+        ? `${item.agentId} 等待裁决，必须确认后用 ${ROUTER_TOOL_NAMES.steer} 答复`
+        : `${item.agentId} is awaiting a decision; verify and reply via ${ROUTER_TOOL_NAMES.steer}`,
+    );
   }
   if (!issues.length) return;
-  return `[看门狗协作提醒] 请先查 ${ROUTER_TOOL_NAMES.status}({ ticketId: ${JSON.stringify(ticket.ticketId)} })。${issues.join("；")}`;
+  return isZhLocale(locale)
+    ? `[看门狗协作提醒] 必须先查 ${ROUTER_TOOL_NAMES.status}({ ticketId: ${JSON.stringify(ticket.ticketId)} })。${issues.join("；")}`
+    : `[Watchdog Collaboration Reminder] First inspect ${ROUTER_TOOL_NAMES.status}({ ticketId: ${JSON.stringify(ticket.ticketId)} }). ${issues.join("; ")}`;
 }
 
 export async function reserveReminder(
@@ -50,12 +58,13 @@ export async function reserveReminder(
   ticket: TicketRecord,
   settings: RouterSettings["watchdog"],
   nowMs: number,
+  locale: AppLocale = "zh-CN",
 ) {
   // 仅在告警到期时加锁，复核期间可能已结清或清票的记录。
   return store.update((state) => {
     const current = state.tickets[record.ticketId];
     if (!current || current.ticketCreationId !== record.ticketCreationId) return;
-    const message = collaborationReminder(current, ticket, settings, nowMs);
+    const message = collaborationReminder(current, ticket, settings, nowMs, locale);
     if (message) current.lastCollaborationAlertAt = new Date(nowMs).toISOString();
     return message;
   });

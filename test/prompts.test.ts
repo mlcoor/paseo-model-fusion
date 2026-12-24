@@ -33,15 +33,24 @@ describe("buildDelegatedPrompt", () => {
     assert.ok(text.endsWith("[Delegated Subagent] 在当前会话内直接完成本任务。"));
   });
 
-  it("uses role-specific read-only instructions", () => {
+  it("uses role-specific read-only instructions in zh-CN and en", () => {
     assert.match(buildDelegatedPrompt({ ...baseInput, role: "research" }), /只读调研/);
     assert.match(buildDelegatedPrompt({ ...baseInput, role: "plan" }), /只读规划/);
     assert.match(buildDelegatedPrompt({ ...baseInput, role: "review" }), /只读审查/);
+    const enPrompt = buildDelegatedPrompt({ ...baseInput, role: "research", baseBranch: "main" }, "en");
+    assert.match(enPrompt, /Ticket: T-42 \(research\)/);
+    assert.match(enPrompt, /Base branch: main/);
+    assert.match(enPrompt, /Read-only research/);
+    assert.ok(
+      enPrompt.endsWith(
+        "[Delegated Subagent] Complete this task directly within the current session.",
+      ),
+    );
   });
 });
 
 describe("buildWatchdogAlert", () => {
-  it("renders a compact Chinese reminder with metrics and handling options", () => {
+  it("renders a compact Chinese reminder with metrics and mandatory inspection step", () => {
     const text = buildWatchdogAlert({
       kind: "silence_timeout",
       ticketId: "T-42",
@@ -56,9 +65,37 @@ describe("buildWatchdogAlert", () => {
     assert.match(text, /silence_timeout/);
     assert.match(text, /已耗时 25 分钟/);
     assert.match(text, /静默 21 分钟/);
-    assert.match(text, /get_agent_activity/);
-    assert.match(text, /cancel_agent/);
-    assert.match(text, /交用户处理/);
+    assert.match(text, /必须先调用 get_agent_activity 核实进展/);
+    assert.doesNotMatch(text, /建议处置|cancel_agent|交用户处理/);
+  });
+
+  it("renders English watchdog alerts when locale is en", () => {
+    const silenceEn = buildWatchdogAlert(
+      {
+        kind: "silence_timeout",
+        ticketId: "T-42",
+        agentId: "agent-7",
+        role: "impl",
+        elapsedMinutes: 25,
+        silenceMinutes: 21,
+      },
+      "en",
+    );
+    assert.match(silenceEn, /\[Watchdog Alert\] Extended silence \(silence_timeout\)/);
+    assert.match(silenceEn, /elapsed 25 min; silent 21 min/);
+    assert.match(silenceEn, /You must first call get_agent_activity to verify progress/);
+
+    const permEn = buildWatchdogAlert(
+      {
+        kind: "permission_waiting",
+        ticketId: "T-42",
+        agentId: "agent-7",
+        role: "impl",
+        detail: "2 pending permission approval(s)",
+      },
+      "en",
+    );
+    assert.match(permEn, /list_pending_permissions/);
   });
 
   it("renders permission waiting alerts with list_pending_permissions guidance", () => {

@@ -13,6 +13,7 @@ import {
   resolveInstructionsEnabled,
   ROUTER_TOOL_NAMES,
 } from "../shared/instructions.ts";
+import { isZhLocale, type AppLocale } from "../shared/locale.ts";
 import { DEFAULT_ROUTER_SETTINGS } from "../shared/settings.ts";
 import {
   buildRoleCandidates,
@@ -36,6 +37,7 @@ export interface RouterHookDependencies {
   tools: AgentToolDefinition[];
   paseoAccessor: RouterPaseoAccessor;
   fusionService?: FusionService;
+  locale?: AppLocale;
 }
 
 interface MetadataCarrier {
@@ -167,6 +169,7 @@ async function readLatestTurnSummary(
   agentId: string,
   turnId: string | null,
   includeErrorsWithAssistant: boolean,
+  locale: AppLocale,
 ): Promise<string> {
   try {
     const page = await paseo.agents
@@ -198,12 +201,17 @@ async function readLatestTurnSummary(
     }
     if (malformedDetected) {
       parts.push(
-        `[诊断提示：该回合输出包含异常工具调用标签，可能是单次格式中断，可用 ${ROUTER_TOOL_NAMES.steer} 续接或按需新派]`,
+        isZhLocale(locale)
+          ? "[诊断提示：该回合输出包含异常工具调用标签，存在单次格式中断]"
+          : "[Diagnostic: turn output contained malformed tool-call markup indicating a formatting interruption]",
       );
     }
     const joined = parts.join("\n").trim();
     if (joined.length <= MAX_FORWARD_CHARS) return joined;
-    return `${joined.slice(0, MAX_FORWARD_CHARS)}\n[已截断，请用 get_agent_activity 查看完整输出]`;
+    const suffix = isZhLocale(locale)
+      ? "\n[已截断，请用 get_agent_activity 查看完整输出]"
+      : "\n[Truncated; read full output via get_agent_activity]";
+    return `${joined.slice(0, MAX_FORWARD_CHARS)}${suffix}`;
   } catch (error) {
     console.error("paseo-model-fusion read latest turn summary failed", error);
     return "";
@@ -223,7 +231,10 @@ async function forwardTurnNotice(
   }
 }
 
-export function buildFailureRecoveryHint(input: FailureRecoveryHintInput): string {
+export function buildFailureRecoveryHint(
+  input: FailureRecoveryHintInput,
+  locale: AppLocale = "zh-CN",
+): string {
   const hasNextFallback =
     input.settings !== undefined &&
     selectNextFallback(
@@ -231,17 +242,24 @@ export function buildFailureRecoveryHint(input: FailureRecoveryHintInput): strin
       input.session?.profile ?? input.settings.roles[input.role],
       input.session?.triedProfiles ?? [],
     ) !== undefined;
+  const zh = isZhLocale(locale);
+  const fallbackCall = `${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "...", useFallback: true })`;
 
   if (input.failureKind === "output_truncated") {
-    const delegateCall = `${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "..." })`;
     if (hasNextFallback) {
-      return `\n\n检测到单步输出截断（max_output_tokens）；可按上下文情况用 ${ROUTER_TOOL_NAMES.steer} 引导分段继续，或用 ${delegateCall} 新派干净子会话（也可附加 useFallback: true 切换备用模型）。`;
+      return zh
+        ? `\n\n检测到单步输出截断（max_output_tokens）；当前角色存在未尝试的备用模型，切换备用模型需调用 ${fallbackCall}。`
+        : `\n\nSingle-step output truncation detected (max_output_tokens); an untried fallback model is configured for this role—switch via ${fallbackCall}.`;
     }
-    return `\n\n检测到单步输出截断（max_output_tokens）；可按上下文情况用 ${ROUTER_TOOL_NAMES.steer} 引导分段继续，或用 ${delegateCall} 新派干净子会话。`;
+    return zh
+      ? "\n\n检测到单步输出截断（max_output_tokens）。"
+      : "\n\nSingle-step output truncation detected (max_output_tokens).";
   }
 
   if (!hasNextFallback || !isQuotaOrUnavailableError(input.errorText)) return "";
-  return `\n\n检测到可能的额度/可用性错误，当前角色已配置备用模型，可调用 ${ROUTER_TOOL_NAMES.delegate}({ ticketId: "${input.ticketId}", role: "${input.role}", prompt: "...", useFallback: true }) 切换继续。`;
+  return zh
+    ? `\n\n检测到额度/可用性错误；当前角色存在未尝试的备用模型，切换备用模型需调用 ${fallbackCall}。`
+    : `\n\nQuota or availability error detected; an untried fallback model is configured for this role—switch via ${fallbackCall}.`;
 }
 
 async function updateTicketSession(
@@ -300,6 +318,7 @@ export function registerRouterHooks(
   server: PluginServerContext,
   deps: RouterHookDependencies,
 ): () => void {
+  const locale = deps.locale ?? "zh-CN";
   const cleanups: Array<() => void> = [];
 
   cleanups.push(
@@ -321,7 +340,7 @@ export function registerRouterHooks(
       );
       const appendSystemPrompt =
         instructionsEnabled && request.capabilities.appendSystemPrompt
-          ? [...(request.appendSystemPrompt ?? []), buildOrchestratorInstructions(settings)]
+          ? [...(request.appendSystemPrompt ?? []), buildOrchestratorInstructions(settings, locale)]
           : request.appendSystemPrompt;
       return { ...request, tools, appendSystemPrompt };
     }),
@@ -471,19 +490,19 @@ export function registerRouterHooks(
               .catch(() => true)
           : true;
         if (forward && settings?.watchdog.forwardCompletion === true) {
-          const summary = report ?? await readLatestTurnSummary(context.paseo, agent.id, turnId, false);
-          const origin = report !== undefined ? "（附 fusion_report 成果回报）" : "";
+          const summary = report ?? await readLatestTurnSummary(context.paseo, agent.id, turnId, false, locale);
+          const zh = isZhLocale(locale);
+          const origin = report !== undefined ? (zh ? "（附 fusion_report 成果回报）" : " (with fusion_report result)") : "";
           const body =
             report !== undefined
-              ? `\n\n[fusion_report 成果回报]\n${report}`
+              ? `\n\n[${zh ? "fusion_report 成果回报" : "fusion_report result"}]\n${report}`
               : summary.length > 0
                 ? `\n\n${summary}`
                 : "";
-          await forwardTurnNotice(
-            context.paseo,
-            run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）本轮已完成${origin}。${body}`,
-          );
+          const headline = zh
+            ? `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）本轮已完成${origin}。`
+            : `Delegated task ${run.ticketId} (${run.role}, agent ${run.agentId}) completed this turn${origin}.`;
+          await forwardTurnNotice(context.paseo, run, `${headline}${body}`);
         }
         return;
       }
@@ -513,13 +532,15 @@ export function registerRouterHooks(
           };
         });
         if (settings?.watchdog.forwardCompletion === true) {
+          const zh = isZhLocale(locale);
           const reportBody =
-            report !== undefined ? `\n\n[已提交的 fusion_report 成果]\n${report}` : "";
-          await forwardTurnNotice(
-            context.paseo,
-            run,
-            `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已取消。${reportBody}`,
-          );
+            report !== undefined
+              ? `\n\n[${zh ? "已提交的 fusion_report 成果" : "Submitted fusion_report result"}]\n${report}`
+              : "";
+          const headline = zh
+            ? `委派任务 ${run.ticketId}（${run.role}，agent ${run.agentId}）已取消。`
+            : `Delegated task ${run.ticketId} (${run.role}, agent ${run.agentId}) was canceled.`;
+          await forwardTurnNotice(context.paseo, run, `${headline}${reportBody}`);
         }
         return;
       }
@@ -593,7 +614,7 @@ export function registerRouterHooks(
       const needSummary =
         settings?.watchdog.forwardCompletion === true || failure.kind === undefined;
       const summary = needSummary
-        ? await readLatestTurnSummary(context.paseo, agent.id, turnId, true)
+        ? await readLatestTurnSummary(context.paseo, agent.id, turnId, true, locale)
         : "";
       if (summary.length > 0) {
         const refined = classifyTurnFailure(outcomeErrorText, summary);
@@ -615,18 +636,29 @@ export function registerRouterHooks(
         const errorText = [outcomeErrorText, summary]
           .filter((part) => part.length > 0)
           .join("\n");
-        const hint = buildFailureRecoveryHint({
-          settings,
-          session,
-          role,
-          ticketId,
-          failureKind: failure.kind,
-          errorText,
-        });
+        const hint = buildFailureRecoveryHint(
+          {
+            settings,
+            session,
+            role,
+            ticketId,
+            failureKind: failure.kind,
+            errorText,
+          },
+          locale,
+        );
+        const zh = isZhLocale(locale);
+        const reportSection =
+          report !== undefined
+            ? `\n\n[${zh ? "已提交的 fusion_report 成果" : "Submitted fusion_report result"}]\n${report}`
+            : "";
+        const headline = zh
+          ? `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。`
+          : `Delegated task ${failedRun.ticketId} (${failedRun.role}, agent ${failedRun.agentId}) failed (${failedRun.consecutiveFailures} consecutive failures).`;
         await forwardTurnNotice(
           context.paseo,
           failedRun,
-          `委派任务 ${failedRun.ticketId}（${failedRun.role}，agent ${failedRun.agentId}）执行失败，连续失败 ${failedRun.consecutiveFailures} 次。${body}${report !== undefined ? `\n\n[已提交的 fusion_report 成果]\n${report}` : ""}${hint}`,
+          `${headline}${body}${reportSection}${hint}`,
         );
       }
     }),

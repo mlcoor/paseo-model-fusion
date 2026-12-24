@@ -84,7 +84,7 @@ describe("formatOutcomeError and classifyTurnFailure", () => {
 });
 
 describe("buildFailureRecoveryHint", () => {
-  it("directs orchestrator to start a fresh fusion_delegate session on output truncation without fallback", () => {
+  it("reports output truncation factually without fallback options when none are configured", () => {
     const settings = routerSettingsSchema.parse({
       roles: { impl: primaryImpl },
       roleFallbacks: { impl: [] },
@@ -98,12 +98,24 @@ describe("buildFailureRecoveryHint", () => {
       errorText: "Incomplete response returned, reason: max_output_tokens",
     });
     assert.match(hint, /单步输出截断/);
-    assert.match(hint, /fusion_steer/);
-    assert.match(hint, /fusion_delegate\(\{ ticketId: "899", role: "impl", prompt: "\.\.\." \}\)/);
-    assert.doesNotMatch(hint, /useFallback: true/);
+    assert.doesNotMatch(hint, /可按上下文|fusion_steer|useFallback: true/);
+
+    const enHint = buildFailureRecoveryHint(
+      {
+        settings,
+        session: sessionWithoutFallback,
+        role: "impl",
+        ticketId: "899",
+        failureKind: "output_truncated",
+        errorText: "Incomplete response returned, reason: max_output_tokens",
+      },
+      "en",
+    );
+    assert.match(enHint, /Single-step output truncation detected/);
+    assert.doesNotMatch(enHint, /useFallback: true/);
   });
 
-  it("mentions useFallback option on output truncation when an untried fallback exists", () => {
+  it("includes useFallback parameter on output truncation when an untried fallback exists", () => {
     const settings = routerSettingsSchema.parse({
       roles: { impl: primaryImpl },
       roleFallbacks: { impl: [fallbackImpl] },
@@ -119,6 +131,19 @@ describe("buildFailureRecoveryHint", () => {
     assert.match(hint, /单步输出截断/);
     assert.match(hint, /useFallback: true/);
 
+    const enHint = buildFailureRecoveryHint(
+      {
+        settings,
+        session: sessionWithoutFallback,
+        role: "impl",
+        ticketId: "899",
+        failureKind: "output_truncated",
+        errorText: "Incomplete response returned, reason: max_output_tokens",
+      },
+      "en",
+    );
+    assert.match(enHint, /useFallback: true/);
+
     const exhaustedHint = buildFailureRecoveryHint({
       settings,
       session: { ...sessionWithoutFallback, triedProfiles: [fallbackImpl] },
@@ -130,7 +155,7 @@ describe("buildFailureRecoveryHint", () => {
     assert.doesNotMatch(exhaustedHint, /useFallback: true/);
   });
 
-  it("preserves quota fallback hint for quota errors and returns empty for unrelated errors", () => {
+  it("preserves quota fallback hint for quota errors in both locales and returns empty for unrelated errors", () => {
     const settings = routerSettingsSchema.parse({
       roles: { impl: primaryImpl },
       roleFallbacks: { impl: [fallbackImpl] },
@@ -145,6 +170,20 @@ describe("buildFailureRecoveryHint", () => {
     });
     assert.match(quotaHint, /额度\/可用性错误/);
     assert.match(quotaHint, /useFallback: true/);
+
+    const quotaHintEn = buildFailureRecoveryHint(
+      {
+        settings,
+        session: sessionWithoutFallback,
+        role: "impl",
+        ticketId: "899",
+        failureKind: undefined,
+        errorText: "HTTP 429 rate limit exceeded",
+      },
+      "en",
+    );
+    assert.match(quotaHintEn, /Quota or availability error detected/);
+    assert.match(quotaHintEn, /useFallback: true/);
 
     const ordinaryHint = buildFailureRecoveryHint({
       settings,

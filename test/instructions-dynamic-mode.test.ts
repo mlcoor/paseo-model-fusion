@@ -25,12 +25,19 @@ describe("guidance mode query and conditional instructions", () => {
     assert.equal(result.modeInstructions, buildOrchestratorInstructions(DEFAULT_ROUTER_SETTINGS));
   });
 
-  it("keeps off lightweight even when includeInstructions is true", () => {
-    const result = buildGuidanceModeQuery("off", DEFAULT_ROUTER_SETTINGS, true);
-    assert.equal(result.mode, "off");
-    assert.match(result.modeQuery, /关闭（off）/);
-    assert.match(result.modeQuery, /manual: true/);
-    assert.equal(result.modeInstructions, undefined);
+  it("keeps off lightweight even when includeInstructions is true in both locales", () => {
+    const zh = buildGuidanceModeQuery("off", DEFAULT_ROUTER_SETTINGS, true, "zh-CN");
+    assert.equal(zh.mode, "off");
+    assert.match(zh.modeQuery, /关闭（off）/);
+    assert.match(zh.modeQuery, /manual: true/);
+    assert.doesNotMatch(zh.modeQuery, /主控可直接处理/);
+    assert.equal(zh.modeInstructions, undefined);
+
+    const en = buildGuidanceModeQuery("off", DEFAULT_ROUTER_SETTINGS, true, "en");
+    assert.equal(en.mode, "off");
+    assert.match(en.modeQuery, /Guidance mode is Off \(off\)/);
+    assert.match(en.modeQuery, /manual: true/);
+    assert.equal(en.modeInstructions, undefined);
   });
 
   it("mentions modeOnly and includeInstructions in the orchestrator instructions", () => {
@@ -56,15 +63,25 @@ describe("dynamic guidance", () => {
     }
   });
 
-  it("only adds one mode-neutral reminder to existing agent composers", () => {
+  it("only adds one mode-neutral reminder to existing agent composers in zh-CN and en", () => {
     assert.equal(pendingGuidanceReminder("draft", []), undefined);
     assert.equal(pendingGuidanceReminder("new-workspace", []), undefined);
     const reminder = pendingGuidanceReminder("agent", []);
     assert.ok(reminder);
     assert.match(reminder.item.text, /fusion_status\(\{ modeOnly: true \}\)/);
+    assert.doesNotMatch(reminder.item.text, /直接处理任务/);
     assert.equal(pendingGuidanceReminder("agent", [reminder]), undefined);
     const result = PluginAttachmentSearchPayloadSchema.parse(searchGuidance({ query: "协作" }));
     assert.deepEqual(result.items, [reminder.item]);
     assert.deepEqual(searchGuidance({ query: "none" }).items, []);
+
+    const enReminder = pendingGuidanceReminder("agent", [], "en");
+    assert.ok(enReminder);
+    assert.equal(enReminder.item.title, "Sync Fusion guidance");
+    assert.match(enReminder.item.text, /fusion_status\(\{ modeOnly: true \}\)/);
+    const enResult = PluginAttachmentSearchPayloadSchema.parse(
+      searchGuidance({ query: "sync" }, "en"),
+    );
+    assert.deepEqual(enResult.items, [enReminder.item]);
   });
 });

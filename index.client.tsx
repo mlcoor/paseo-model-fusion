@@ -25,6 +25,7 @@ import {
   routerSettings,
 } from "./shared/settings";
 import { guidancePatch, resolveGuidance } from "./shared/metadata";
+import { resolveAppLocale } from "./shared/locale";
 
 function SettingsScreen(props: PluginSurfaceProps) {
   return <RouterSettingsScreen {...props} />;
@@ -33,7 +34,8 @@ function SettingsScreen(props: PluginSurfaceProps) {
 function RouterComposerControls() {
   const composer = useComposer();
   const toast = useToast();
-  const { t } = useTranslation(fusionMessages);
+  const { t, locale } = useTranslation(fusionMessages);
+  const appLocale = resolveAppLocale(locale);
   const settings = useSettings(routerSettings);
   const metadata = composer.agent.metadata;
   if (metadata[ROUTER_LABELS.delegated] !== undefined) return null;
@@ -47,7 +49,7 @@ function RouterComposerControls() {
       onValueChange={async ({ value }) => {
         if (value === enabled) return;
         await composer.setMetadata(guidancePatch(defaults, value ? "on" : "off"));
-        const reminder = pendingGuidanceReminder(composer.context, composer.attachments);
+        const reminder = pendingGuidanceReminder(composer.context, composer.attachments, appLocale);
         if (!reminder) return;
         try {
           composer.addAttachment(reminder);
@@ -86,9 +88,12 @@ export default function contribute(client: PluginClientContext) {
         console.warn("paseo-model-fusion slash command settings read failed", error);
       }
       try {
+        const promptLocale = resolveAppLocale(client.i18n.locale);
         await paseo.agents
           .ref(agent.id)
-          .send(buildSlashCommandPrompt(settings, args), { activeTurnBehavior: "queue" });
+          .send(buildSlashCommandPrompt(settings, args, promptLocale), {
+            activeTurnBehavior: "queue",
+          });
       } catch (error) {
         console.error("paseo-model-fusion slash command send failed", error);
       }
