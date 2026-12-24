@@ -143,8 +143,10 @@ export function finishDelivery(
     }
     return;
   }
-  if (isPendingAskKind(kind) || kind === "objection") binding.notice = kind;
+  if (isPendingAskKind(kind)) binding.notice = kind;
   if (kind === "steer") {
+    // 主控已插队或答复，清除原停轮抑制标记，避免同回合续跑完工后吞掉回调。
+    delete binding.notice;
     const pending = Object.values(record.pending ?? {}).find((item) => item.replyKey === key);
     if (pending) {
       pending.state = "resolved";
@@ -157,7 +159,6 @@ export function takeCompletion(
   record: FusionTicketRecord | undefined,
   agentId: string,
   turnKey: string | undefined,
-  hasReport: boolean,
 ) {
   const binding = record?.sessions?.[agentId];
   if (!binding) return true;
@@ -165,5 +166,5 @@ export function takeCompletion(
   binding.lastCompletion = turnKey ?? "unidentified";
   const notice = binding.notice;
   delete binding.notice;
-  return notice !== "ask" && notice !== "checkpoint" && (!notice || hasReport);
+  return !isPendingAskKind(notice);
 }

@@ -500,7 +500,6 @@ export function registerRouterHooks(
                   state.tickets[ticketId],
                   agent.id,
                   turnId ?? existing?.turnStartedAt,
-                  Boolean(report),
                 ),
               )
               .catch(() => true)

@@ -190,11 +190,32 @@ test("delegated agents only receive upward collaboration tools and lead receives
 test("waiting for a decision suppresses success and replayed end events stay silent", async (t) => {
   const { store, send, finish } = await setup(t, "research");
   await finish((await send({})).key);
-  const complete = (turn: string) => store.update((s) => takeCompletion(s.tickets.T, "child", turn, true));
+  const complete = (turn: string) => store.update((s) => takeCompletion(s.tickets.T, "child", turn));
   assert.equal(await complete("first"), false);
   assert.equal(await complete("first"), false);
   assert.equal(await complete("second"), true);
   assert.equal(await complete("second"), false);
+});
+
+test("in-turn steer clears checkpoint/ask notice and mid-turn objection still forwards final completion", async (t) => {
+  const { store, send, finish } = await setup(t, "impl");
+  // Same-turn steer resolves checkpoint before turn end: completion must still forward.
+  const cp = await send({ kind: "checkpoint", eventId: "cp-1" });
+  await finish(cp.key);
+  const steer = await send({ kind: "steer", sender: "lead", eventId: "steer-1", mode: "steer" });
+  await finish(steer.key);
+  assert.equal(
+    await store.update((s) => takeCompletion(s.tickets.T, "child", "turn-same-0")),
+    true,
+  );
+
+  // Mid-turn objection without fusion_report(result): final reply must still forward.
+  const obj = await send({ kind: "objection", eventId: "obj-1" });
+  await finish(obj.key);
+  assert.equal(
+    await store.update((s) => takeCompletion(s.tickets.T, "child", "turn-obj-1")),
+    true,
+  );
 });
 
 async function setupTools(
@@ -577,7 +598,7 @@ test("checkpoint pause allows read-only review before steer clearance while deci
 
   // Ending the turn after checkpoint ask does not double-forward completion notice.
   const recordBeforeTurnEnd = await fusionService.getTicket("T");
-  assert.equal(takeCompletion(recordBeforeTurnEnd, "child", "turn-cp", false), false);
+  assert.equal(takeCompletion(recordBeforeTurnEnd, "child", "turn-cp"), false);
   assert.equal(recordBeforeTurnEnd?.pending?.[cpKey]?.kind, "checkpoint");
 
   // Watchdog overdue reminder distinguishes checkpoint review from ordinary decision.
