@@ -156,6 +156,11 @@ describe("buildOrchestratorInstructions", () => {
 
   it("focuses on mandatory rules, bidirectional collaboration, and avoids permissive phrasing", () => {
     const text = buildOrchestratorInstructions(customSettings);
+    assert.match(text, /\*\*委派原则\*\*/);
+    assert.match(text, /默认必须通过 `fusion_delegate` 委派/);
+    assert.match(text, /单票委派/);
+    assert.match(text, /范围明确且低风险的局部修改可由主控直接完成/);
+    assert.match(text, /当对话从咨询转向实现.*必须重新判断并转为委派/);
     assert.match(text, /fusion_delegate\(\.\.\., useFallback: true\)/);
     assert.match(text, /fusion_steer\(\{ agentId, text \}\)/);
     assert.match(text, /禁止调用 `send_agent_prompt` 绕过/);
@@ -176,6 +181,9 @@ describe("buildOrchestratorInstructions", () => {
     assertLeadToolNames(text);
     assertAllRoles(text);
     assert.match(text, /# Paseo Model Fusion Orchestration Guide/);
+    assert.match(text, /\*\*Delegation policy\*\*/);
+    assert.match(text, /must be delegated via `fusion_delegate` by default/);
+    assert.match(text, /re-evaluate and switch to delegation/);
     assert.match(text, /research 7, plan 2, impl 4, review 3/);
     assert.match(text, /33 min of silence/);
     assert.match(text, /90 min in a single turn/);
