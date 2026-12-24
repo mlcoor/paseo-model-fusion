@@ -1,14 +1,12 @@
-import { execCommand, type AgentToolContext } from "@getpaseo/plugin/server";
+import type { AgentToolContext } from "@getpaseo/plugin/server";
 import {
   assertSessionCleanupSafe,
   cleanWorktreeForForceArchive,
   findWorktreeByDirectory,
   forceRemoveWorktree,
   inspectWorktreeForCleanup,
-  inspectWorktreeForForceCleanup,
   readCommonRepoDir,
   readWorktreeEntries,
-  runGit,
 } from "./cleanup.ts";
 import { deleteFusionRecordAfterCleanup, markCleaned } from "./ticket-state.ts";
 import type { FusionService } from "./fusion.ts";
@@ -57,22 +55,7 @@ function formatDirtyDetail(raw: string, locale: AppLocale): string {
   if (statusMatch !== null) {
     return `Uncommitted or untracked files:\n${statusMatch[1]}`;
   }
-  if (/游离态/.test(withoutPrefix)) {
-    return "Worktree is in detached HEAD state; confirm before cleaning up";
-  }
   return withoutPrefix;
-}
-
-function formatUnmergedDetail(raw: string, locale: AppLocale): string {
-  if (isZhLocale(locale)) return raw;
-  const match = raw.match(/^分支\s+(\S+)\s+尚未合入\s+(\S+)（([\s\S]*)）$/);
-  if (match !== null) {
-    const reason = match[3].trim();
-    return reason.length > 0
-      ? `Branch ${match[1]} is not merged into ${match[2]} (${reason})`
-      : `Branch ${match[1]} is not merged into ${match[2]}`;
-  }
-  return raw;
 }
 
 function isAgentBusy(agent: {
@@ -193,10 +176,8 @@ function worktreeWorkspaceId(ticket: TicketRecord): string | undefined {
 export async function inspectBranchOnly(
   ticket: TicketRecord,
   baseBranch: string,
-  force = false,
-  locale: AppLocale = "zh-CN",
+  locale: AppLocale,
 ): Promise<BranchOnlyTarget | SkipTarget> {
-  void force;
   if (!ticket.cleanupPending) {
     return {
       kind: "skip",
@@ -234,14 +215,7 @@ export async function inspectBranchOnly(
       commonRepoDir,
     };
   } catch (error) {
-    const message = errorMessage(error);
-    if (/尚未合入|未合入/.test(message)) {
-      return { kind: "skip", reason: "unmerged", detail: formatUnmergedDetail(message, locale) };
-    }
-    if (/工作区不干净|未提交|未跟踪|游离态/.test(message)) {
-      return { kind: "skip", reason: "dirty_worktree", detail: formatDirtyDetail(message, locale) };
-    }
-    return { kind: "skip", reason: "unknown_target", detail: message };
+    return { kind: "skip", reason: "unknown_target", detail: errorMessage(error) };
   }
 }
 
@@ -278,12 +252,10 @@ async function inspectTarget(
   }
   const targetBaseBranch = context.baseBranch ?? ticket.baseBranch ?? "";
   if (context.directory === undefined) {
-    return inspectBranchOnly(ticket, targetBaseBranch, force, locale);
+    return inspectBranchOnly(ticket, targetBaseBranch, locale);
   }
   try {
-    const inspection = force
-      ? await inspectWorktreeForForceCleanup(context.directory, ticket.branchName)
-      : await inspectWorktreeForCleanup(context.directory);
+    const inspection = await inspectWorktreeForCleanup(context.directory, force);
     if (ticket.branchName && ticket.branchName !== inspection.branch) {
       return {
         kind: "skip",
@@ -309,12 +281,15 @@ async function inspectTarget(
   } catch (error) {
     const message = errorMessage(error);
     if (/ENOENT|no such file|not exist|不存在/i.test(message)) {
-      return inspectBranchOnly(ticket, targetBaseBranch, force, locale);
+      return inspectBranchOnly(ticket, targetBaseBranch, locale);
     }
-    if (/尚未合入|未合入/.test(message)) {
-      return { kind: "skip", reason: "unmerged", detail: formatUnmergedDetail(message, locale) };
+    if (/游离态/.test(message)) {
+      return { kind: "skip", reason: "unknown_target", detail: text(locale, message, "Worktree has a detached HEAD") };
     }
-    if (/工作区不干净|未提交|未跟踪|游离态/.test(message)) {
+    if (/已锁定/.test(message)) {
+      return { kind: "skip", reason: "resource_busy", detail: text(locale, message, "Worktree is locked") };
+    }
+    if (message.startsWith("工作区不干净")) {
       return { kind: "skip", reason: "dirty_worktree", detail: formatDirtyDetail(message, locale) };
     }
     return { kind: "skip", reason: "unknown_target", detail: message };
@@ -403,8 +378,8 @@ function hasSharedSessions(ticket: TicketRecord): boolean {
 export async function buildCleanupPreview(
   deps: ManualCleanupDependencies,
   ticket: TicketRecord,
-  force = false,
-  locale: AppLocale = "zh-CN",
+  force: boolean,
+  locale: AppLocale,
 ): Promise<CleanupTicketPreview> {
   const context = await loadActiveContext(deps, ticket, locale);
   const mode = ticketMode(ticket);
@@ -505,29 +480,12 @@ async function remainingResources(
       const exists = await workspaceStillExists(deps.paseo, workspaceId);
       if (exists) remaining.push(text(locale, `工作区 ${workspaceId}`, `Workspace ${workspaceId}`));
     }
-    if (ticket.branchName !== undefined && ticket.cleanupRepoDir !== undefined) {
-      if (await branchExists(ticket.cleanupRepoDir, ticket.branchName)) {
-        remaining.push(text(locale, `分支 ${ticket.branchName}`, `Branch ${ticket.branchName}`));
-      }
-    }
   }
   if (deps.fusionService !== undefined) {
     const record = await deps.fusionService.getTicket(ticket.ticketId);
     if (record !== undefined) remaining.push(text(locale, "协作记录", "Collaboration record"));
   }
   return remaining;
-}
-
-async function branchExists(repoDir: string, branch: string): Promise<boolean> {
-  const result = await runGit(execCommand, [
-    "-C",
-    repoDir,
-    "show-ref",
-    "--verify",
-    "--quiet",
-    `refs/heads/${branch}`,
-  ]);
-  return result.ok;
 }
 
 async function finishTicket(
@@ -652,13 +610,16 @@ async function archiveWorkspace(
       warnings,
     };
   }
+  if ((refreshed.workspaceDirectory ?? handle.directory) !== inspected.directory) {
+    throw new Error(text(locale, "预检后工作区目录已变更，已停止清理", "Workspace directory changed after inspection"));
+  }
   // 宿主归档可能拒绝脏 worktree；强制模式下先清理独立 worktree 改动再归档。
   if (force && inspected.dirty) {
-    await cleanWorktreeForForceArchive(inspected.commonRepoDir, inspected.directory);
+    await cleanWorktreeForForceArchive(inspected.commonRepoDir, inspected.directory, inspected.branch);
   }
   let archiveResult = await handle.archive();
   if (archiveResult.error && force) {
-    await forceRemoveWorktree(inspected.commonRepoDir, inspected.directory);
+    await forceRemoveWorktree(inspected.commonRepoDir, inspected.directory, inspected.branch);
     archiveResult = await handle.archive();
   }
   if (archiveResult.error) {
@@ -677,7 +638,7 @@ async function archiveWorkspace(
   }
   let entries = await readWorktreeEntries(inspected.commonRepoDir);
   if (findWorktreeByDirectory(entries, inspected.directory) !== undefined && force) {
-    await forceRemoveWorktree(inspected.commonRepoDir, inspected.directory);
+    await forceRemoveWorktree(inspected.commonRepoDir, inspected.directory, inspected.branch);
     entries = await readWorktreeEntries(inspected.commonRepoDir);
   }
   if (findWorktreeByDirectory(entries, inspected.directory) !== undefined) {
@@ -767,7 +728,9 @@ async function runOne(
       skipReason: "resource_busy",
       skipDetail: text(locale, "清理尚未完成", "Cleanup incomplete"),
       remaining: ticket.cleanupPending?.remaining ?? [
-        preview.branch ?? text(locale, "会话与协作记录", "Sessions and collaboration record"),
+        preview.workspaceId && preview.mode === "worktree"
+          ? text(locale, `工作区 ${preview.workspaceId}`, `Workspace ${preview.workspaceId}`)
+          : text(locale, "会话与协作记录", "Sessions and collaboration record"),
       ],
       warnings: [],
     };

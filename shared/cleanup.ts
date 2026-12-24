@@ -16,7 +16,6 @@ export type CleanupSkipReason = (typeof CLEANUP_SKIP_REASONS)[number];
 
 export const FORCEABLE_CLEANUP_SKIP_REASONS = [
   "dirty_worktree",
-  "unmerged",
 ] as const satisfies readonly CleanupSkipReason[];
 
 export type ForceableCleanupSkipReason = (typeof FORCEABLE_CLEANUP_SKIP_REASONS)[number];
@@ -24,7 +23,7 @@ export type ForceableCleanupSkipReason = (typeof FORCEABLE_CLEANUP_SKIP_REASONS)
 export function isForceableCleanupSkipReason(
   reason: CleanupSkipReason | null | undefined,
 ): reason is ForceableCleanupSkipReason {
-  return reason === "dirty_worktree" || reason === "unmerged";
+  return reason === "dirty_worktree";
 }
 
 export const CLEANUP_SKIP_LABELS: Readonly<Record<CleanupSkipReason, string>> = {

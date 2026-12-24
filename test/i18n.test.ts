@@ -85,7 +85,7 @@ describe("locale resolution and translation catalog", () => {
       assert.notEqual(cleanupSkipLabel(reason, "en"), cleanupSkipLabel(reason, "zh-CN"));
     }
     assert.equal(isForceableCleanupSkipReason("dirty_worktree"), true);
-    assert.equal(isForceableCleanupSkipReason("unmerged"), true);
+    assert.equal(isForceableCleanupSkipReason("unmerged"), false);
     assert.equal(isForceableCleanupSkipReason("running"), false);
     assert.equal(isForceableCleanupSkipReason("waiting_permission"), false);
     assert.equal(isForceableCleanupSkipReason("resource_busy"), false);

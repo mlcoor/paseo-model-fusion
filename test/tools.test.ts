@@ -326,16 +326,22 @@ describe("createRouterTools integration", () => {
     assert.equal(statusList.summary[0].latestSession.agentId, "agent-impl");
     assert.equal(statusList.summary[0].latestSession.lastFailureMessage, "previous flaky test");
 
+    await git(worktreeDir, ["switch", "-c", "other"]);
+    const mismatch = await cleanupTool.execute({ ticketId: "T-mixed", dryRun: false }, context);
+    assert.match(mismatch.text ?? "", /当前分支与工单记录不符/);
+    assert.deepEqual(archivedAgents, []);
+    await git(worktreeDir, ["switch", "feat-mixed"]);
     const dryRunRes = JSON.parse(
-      (await cleanupTool.execute({ ticketId: "T-mixed", targetBranch: "main", dryRun: true }, context)).text ?? "",
+      (await cleanupTool.execute({ ticketId: "T-mixed", dryRun: true }, context)).text ?? "",
     );
     assert.deepEqual(dryRunRes.sharedSessionIds, ["agent-research"]);
     assert.deepEqual(archivedAgents, []);
 
     const cleanRes = JSON.parse(
-      (await cleanupTool.execute({ ticketId: "T-mixed", targetBranch: "main", dryRun: false }, context)).text ?? "",
+      (await cleanupTool.execute({ ticketId: "T-mixed", dryRun: false }, context)).text ?? "",
     );
-    assert.equal(cleanRes.branchDeleted, true);
+    assert.equal(cleanRes.branch, "feat-mixed");
+    assert.equal(await git(repoDir, ["branch", "--list", "feat-mixed"]), "feat-mixed");
     assert.equal(cleanRes.collaborationDeleted, true);
     assert.deepEqual(archivedAgents, ["agent-research"]);
     assert.equal((await stateStore.getTicket("T-mixed"))?.status, "completed");

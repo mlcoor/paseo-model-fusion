@@ -60,14 +60,21 @@ describe("profileKey", () => {
     );
   });
 
+  it("模型名中的分隔符不会让可用候选被错误去重", () => {
+    const primary = { provider: "pi", model: "a::b", modeId: "c" };
+    const fallback = { provider: "pi", model: "a", modeId: "b::c" };
+    assert.equal(selectNextFallback([primary, fallback], primary, []), fallback);
+    assert.notEqual(profileKey(primary), profileKey({ ...primary, model: "a%3A%3Ab" }));
+  });
+
   it("normalizes optional mode and thinking fields", () => {
     assert.equal(
       profileKey({ provider: "pi", model: "m" }),
-      "pi::m::::::{}",
+      profileKey({ provider: "pi", model: "m", modeId: "", thinkingOptionId: "" }),
     );
-    assert.equal(
+    assert.notEqual(
       profileKey({ provider: "pi", model: "m", modeId: "full", thinkingOptionId: "high" }),
-      "pi::m::full::high::{}",
+      profileKey({ provider: "pi", model: "m", modeId: "full", thinkingOptionId: "low" }),
     );
     assert.notEqual(
       profileKey({ provider: "pi", model: "m", modeId: "a" }),
@@ -204,6 +211,9 @@ describe("isQuotaOrUnavailableError", () => {
       "503 upstream error",
       "INSUFFICIENT_QUOTA",
       "CREDIT_EXHAUSTED",
+      "RESOURCE_EXHAUSTED",
+      "too many requests",
+      "rate_limit_exceeded",
     ];
     for (const message of positives) {
       assert.equal(isQuotaOrUnavailableError(message), true, message);
@@ -218,6 +228,10 @@ describe("isQuotaOrUnavailableError", () => {
       "process terminated by SIGTERM",
       "unexpected EOF",
       "socket hang up",
+      "insufficient permissions",
+      "retry budget exhausted",
+      "job 14290 failed",
+      "port 5031 refused",
       "context window exceeded",
       "invalid model id",
     ];

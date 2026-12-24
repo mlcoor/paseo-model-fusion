@@ -437,12 +437,12 @@ test("fusion_steer enforces guidance off unless manual: true and returns error o
   assert.equal((await failing.stateStore.getTicket("T"))?.status, "open");
 });
 
-test("fusion_cleanup omits targetBranch for shared tickets and requires it for worktree tickets", async (t) => {
+test("fusion_cleanup 无需目标分支，独立工作区仍需通过 Git 检查", async (t) => {
   const { cleanupTool, stateStore, leadContext } = await setupTools(t);
   await stateStore.deleteActiveRun("child");
-  const missingBranch = await cleanupTool.execute({ ticketId: "T", dryRun: true }, leadContext);
-  assert.equal(missingBranch.isError, true);
-  assert.match(missingBranch.text ?? "", /targetBranch/);
+  const invalidWorkspace = await cleanupTool.execute({ ticketId: "T", dryRun: true }, leadContext);
+  assert.equal(invalidWorkspace.isError, true);
+  assert.match(invalidWorkspace.text ?? "", /解析公共 git 目录失败/);
 
   await stateStore.upsertTicket({
     ticketId: "T-shared",

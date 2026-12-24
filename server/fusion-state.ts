@@ -1,6 +1,8 @@
-import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, unlink } from "node:fs/promises";
+import { dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createStateFile } from "./state-file.ts";
 import { z } from "zod";
 import { ROUTER_ROLES } from "../shared/settings.ts";
 
@@ -205,12 +207,6 @@ export interface FileFusionStateStoreOptions {
   lockTimeoutMs?: number;
 }
 
-interface LockFilePayload {
-  pid: number;
-  nonce: string;
-  acquiredAt: string;
-}
-
 function emptyState(): FusionState {
   return {
     version: FUSION_STATE_VERSION,
@@ -219,167 +215,67 @@ function emptyState(): FusionState {
   };
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export function deriveFusionScopeId(workspaceId: string | undefined): string {
+  return workspaceId ?? "no-workspace";
 }
 
-function formatValidationIssues(
-  issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string }>,
-): string {
-  return issues
-    .map((issue) => {
-      const path =
-        issue.path.length > 0
-          ? issue.path.map((segment) => String(segment)).join(".")
-          : "(root)";
-      return `${path}：${issue.message}`;
-    })
-    .join("；");
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function parseLockPayload(raw: string): LockFilePayload | undefined {
+async function lockOwner(path: string): Promise<{ nonce?: string; pid?: number; acquiredAt?: string }> {
   try {
-    const parsed = JSON.parse(raw) as Partial<LockFilePayload>;
-    if (
-      typeof parsed.pid !== "number" ||
-      typeof parsed.nonce !== "string" ||
-      typeof parsed.acquiredAt !== "string"
-    ) {
-      return undefined;
-    }
-    return { pid: parsed.pid, nonce: parsed.nonce, acquiredAt: parsed.acquiredAt };
-  } catch {
-    return undefined;
+    return JSON.parse(await readFile(path, "utf8")) ?? {};
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
 }
 
-export function deriveFusionScopeId(workspaceId: string | undefined): string {
-  return workspaceId ?? "no-workspace";
+async function tryLock(path: string, nonce: string): Promise<boolean> {
+  const handle = await open(path, "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+    return undefined;
+  });
+  if (!handle) return false;
+  const payload = { pid: process.pid, nonce, acquiredAt: new Date().toISOString() };
+  try {
+    await handle.writeFile(`${JSON.stringify(payload)}\n`);
+  } catch (error) {
+    await unlink(path).catch(() => undefined);
+    throw error;
+  } finally {
+    await handle.close();
+  }
+  return true;
+}
+
+async function acquireLock(path: string, timeout: number) {
+  await mkdir(dirname(path), { recursive: true });
+  const deadline = performance.now() + timeout;
+  const nonce = randomUUID();
+  while (!(await tryLock(path, nonce))) {
+    if (performance.now() >= deadline) {
+      const owner = await lockOwner(path);
+      throw new Error(`协作状态文件被其他写者占用：${path}（PID ${owner.pid ?? "未知"}，获取时间 ${owner.acquiredAt ?? "未知"}）；请确认无并发写者后人工清理该锁文件`);
+    }
+    await sleep(10);
+  }
+  return async () => {
+    if ((await lockOwner(path)).nonce === nonce) await unlink(path);
+  };
 }
 
 export function createFileFusionStateStore(
   filePath: string,
   options: FileFusionStateStoreOptions = {},
 ): FusionStateStore {
-  const lockPath = `${filePath}.lock`;
-  const lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
-  let queue: Promise<void> = Promise.resolve();
-
-  const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
-    const next = queue.then(operation, operation);
-    queue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
-  };
-
-  const acquireLock = async (): Promise<() => Promise<void>> => {
-    await mkdir(dirname(filePath), { recursive: true });
-    const deadline = Date.now() + lockTimeoutMs;
-    const nonce = randomUUID();
-    for (;;) {
-      try {
-        const handle = await open(lockPath, "wx");
-        try {
-          const payload: LockFilePayload = {
-            pid: process.pid,
-            nonce,
-            acquiredAt: new Date().toISOString(),
-          };
-          await handle.writeFile(`${JSON.stringify(payload)}\n`, "utf8");
-        } finally {
-          await handle.close();
-        }
-        return async () => {
-          try {
-            const raw = await readFile(lockPath, "utf8");
-            const payload = parseLockPayload(raw);
-            if (payload?.nonce !== nonce) return;
-            await unlink(lockPath);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          }
-        };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `协作状态文件被其他写者占用：${lockPath}；请确认无并发写者后人工清理该锁文件`,
-          );
-        }
-        await sleep(10);
-      }
-    }
-  };
-
-  const withLock = async <T>(operation: () => Promise<T>): Promise<T> => {
-    const release = await acquireLock();
-    try {
-      return await operation();
-    } finally {
-      await release();
-    }
-  };
-
-  const readState = async (): Promise<FusionState> => {
-    let raw: string;
-    try {
-      raw = await readFile(filePath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
-      throw error;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (error) {
-      throw new Error(`协作状态文件 JSON 解析失败：${filePath}：${errorMessage(error)}`);
-    }
-    const result = fusionStateSchema.safeParse(parsed);
-    if (!result.success) {
-      throw new Error(
-        `协作状态文件校验失败：${filePath}：${formatValidationIssues(result.error.issues)}`,
-      );
-    }
-    return result.data;
-  };
-
-  const writeState = async (state: FusionState): Promise<void> => {
-    const validated = fusionStateSchema.parse(state);
-    await mkdir(dirname(filePath), { recursive: true });
-    const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(tempPath, `${JSON.stringify(validated, null, 2)}\n`, "utf8");
-      await rename(tempPath, filePath);
-    } catch (error) {
-      await unlink(tempPath).catch(() => undefined);
-      throw error;
-    }
-  };
-
-  const run = <T>(operation: () => Promise<T>): Promise<T> =>
-    enqueue(() => withLock(operation));
-
-  const update = <T>(mutator: (state: FusionState) => T | Promise<T>): Promise<T> =>
-    run(async () => {
-      const state = await readState();
-      const result = await mutator(state);
-      state.updatedAt = new Date().toISOString();
-      await writeState(state);
-      return result;
-    });
-
+  const timeout = options.lockTimeoutMs ?? 5_000;
+  if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError("锁等待时间必须是非负有限数");
+  const { load, save, update, close } = createStateFile<FusionState>({
+    filePath, label: "协作状态文件", schema: fusionStateSchema, emptyState,
+    acquireLock: () => acquireLock(`${filePath}.lock`, timeout),
+  });
   return {
-    load: () => run(readState),
-    save: (state) => run(() => writeState(state)),
-    update,
-    getTicket: (ticketId) => run(async () => (await readState()).tickets[ticketId]),
-    listTickets: () => run(async () => Object.values((await readState()).tickets)),
+    load, save, update, close,
+    getTicket: async (ticketId) => (await load()).tickets[ticketId],
+    listTickets: async () => Object.values((await load()).tickets),
     upsertTicket: (ticket) =>
       update((state) => {
         state.tickets[ticket.ticketId] = ticket;
@@ -389,8 +285,5 @@ export function createFileFusionStateStore(
         if (state.tickets[ticketId] === undefined) return;
         delete state.tickets[ticketId];
       }),
-    close: async () => {
-      await queue;
-    },
   };
 }

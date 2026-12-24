@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -33,6 +33,27 @@ function makeRun(ticketId: string, agentId: string): ActiveRun {
 }
 
 describe("createFileStateStore", () => {
+  it("写入校验失败保留原文件，后续写入仍可完成", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "fusion-invalid-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, "state.json");
+    const store = createFileStateStore(file);
+    await store.upsertTicket(makeTicket("T"));
+    if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o077, 0);
+    const original = await readFile(file, "utf8");
+    await assert.rejects(store.update(async (state) => {
+      assert.deepEqual(await readdir(dir), ["state.json"]);
+      state.tickets.T.reviewRounds = -1;
+    }), /tickets.T.reviewRounds/);
+    assert.equal(await readFile(file, "utf8"), original);
+    await store.upsertTicket(makeTicket("next"));
+    assert.equal((await store.listTickets()).length, 2);
+    const snapshot = await store.load();
+    await assert.rejects(store.save({ ...snapshot, updatedAt: "" }), /updatedAt/);
+    assert.deepEqual(await store.load(), snapshot);
+    assert.deepEqual(await readdir(dir), ["state.json"]);
+  });
+
   it("returns an empty v1 state when the state file is missing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {

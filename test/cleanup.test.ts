@@ -6,8 +6,7 @@ import { describe, it } from "node:test";
 import { execCommand } from "@getpaseo/plugin/server";
 import {
   assertSessionCleanupSafe,
-  assertBranchMerged,
-  deleteMergedBranch,
+  cleanWorktreeForForceArchive,
   findWorktreeByDirectory,
   inspectWorktreeForCleanup,
   parseWorktreeListPorcelain,
@@ -73,7 +72,7 @@ describe("parseWorktreeListPorcelain", () => {
 });
 
 describe("cleanup git checks with real repositories", () => {
-  it("blocks an unmerged branch and refuses to delete it with -d", async () => {
+  it("未合入分支允许归档，原提交仍可通过分支访问", async () => {
     const root = await mkdtemp(join(tmpdir(), "paseo-router-cleanup-"));
     try {
       const repoDir = await createRepo(root);
@@ -83,20 +82,11 @@ describe("cleanup git checks with real repositories", () => {
       await git(["add", "extra.txt"], worktreeDir);
       await git(["commit", "-m", "extra"], worktreeDir);
 
-      await assert.rejects(
-        () => assertBranchMerged(worktreeDir, "feature/unmerged", "main"),
-        /尚未合入 main/,
-      );
-      await assert.rejects(
-        () => inspectWorktreeForCleanup(worktreeDir, "main"),
-        /尚未合入 main/,
-      );
-
+      const head = await git(["rev-parse", "HEAD"], worktreeDir);
+      const inspection = await inspectWorktreeForCleanup(worktreeDir);
+      assert.equal(inspection.branch, "feature/unmerged");
       await git(["worktree", "remove", worktreeDir], repoDir);
-      const result = await deleteMergedBranch(repoDir, "feature/unmerged");
-      assert.equal(result.deleted, false);
-      assert.match(result.warning ?? "", /未删除/);
-      assert.match(await git(["branch", "--list", "feature/unmerged"], repoDir), /feature\/unmerged/);
+      assert.equal(await git(["rev-parse", "feature/unmerged"], repoDir), head);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -111,14 +101,14 @@ describe("cleanup git checks with real repositories", () => {
 
       await writeFile(join(worktreeDir, "untracked.txt"), "x\n");
       await assert.rejects(
-        () => inspectWorktreeForCleanup(worktreeDir, "main"),
+        () => inspectWorktreeForCleanup(worktreeDir),
         /工作区不干净[\s\S]*untracked\.txt/,
       );
 
       await rm(join(worktreeDir, "untracked.txt"));
       await writeFile(join(worktreeDir, "README.md"), "changed\n");
       await assert.rejects(
-        () => inspectWorktreeForCleanup(worktreeDir, "main"),
+        () => inspectWorktreeForCleanup(worktreeDir),
         /工作区不干净[\s\S]*README\.md/,
       );
     } finally {
@@ -126,14 +116,14 @@ describe("cleanup git checks with real repositories", () => {
     }
   });
 
-  it("passes a merged clean worktree in dry-run checks and deletes its branch afterwards", async () => {
+  it("干净工作区通过预检，归档后保留分支", async () => {
     const root = await mkdtemp(join(tmpdir(), "paseo-router-cleanup-"));
     try {
       const repoDir = await createRepo(root);
       const worktreeDir = join(root, "wt-clean");
       await git(["worktree", "add", "-b", "feature/clean", worktreeDir], repoDir);
 
-      const inspection = await inspectWorktreeForCleanup(worktreeDir, "main");
+      const inspection = await inspectWorktreeForCleanup(worktreeDir);
       assert.equal(inspection.branch, "feature/clean");
       assert.equal(inspection.status, "");
 
@@ -145,12 +135,30 @@ describe("cleanup git checks with real repositories", () => {
       const entriesAfter = await readWorktreeEntries(inspection.commonRepoDir);
       assert.equal(findWorktreeByDirectory(entriesAfter, worktreeDir), undefined);
 
-      const result = await deleteMergedBranch(inspection.commonRepoDir, inspection.branch);
-      assert.equal(result.deleted, true);
-      assert.equal(await git(["branch", "--list", "feature/clean"], repoDir), "");
+      assert.equal(await git(["branch", "--list", "feature/clean"], repoDir), "feature/clean");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("强制清理拒绝主仓库子目录和锁定的工作区，保留用户文件", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "fusion-guard-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const repo = await createRepo(root);
+    const subdir = join(repo, "subdir");
+    await mkdir(subdir);
+    await writeFile(join(subdir, "keep"), "user data");
+    await assert.rejects(cleanWorktreeForForceArchive(repo, subdir, "main"), /有效 worktree/);
+    assert.match(await git(["status", "--short", "-uall"], repo), /subdir\/keep/);
+    const wt = join(root, "带 空格 ");
+    await git(["worktree", "add", "-b", "locked", wt], repo);
+    assert.equal((await inspectWorktreeForCleanup(wt)).branch, "locked");
+    await git(["switch", "-c", "changed"], wt);
+    await writeFile(join(wt, "keep"), "user data");
+    await assert.rejects(cleanWorktreeForForceArchive(repo, wt, "locked"), /切换分支/);
+    assert.match(await git(["status", "--short"], wt), /keep/);
+    await git(["worktree", "lock", wt], repo);
+    await assert.rejects(inspectWorktreeForCleanup(wt, true), /已锁定/);
   });
 
   it("rejects a detached HEAD worktree", async () => {
@@ -160,6 +168,7 @@ describe("cleanup git checks with real repositories", () => {
       const worktreeDir = join(root, "wt-detached");
       await git(["worktree", "add", "--detach", worktreeDir], repoDir);
       await assert.rejects(() => readCurrentBranch(worktreeDir), /游离态/);
+      await assert.rejects(inspectWorktreeForCleanup(worktreeDir, true), /游离态/);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

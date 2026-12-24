@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { deleteMergedBranch, inspectWorktreeForCleanup } from "../server/cleanup.ts";
+import { inspectWorktreeForCleanup } from "../server/cleanup.ts";
 import {
   batchOnlySkip,
   inspectBranchOnly,
@@ -102,7 +102,7 @@ it("失败和挂起仅在批量中跳过", () => {
   assert.equal(batchOnlySkip({ ...ticket(), status: "suspended" }), "single_only");
 });
 
-it("工作区归档后分支占用，重新载入工单仍能校验并清理剩余分支", async (t) => {
+it("兼容旧版删分支失败记录，重试保留已被其他工作区使用的分支", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "fusion-retry-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { repo, git } = initRepo(root);
@@ -110,7 +110,7 @@ it("工作区归档后分支占用，重新载入工单仍能校验并清理剩�
   const blocker = join(root, "blocker");
   git("-C", repo, "worktree", "add", "-q", "-b", "feature", worktree);
   const base = "refs/heads/main";
-  const inspection = await inspectWorktreeForCleanup(worktree, base);
+  const inspection = await inspectWorktreeForCleanup(worktree);
   const file = join(root, "state.json");
   const store = createFileStateStore(file);
   const record = ticket({
@@ -119,16 +119,14 @@ it("工作区归档后分支占用，重新载入工单仍能校验并清理剩�
     baseBranch: base,
   });
   await store.upsertTicket(record);
-  assert.equal((await inspectBranchOnly(record, base)).kind, "skip");
+  assert.equal((await inspectBranchOnly(record, base, "zh-CN")).kind, "skip");
   git("-C", repo, "worktree", "remove", worktree);
   git("-C", repo, "worktree", "add", "-q", blocker, "feature");
-  const failed = await deleteMergedBranch(repo, "feature");
-  assert.equal(failed.deleted, false);
   const progress = {
     ticketId: record.ticketId,
     removed: false,
     skipReason: "resource_busy" as const,
-    skipDetail: failed.warning ?? null,
+    skipDetail: "分支占用",
     remaining: ["分支 feature"],
     warnings: [],
   };
@@ -137,18 +135,17 @@ it("工作区归档后分支占用，重新载入工单仍能校验并清理剩�
   const loaded = await reopened.getTicket(record.ticketId);
   assert.ok(loaded);
   assert.deepEqual(loaded.cleanupPending, progress);
-  assert.equal((await inspectBranchOnly(loaded, "feature")).kind, "skip");
-  git("-C", repo, "worktree", "remove", blocker);
+  assert.equal((await inspectBranchOnly(loaded, "feature", "zh-CN")).kind, "skip");
   await writeFile(join(repo, "user-file"), "keep");
-  const target = await inspectBranchOnly(loaded, base);
+  const target = await inspectBranchOnly(loaded, base, "zh-CN");
   assert.equal(target.kind, "branch-only");
-  assert.equal((await deleteMergedBranch(target.commonRepoDir, target.branch)).deleted, true);
+  assert.equal(target.branch, "feature");
   await markCleaned(reopened, record.ticketId);
   await saveCleanupProgress(reopened, { ...progress, removed: true, remaining: [] });
   const done = await reopened.getTicket(record.ticketId);
   assert.ok(done?.cleanedAt);
   assert.equal(done.cleanupPending, undefined);
-  assert.equal(git("-C", repo, "branch", "--list", "feature"), "");
+  assert.equal(git("-C", repo, "branch", "--list", "feature").trim().replace(/^\+ /, ""), "feature");
   assert.match(git("-C", repo, "status", "--short"), /user-file/);
 });
 
@@ -208,12 +205,12 @@ describe("single-ticket force cleanup", () => {
     assert.equal(forced.removed, true);
     assert.equal(harness.isArchived(), true);
     assert.equal(existsSync(worktree), false);
-    assert.equal(git("-C", repo, "branch", "--list", "dirty-branch"), "");
+    assert.equal(git("-C", repo, "branch", "--list", "dirty-branch").trim().replace(/^\+ /, ""), "dirty-branch");
     assert.equal(existsSync(join(repo, "keep-in-main.txt")), true);
     assert.ok((await store.getTicket("dirty-ticket"))?.cleanedAt);
   });
 
-  it("blocks unmerged branch in safe mode and force-deletes worktree and branch with force: true", async (t) => {
+  it("批量安全清理保留未合入分支及其提交", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "fusion-force-unmerged-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     const { repo, git } = initRepo(root);
@@ -240,31 +237,15 @@ describe("single-ticket force cleanup", () => {
       worktreeDir: worktree,
     });
 
-    const safeEn = await runManualCleanup(harness.deps, {
-      leadAgentId: "lead",
-      ticketId: "unmerged-ticket",
-      locale: "en",
-    });
-    assert.equal(safeEn.removed, false);
-    assert.equal(safeEn.skipReason, "unmerged");
-    assert.match(safeEn.skipDetail ?? "", /not merged into refs\/heads\/main/);
-
+    const head = git("-C", worktree, "rev-parse", "HEAD");
     const batch = await runManualCleanupBatch(harness.deps, {
       leadAgentId: "lead",
       ticketIds: ["unmerged-ticket"],
       locale: "en",
     });
-    assert.equal(batch.results[0]?.removed, false);
-    assert.equal(batch.results[0]?.skipReason, "unmerged");
-
-    const forced = await runManualCleanup(harness.deps, {
-      leadAgentId: "lead",
-      ticketId: "unmerged-ticket",
-      force: true,
-    });
-    assert.equal(forced.removed, true);
+    assert.equal(batch.results[0]?.removed, true);
     assert.equal(existsSync(worktree), false);
-    assert.equal(git("-C", repo, "branch", "--list", "unmerged-branch"), "");
+    assert.equal(git("-C", repo, "rev-parse", "unmerged-branch"), head);
   });
 
   it("handles host archive failure or leftover directory when force: true", async (t) => {
@@ -327,7 +308,7 @@ describe("single-ticket force cleanup", () => {
     });
     assert.equal(result2.removed, true);
     assert.equal(existsSync(wtLeftover), false);
-    assert.equal(git("-C", repo, "branch", "--list", "branch-leftover"), "");
+    assert.equal(git("-C", repo, "branch", "--list", "branch-leftover").trim().replace(/^\+ /, ""), "branch-leftover");
   });
 
   it("still refuses main repo root, base branch, and active runs under force: true", async (t) => {

@@ -146,7 +146,7 @@ export function buildOrchestratorInstructions(settings: RouterSettings): string 
     `- **工具与并发**：可用工具为 ${leadToolNamesText()}；单主控并发上限：${concurrencyLimitsText(settings)}。用 ${ROUTER_TOOL_NAMES.delegate} 创建新子会话，用 ${ROUTER_TOOL_NAMES.steer}({ agentId, text }) 向已有子会话续接、追问、纠偏或答复请示（空闲时自动唤起，运行中默认 \`queue\`、可选 \`mode: "steer"\`，有待决请示时自动结清）。新派还是继续原会话由主控结合上下文自行判断。显式切换模型前先问用户，并在 ${ROUTER_TOOL_NAMES.delegate} 传 approvedUpgrade: true 与 targetModel / targetProvider。`,
     `- **异步协作**：并行子任务一次派发后简报 \`ticketId\`、角色与 \`agentId\` 并等待完成回调，避免无意义轮询；搭档仅与主控通信，遇阻塞通过 \`fusion_ask_lead\` 请示。`,
     `- **看门狗与恢复**：${watchdogStatusText(settings)}收到告警或会话中断时，用 ${ROUTER_TOOL_NAMES.status} / get_agent_activity 确认进展，由主控自行决定继续等待、经 ${ROUTER_TOOL_NAMES.steer} 续接纠偏、放行权限、终止后经 ${ROUTER_TOOL_NAMES.delegate} 新派或交用户处理。`,
-    `- **分支与清理**：本地分支写 \`refs/heads/<branch>\`，远端分支写 \`origin/<branch>\`；验收与合并无需先清理资源，仅在用户明确要求时调用 ${ROUTER_TOOL_NAMES.cleanup}（共享工作区无需 \`targetBranch\`，独立 worktree 需提供 \`targetBranch\`）。不修改 ~/.paseo/config.json。`,
+    `- **分支与清理**：本地分支写 \`refs/heads/<branch>\`，远端分支写 \`origin/<branch>\`；验收与合并无需先清理资源，仅在用户明确要求时调用 ${ROUTER_TOOL_NAMES.cleanup}（共享工作区只归档本票会话，独立 worktree 归档后保留分支）。不修改 ~/.paseo/config.json。`,
     ...(fallbackHint !== undefined ? [`- **备用模型**：${fallbackHint}`] : []),
     `- **回报长度**：子会话最终回报建议控制在 ${formatReportLimitText()}；自动转发超过上限会截断，需要完整内容时可调用 get_agent_activity 查看。`,
   ].join("\n\n");

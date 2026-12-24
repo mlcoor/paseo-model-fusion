@@ -44,8 +44,9 @@ function stableSerialize(value: unknown): string {
 }
 
 export function profileKey(profile: RoleProfile): string {
-  const features = stableSerialize(profile.features ?? {});
-  return `${profile.provider}::${profile.model}::${profile.modeId ?? ""}::${profile.thinkingOptionId ?? ""}::${features}`;
+  return stableSerialize([
+    profile.provider, profile.model, profile.modeId ?? "", profile.thinkingOptionId ?? "", profile.features ?? {},
+  ]);
 }
 
 export function buildRoleCandidates(
@@ -80,11 +81,11 @@ const NON_QUOTA_ERROR_PATTERN =
   /upstream stream closed|\baborted\b|sigterm|unexpected eof/i;
 
 const QUOTA_OR_UNAVAILABLE_PATTERN =
-  /quota|rate[\s_-]*limit|429|exhausted|out of credits|insufficient|credit|billing|provider unavailable|service unavailable|503/i;
+  /\b(?:quota|rate\s*limit(?:ed|ing)?s?|credits?|billing|insufficient (?:funds|balance)|(?:provider|service) unavailable|resource exhausted|too many requests|429|503)\b/i;
 
 export function isQuotaOrUnavailableError(message: string): boolean {
   if (NON_QUOTA_ERROR_PATTERN.test(message)) return false;
-  return QUOTA_OR_UNAVAILABLE_PATTERN.test(message);
+  return QUOTA_OR_UNAVAILABLE_PATTERN.test(message.replace(/[_-]+/g, " "));
 }
 
 const CONTEXT_WINDOW_ERROR_PATTERN =

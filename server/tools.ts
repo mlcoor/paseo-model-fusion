@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   assertSessionCleanupSafe,
+  findWorktreeByDirectory,
+  readWorktreeEntries,
   inspectWorktreeForCleanup,
 } from "./cleanup.ts";
 import { deleteFusionRecordAfterCleanup, markCleaned } from "./ticket-state.ts";
@@ -287,7 +289,7 @@ async function completeFusionOnlyCleanup(input: {
         workspaceId: input.ticket.workspaceId ?? "(cleaned)",
         branch: input.ticket.branchName ?? "(unknown)",
         directory: "(cleaned)",
-            dryRun: true,
+        dryRun: true,
         checks: {
           ticketExists: true,
           workspaceIdPresent: false,
@@ -1039,6 +1041,12 @@ export function createRouterTools(
             context,
           );
           const inspection = await inspectWorktreeForCleanup(directory);
+          if (ticket.branchName && ticket.branchName !== inspection.branch) {
+            throw new Error("当前分支与工单记录不符");
+          }
+          if (ticket.baseBranch === inspection.branch || ticket.baseBranch === `refs/heads/${inspection.branch}`) {
+            throw new Error("不能清理基线分支");
+          }
           const checks = {
             ticketExists: true,
             workspaceIdPresent: true,
@@ -1068,6 +1076,10 @@ export function createRouterTools(
           const archiveResult = await context.paseo.workspaces.ref(workspaceId).archive();
           if (archiveResult.error) {
             throw new Error(`归档工作区 ${workspaceId} 失败：${archiveResult.error}`);
+          }
+          const entries = await readWorktreeEntries(inspection.commonRepoDir);
+          if (findWorktreeByDirectory(entries, directory)) {
+            throw new Error(`归档后目录仍存在于 worktree 列表：${directory}`);
           }
           const warnings: string[] = [];
           const cleanedTicket = await markCleaned(deps.stateStore, input.ticketId);
