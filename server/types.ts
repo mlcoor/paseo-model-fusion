@@ -46,7 +46,6 @@ export interface TicketRecord {
   sessions: Record<string, TicketSession>;
   parentAgentId?: string;
   workspaceId?: string;
-  reviewRounds: number;
   baseBranch?: string;
   branchName?: string;
   cleanupPending?: CleanupResult;
@@ -104,14 +103,14 @@ const ticketSessionSchema = z.strictObject({
   triedProfiles: z.array(roleProfileSchema).optional(),
 });
 
-const ticketRecordSchema = z.strictObject({
+// 兼容忽略历史状态文件中已移除的 reviewRounds 字段。
+const ticketRecordSchema = z.object({
   ticketId: z.string().min(1),
   title: z.string(),
   status: z.enum(TICKET_STATUSES),
   sessions: z.record(z.string(), ticketSessionSchema),
   parentAgentId: z.string().min(1).optional(),
   workspaceId: z.string().min(1).optional(),
-  reviewRounds: z.number().int().min(0),
   baseBranch: z.string().min(1).optional(),
   branchName: z.string().min(1).optional(),
   cleanupPending: cleanupResultSchema.optional(),

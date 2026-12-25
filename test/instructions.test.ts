@@ -159,7 +159,10 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /\*\*委派原则\*\*/);
     assert.match(text, /\*\*任务粒度与分批\*\*/);
     assert.match(text, /单批目标 20–45 分钟/);
-    assert.match(text, /先派只读 `plan` 定稿，再派 `impl` 按图施工/);
+    assert.match(text, /先派只读 `plan` 定稿结构化实施契约，再派 `impl` 按图施工/);
+    assert.match(text, /允许并鼓励即刻提交批次 commit/);
+    assert.match(text, /同一个实现只做一次审查/);
+    assert.match(text, /设计级缺陷/);
     assert.match(text, /复用同仓库 worktree 的 `workspaceId`/);
     assert.match(text, /reviewScope: "checkpoint"/);
     assert.match(text, /`checkpoint`（≤400 字，单批最多 1 个）/);
@@ -194,7 +197,10 @@ describe("buildOrchestratorInstructions", () => {
     assert.match(text, /\*\*Delegation policy\*\*/);
     assert.match(text, /\*\*Batch sizing & handoff\*\*/);
     assert.match(text, /targeting 20–45 min/);
-    assert.match(text, /dispatch a read-only `plan` first and feed the settled design to `impl`/);
+    assert.match(text, /dispatch a read-only `plan` first to settle a structured implementation contract and feed it to `impl`/);
+    assert.match(text, /allow and encourage a batch commit once each batch passes verification/);
+    assert.match(text, /Review each implementation only once/);
+    assert.match(text, /design_flaw/);
     assert.match(text, /`workspaceId` for reusing an existing same-repo worktree/);
     assert.match(text, /reviewScope: "checkpoint"/);
     assert.match(text, /\[Checkpoint Review\]/);

@@ -62,14 +62,15 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "缺事实、根因或需大量读源码/文档/日志",
     promptPoints:
-      "只读；涉及工作区外非敏感路径时必须在提示词中写明范围；区分事实与推断，输出 `file:line` 证据与未决项",
+      "只读（工单已有 impl worktree 时检查该 worktree）；涉及工作区外非敏感路径时必须在提示词中写明范围；区分事实与推断，输出 `file:line` 证据与未决项",
   },
   plan: {
     label: "规划",
     shortHint: "方案设计类子会话",
     readonly: true,
     whenToUse: "架构、跨模块契约、生命周期、拆分或详细方案",
-    promptPoints: "只读；输出推荐方案、约束与接口、实施顺序、风险与验收条件",
+    promptPoints:
+      "只读（工单已有 impl worktree 时基于该 worktree 规划）；高风险/并发任务输出结构化实施契约（基线、目标符号、状态转换与并发不变量、异常路径、验证矩阵与升级条件）",
   },
   impl: {
     label: "实现",
@@ -85,7 +86,7 @@ export const ROLE_CATALOG: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "代码审查、架构风险或边界条件核查",
     promptPoints:
-      "只读审查（工单有 impl worktree 时审查该 worktree，否则审查当前工作区）；报问题位置、影响与验证缺口",
+      "只读审查（工单有 impl worktree 时审查该 worktree，否则审查当前工作区）；同一个实现只做一次审查；FIX 按局部实现缺陷 / 契约理解偏差 / 设计级缺陷分类并报验证缺口",
   },
 };
 
@@ -96,7 +97,7 @@ const ROLE_CATALOG_EN: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "Missing facts, root cause, or heavy source/docs/log reading",
     promptPoints:
-      "Read-only; must explicitly scope any non-sensitive paths outside the workspace in the prompt; separate facts from inferences, output `file:line` evidence and open questions",
+      "Read-only (inspects the ticket's impl worktree when present); must explicitly scope any non-sensitive paths outside the workspace in the prompt; separate facts from inferences, output `file:line` evidence and open questions",
   },
   plan: {
     label: "Plan",
@@ -104,7 +105,7 @@ const ROLE_CATALOG_EN: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "Architecture, cross-module contracts, lifecycles, breakdown, or detailed design",
     promptPoints:
-      "Read-only; output recommended design, constraints and interfaces, execution order, risks, and acceptance criteria",
+      "Read-only (plans against the ticket's impl worktree when present); for high-risk/concurrency work output a structured contract (baseline, target symbols, state transitions & concurrency invariants, edge paths, verification matrix, escalation triggers)",
   },
   impl: {
     label: "Impl",
@@ -120,7 +121,7 @@ const ROLE_CATALOG_EN: Readonly<Record<RouterRole, RoleCatalogEntry>> = {
     readonly: true,
     whenToUse: "Code review, architectural risks, or edge-case verification",
     promptPoints:
-      "Read-only review (inspect the ticket's impl worktree when present, otherwise the current workspace); report issue locations, impact, and verification gaps",
+      "Read-only review (inspect the ticket's impl worktree when present, otherwise the current workspace); review each implementation only once; classify FIX blockers into local_bug / contract_drift / design_flaw with verification gaps",
   },
 };
 
@@ -219,7 +220,7 @@ export function buildOrchestratorInstructions(
       "## 规则",
       `- **状态同步**：收到「同步协作指引」附件或用户说明已切档时，必须先调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }) 核对状态；返回 off 时停止按本指引委派，返回 on 且缺少完整指引时必须调用 ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true })。普通回合禁止轮询状态。`,
       `- **委派原则**：主控负责理解需求、拆分任务、协调依赖、技术裁决与最终验收；实质性调研、方案设计、功能开发、缺陷修复与独立审查默认必须通过 \`${ROUTER_TOOL_NAMES.delegate}\` 委派（单个完整任务可单票委派，无需人为拆碎）。仅已有信息即可回答的问题、少量只读核实、范围明确且低风险的局部修改可由主控直接完成；当对话从咨询转向实现，或执行中出现跨模块影响、关键假设验证、复杂调试与系统性测试时，必须重新判断并转为委派。`,
-      `- **任务粒度与分批**：一票对应一个最终验收目标，一批对应一个可独立验证的变更闭环，单批目标 20–45 分钟。涉及跨模块状态机、并发契约或多文件协议改造且尚无精确到函数级的实施方案时，先派只读 \`plan\` 定稿，再派 \`impl\` 按图施工。预计超过 45 分钟、含多个独立验收点或跨越不同契约边界时事前拆批串行派发；紧密耦合的实现与单测合并同批，禁止按文件、函数或命令机械拆碎。高风险或契约变更批次结束后可派发 \`review\`（\`reviewScope: "checkpoint"\`）仅审本批增量 diff（\`PASS\`/\`FIX\`/\`STOP\`），常规批次由主控直审放行，全票完成后执行终局 \`review\`（\`reviewScope: "full"\`）。单批核心契约风险高时可为 \`impl\` 传入 \`checkpoint\`（≤400 字，单批最多 1 个），到点由 \`impl\` 调 \`${ROUTER_TOOL_NAMES.askLead}({ kind: "checkpoint" })\` 暂停交审。同阶段短澄清、小修与答复 \`[待裁决]\` / \`[检查点复核]\` 使用 \`${ROUTER_TOOL_NAMES.steer}\`；阶段完成、探索发散或上下文过长时，等旧写者退出后同票调用 \`${ROUTER_TOOL_NAMES.delegate}\` 重开新会话复用 worktree，并通过 \`handoff\`（≤1,500 字）与 \`acceptance\`（≤500 字）传递交接上下文。`,
+      `- **任务粒度与分批**：一票对应一个最终验收目标，一批对应一个可独立验证的变更闭环，单批目标 20–45 分钟。按风险分层推进：局部明确改动直接派 \`impl\`；涉及跨模块状态机、并发契约或多文件协议改造且尚无精确到符号级的实施方案时，先派只读 \`plan\` 定稿结构化实施契约，再派 \`impl\` 按图施工。预计超过 45 分钟、含多个独立验收点或跨越不同契约边界时事前拆批串行派发；紧密耦合的实现与单测合并同批，禁止按文件、函数或命令机械拆碎。独立 worktree 分支上每批验证通过后允许并鼓励即刻提交批次 commit，禁止以“最终验收前统一提交”为由跨多批累积未提交 diff。同一个实现只做一次审查：高风险或契约变更批次结束后可派发 \`review\`（\`reviewScope: "checkpoint"\`）仅审本批增量 diff（\`PASS\`/\`FIX\`/\`STOP\`），常规批次由主控直审放行，全票完成后执行终局 \`review\`（\`reviewScope: "full"\`）。\`review\` 报 \`FIX\` 时按类型分流：局部实现缺陷与契约理解偏差定点派 \`impl\` 修复；设计级缺陷（并发竞态、所有权/生命周期假设失效、同不变量连犯两轮或修 A 坏 B）回退 \`plan\` 基于工单 worktree 重新裁决，或经用户确认对核心并发函数升配模型、外围适配与单测仍交 \`impl\`。单批核心契约风险高时可为 \`impl\` 传入 \`checkpoint\`（≤400 字，单批最多 1 个），到点由 \`impl\` 调 \`${ROUTER_TOOL_NAMES.askLead}({ kind: "checkpoint" })\` 暂停交审。同阶段短澄清、小修与答复 \`[待裁决]\` / \`[检查点复核]\` 使用 \`${ROUTER_TOOL_NAMES.steer}\`；阶段完成、探索发散或上下文过长时，等旧写者退出后同票调用 \`${ROUTER_TOOL_NAMES.delegate}\` 重开新会话复用 worktree，并通过 \`handoff\`（≤1,500 字）与 \`acceptance\`（≤500 字）传递交接上下文。`,
       "- **子会话边界**：收到 `[Delegated Subagent]` 消息时必须直接完成分配任务，禁止递归委派。",
       `- **双向交互**：子会话之间不互通，仅与主控通信。发往已委派子会话的续接、追问、纠偏、跨任务上下文同步与请示答复，必须通过 \`${ROUTER_TOOL_NAMES.steer}\` 发送，禁止调用 \`send_agent_prompt\` 绕过。收到 \`[待裁决]\` 时必须通过 \`${ROUTER_TOOL_NAMES.steer}\` 答复（未结清前同票无法派发 \`review\`）；收到 \`[检查点复核]\` 时，可直接 \`${ROUTER_TOOL_NAMES.steer}\` 放行，或先派发只读 \`review\`（\`reviewScope: "checkpoint"\`）复核当前 worktree 后再用 \`${ROUTER_TOOL_NAMES.steer}\` 放行并结清检查点。`,
       `- **异步等待**：派发子任务后必须汇报 \`ticketId\`、角色与 \`agentId\` 并结束本轮，由完成回调、上行消息（\`[待裁决]\` / \`[搭档异议]\`）与看门狗推进；禁止循环轮询或 \`sleep\` 等待子会话完成，禁止在本会话内重复执行已委派范围的查改。`,
@@ -242,7 +243,7 @@ export function buildOrchestratorInstructions(
     "## Rules",
     `- **Mode sync**: When receiving the "Sync Fusion guidance" attachment or a user notice of a mode switch, you must first call ${ROUTER_TOOL_NAMES.status}({ modeOnly: true }); stop delegating under this guide when it returns \`off\`, and call ${ROUTER_TOOL_NAMES.status}({ modeOnly: true, includeInstructions: true }) when it returns \`on\` without full instructions. Do not poll status in normal turns.`,
     `- **Delegation policy**: The lead owns requirements, task breakdown, dependency coordination, technical decisions, and final acceptance; substantive research, design, implementation, bug fixes, and independent review must be delegated via \`${ROUTER_TOOL_NAMES.delegate}\` by default (a single self-contained task may use one ticket without artificial splitting). The lead may directly handle questions answerable from existing context, brief read-only checks, and well-scoped low-risk edits; when a conversation shifts from discussion to implementation, or execution expands to cross-module impact, key hypothesis verification, complex debugging, or systematic testing, re-evaluate and switch to delegation.`,
-    `- **Batch sizing & handoff**: One ticket maps to one final acceptance goal, and each batch covers one independently verifiable change loop targeting 20–45 min. For cross-module state-machine, concurrency-contract, or multi-file protocol changes without a function-level design, dispatch a read-only \`plan\` first and feed the settled design to \`impl\`. Pre-split into sequential batches when work is expected to exceed 45 min, spans multiple independent acceptance points, or crosses distinct contract boundaries; keep tightly coupled code and unit tests in the same batch and never split mechanically by file, function, or command. For high-risk or contract-changing batches, dispatch \`review\` with \`reviewScope: "checkpoint"\` to inspect only that batch's incremental diff (\`PASS\`/\`FIX\`/\`STOP\`), let the lead verify routine batches directly, and run a final \`review\` (\`reviewScope: "full"\`) once all batches finish. For a single batch with high core-contract risk, pass \`checkpoint\` (<= 400 chars, at most one per batch) to \`impl\` so it pauses via \`${ROUTER_TOOL_NAMES.askLead}({ kind: "checkpoint" })\` for verification. Use \`${ROUTER_TOOL_NAMES.steer}\` for in-phase clarifications, short fixes, and \`[Decision Needed]\` / \`[Checkpoint Review]\` replies; when a phase finishes, exploration diverges, or context grows long, wait for the active writer to finish and start a fresh same-ticket session via \`${ROUTER_TOOL_NAMES.delegate}\` reusing the worktree with \`handoff\` (<= 1,500 chars) and \`acceptance\` (<= 500 chars).`,
+    `- **Batch sizing & handoff**: One ticket maps to one final acceptance goal, and each batch covers one independently verifiable change loop targeting 20–45 min. Tier work by risk: send well-scoped local edits straight to \`impl\`; for cross-module state-machine, concurrency-contract, or multi-file protocol changes without a symbol-level design, dispatch a read-only \`plan\` first to settle a structured implementation contract and feed it to \`impl\`. Pre-split into sequential batches when work is expected to exceed 45 min, spans multiple independent acceptance points, or crosses distinct contract boundaries; keep tightly coupled code and unit tests in the same batch and never split mechanically by file, function, or command. On isolated worktree branches, allow and encourage a batch commit once each batch passes verification, and never forbid intermediate commits until final acceptance across multiple batches. Review each implementation only once: for high-risk or contract-changing batches, dispatch \`review\` with \`reviewScope: "checkpoint"\` to inspect only that batch's incremental diff (\`PASS\`/\`FIX\`/\`STOP\`), let the lead verify routine batches directly, and run a final \`review\` (\`reviewScope: "full"\`) once all batches finish. Route \`review\` \`FIX\` findings by class: send \`local_bug\` and \`contract_drift\` to targeted \`impl\` fixes; route \`design_flaw\` (concurrency race, broken ownership/lifecycle assumption, repeated invariant failure, or fixing A breaks B) back to \`plan\` on the ticket's worktree or request user-approved model upgrade for core concurrency functions while keeping peripheral wiring and tests on \`impl\`. For a single batch with high core-contract risk, pass \`checkpoint\` (<= 400 chars, at most one per batch) to \`impl\` so it pauses via \`${ROUTER_TOOL_NAMES.askLead}({ kind: "checkpoint" })\` for verification. Use \`${ROUTER_TOOL_NAMES.steer}\` for in-phase clarifications, short fixes, and \`[Decision Needed]\` / \`[Checkpoint Review]\` replies; when a phase finishes, exploration diverges, or context grows long, wait for the active writer to finish and start a fresh same-ticket session via \`${ROUTER_TOOL_NAMES.delegate}\` reusing the worktree with \`handoff\` (<= 1,500 chars) and \`acceptance\` (<= 500 chars).`,
     "- **Subsession boundary**: When receiving `[Delegated Subagent]`, you must complete the assigned task directly; never delegate recursively.",
     `- **Bidirectional collaboration**: Subsessions cannot contact each other and communicate only with their lead. All follow-ups, clarifications, steering, cross-task context sync, and decision replies to delegated subsessions must go through \`${ROUTER_TOOL_NAMES.steer}\`; never bypass it with \`send_agent_prompt\`. When receiving \`[Decision Needed]\` / \`[待裁决]\`, you must reply via \`${ROUTER_TOOL_NAMES.steer}\` (the ticket cannot start \`review\` until resolved); when receiving \`[Checkpoint Review]\` / \`[检查点复核]\`, steer directly to proceed or dispatch a read-only \`review\` (\`reviewScope: "checkpoint"\`) on the paused worktree before steering to clear the checkpoint.`,
     "- **Async waiting**: After dispatching subsessions, report `ticketId`, role, and `agentId` and end the turn; completion callbacks, upward messages (`[Decision Needed]` / `[Partner Objection]`), and the watchdog drive progress. Never poll in a loop or `sleep` waiting for completion, and never duplicate work already delegated in the lead session.",

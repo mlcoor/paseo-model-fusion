@@ -14,6 +14,7 @@ describe("buildDelegatedPrompt", () => {
     assert.match(text, /T-42/);
     assert.match(text, /修复路由/);
     assert.match(text, /基线分支：main/);
+    assert.match(text, /有前置方案\/契约时先做短基线核验/);
     assert.match(text, /合并独立 rg 查询与相邻 sed 区间/);
     assert.match(text, /连续 6 次纯只读后复核假设/);
     assert.match(text, /达 12 次仍无编辑或验证进展/);
@@ -40,8 +41,12 @@ describe("buildDelegatedPrompt", () => {
 
   it("uses role-specific read-only instructions in zh-CN and en", () => {
     assert.match(buildDelegatedPrompt({ ...baseInput, role: "research" }), /只读调研/);
-    assert.match(buildDelegatedPrompt({ ...baseInput, role: "plan" }), /只读规划/);
-    assert.match(buildDelegatedPrompt({ ...baseInput, role: "review" }), /只读审查/);
+    assert.match(buildDelegatedPrompt({ ...baseInput, role: "plan" }), /只读规划.*结构化实施契约/);
+    assert.match(buildDelegatedPrompt({ ...baseInput, role: "review" }), /只读审查.*local_bug.*contract_drift.*design_flaw/);
+    const enPlan = buildDelegatedPrompt({ ...baseInput, role: "plan" }, "en");
+    assert.match(enPlan, /structured implementation contract/);
+    const enReview = buildDelegatedPrompt({ ...baseInput, role: "review" }, "en");
+    assert.match(enReview, /local_bug \/ contract_drift \/ design_flaw/);
     const enPrompt = buildDelegatedPrompt({ ...baseInput, role: "research", baseBranch: "main" }, "en");
     assert.match(enPrompt, /Ticket: T-42 \(research\)/);
     assert.match(enPrompt, /Base branch: main/);

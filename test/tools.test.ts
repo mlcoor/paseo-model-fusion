@@ -10,6 +10,7 @@ import { createFileFusionStateStore, FUSION_STATE_FILE_NAME } from "../server/fu
 import { createFileStateStore } from "../server/state-store.ts";
 import { markCleaned, pruneCompletedTickets } from "../server/ticket-state.ts";
 import { createRouterTools } from "../server/tools.ts";
+import { createPaseoAccessor } from "../server/watchdog.ts";
 import { buildCleanupPlan, runManualCleanup } from "../server/manual-cleanup.ts";
 import { ROUTER_LABELS } from "../shared/instructions.ts";
 import { DEFAULT_ROUTER_SETTINGS, routerSettingsSchema } from "../shared/settings.ts";
@@ -56,7 +57,6 @@ describe("pruneCompletedTickets and markCleaned", () => {
       status: "completed",
       sessions: {},
       parentAgentId: "lead",
-      reviewRounds: 0,
       createdAt: "2026-12-20T00:00:00.000Z",
       updatedAt: "2026-12-20T00:00:00.000Z",
       cleanedAt: "2026-12-20T00:00:00.000Z",
@@ -232,7 +232,6 @@ describe("createRouterTools integration", () => {
       workspaceId: "ws-wt",
       branchName: "feat-mixed",
       baseBranch: "main",
-      reviewRounds: 0,
       sessions: {
         "agent-research": {
           agentId: "agent-research",
@@ -441,7 +440,6 @@ describe("createRouterTools integration", () => {
       status: "failed",
       parentAgentId: "lead",
       workspaceId: "ws-main",
-      reviewRounds: 0,
       sessions: {
         "agent-batch-1": {
           agentId: "agent-batch-1",
@@ -518,7 +516,6 @@ describe("createRouterTools integration", () => {
       workspaceId: "ws-shared-wt",
       branchName: "feat-shared-wt",
       baseBranch: "main",
-      reviewRounds: 0,
       sessions: {
         "agent-old": {
           agentId: "agent-old",
@@ -698,5 +695,79 @@ describe("createRouterTools integration", () => {
     assert.equal(finalClean.removed, true);
     assert.deepEqual(archivedWorkspaces, ["ws-shared-wt"]);
     assert.equal(await git(repoDir, ["branch", "--list", "feat-shared-wt"]), "feat-shared-wt");
+  });
+
+  it("routes plan and research on an existing ticket to its impl worktree instead of the lead workspace", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-tools-readonly-wt-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const stateStore = createFileStateStore(join(dir, "state.json"));
+    const now = new Date().toISOString();
+    await stateStore.upsertTicket({
+      ticketId: "T-wt",
+      title: "已有 worktree 的工单",
+      status: "open",
+      parentAgentId: "lead",
+      workspaceId: "ws-impl-wt",
+      sessions: {},
+      createdAt: now,
+      updatedAt: now,
+    });
+    const createdInWorkspaces: Array<{ roleTitle: string; workspaceId: string }> = [];
+    let seq = 0;
+    const tools = createRouterTools({
+      stateStore,
+      settings: {
+        read: async () => ({ status: "ready", revision: "1", values: DEFAULT_ROUTER_SETTINGS }),
+      } as never,
+      paseoAccessor: createPaseoAccessor(),
+      ensureReconciled: async () => undefined,
+    });
+    const delegateTool = tools.find((tool) => tool.name === "fusion_delegate")!;
+    const context = {
+      agent: { id: "lead", cwd: dir, workspaceId: "ws-lead-main", metadata: {} },
+      paseo: {
+        providers: {
+          list: async () => [
+            { id: "pi", available: true },
+            { id: "antigravity", available: true },
+          ],
+          usage: async () => [],
+        },
+        workspaces: {
+          ref: (workspaceId: string) => ({
+            id: workspaceId,
+            agents: {
+              create: async (args: { title: string }) => {
+                createdInWorkspaces.push({ roleTitle: args.title, workspaceId });
+                return { id: `agent-${++seq}` };
+              },
+            },
+          }),
+        },
+        agents: {
+          ref: () => ({ send: async () => undefined }),
+        },
+      },
+    } as never;
+
+    const planRes = await delegateTool.execute(
+      { ticketId: "T-wt", role: "plan", prompt: "基于当前 worktree 重新规划" },
+      context,
+    );
+    const researchRes = await delegateTool.execute(
+      { ticketId: "T-wt", role: "research", prompt: "核查当前 worktree 状态" },
+      context,
+    );
+    const freshPlanRes = await delegateTool.execute(
+      { ticketId: "T-fresh", role: "plan", title: "新工单规划", prompt: "初始规划" },
+      context,
+    );
+    assert.equal(planRes.isError, undefined);
+    assert.equal(researchRes.isError, undefined);
+    assert.equal(freshPlanRes.isError, undefined);
+    assert.deepEqual(
+      createdInWorkspaces.map((item) => item.workspaceId),
+      ["ws-impl-wt", "ws-impl-wt", "ws-lead-main"],
+    );
   });
 });

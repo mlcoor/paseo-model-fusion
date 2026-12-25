@@ -15,22 +15,60 @@ type RouterPaseo = AgentToolContext["paseo"];
 
 type TimelinePage = Awaited<ReturnType<ReturnType<RouterPaseo["agents"]["ref"]>["timeline"]["refetch"]>>;
 
+export const IMPL_SPIN_CHECK_MIN_MINUTES = 20;
+
+const READ_ONLY_SHELL_RE =
+  /^(cat|sed\s+-n|head|tail|rg|grep|ls|wc|find|fd|nl|tree|git\s+(status|diff|log|show|branch))\b[^&>]*$/;
+
 function readsOnly(command: string): boolean {
-  return command.split(/(?<!\\)[;|]|&&/).every(part =>
-    /^(cat|sed -n|head|tail|rg|grep|ls|wc)\s+[^&>]+$/.test(part.trim()),
-  );
+  const parts = command.split(/(?<!\\)[;|]|&&/);
+  return parts.length > 0 && parts.every((part) => READ_ONLY_SHELL_RE.test(part.trim()));
 }
 
-export function hasRepeatedReads(entries: readonly Pick<TimelinePage["entries"][number], "item" | "timestamp">[], since: number): boolean {
+function explorationKey(
+  detail: Extract<TimelinePage["entries"][number]["item"], { type: "tool_call" }>["detail"],
+): string | undefined {
+  if (detail.type === "read") {
+    return JSON.stringify(["read", detail.filePath, detail.offset, detail.limit]);
+  }
+  if (detail.type === "search") {
+    return JSON.stringify(["search", detail.toolName ?? "search", detail.query]);
+  }
+  if (detail.type === "shell" && readsOnly(detail.command)) {
+    return JSON.stringify(["shell", detail.command.trim()]);
+  }
+  return undefined;
+}
+
+export interface ImplSpinSignal {
+  reads: number;
+  repeats: number;
+}
+
+// 仅在连续只读探索且缺少编辑/验证推进时触发高置信度信号，避免正常读写测试误报。
+export function detectImplSpin(
+  entries: readonly Pick<TimelinePage["entries"][number], "item" | "timestamp">[],
+  since: number,
+): ImplSpinSignal | undefined {
   const reads: string[] = [];
   for (const { item, timestamp } of entries) {
-    if (item.type !== "tool_call" || !(Date.parse(timestamp) >= since)) continue;
-    const { detail } = item;
-    if (detail.type === "read") reads.push(JSON.stringify([detail.filePath, detail.offset, detail.limit]));
-    else if (detail.type === "shell" && readsOnly(detail.command)) reads.push(detail.command);
+    if (!item || item.type !== "tool_call" || !(Date.parse(timestamp) >= since)) continue;
+    const key = item.detail ? explorationKey(item.detail) : undefined;
+    if (key !== undefined) reads.push(key);
     else reads.length = 0;
   }
-  return reads.length >= 8 && reads.length - new Set(reads).size >= 2;
+  const repeats = reads.length - new Set(reads).size;
+  if ((reads.length >= 8 && repeats >= 2) || reads.length >= 16) {
+    return { reads: reads.length, repeats };
+  }
+  return undefined;
+}
+
+export function hasRepeatedReads(
+  entries: readonly Pick<TimelinePage["entries"][number], "item" | "timestamp">[],
+  since: number,
+): boolean {
+  return detectImplSpin(entries, since) !== undefined;
 }
 
 export interface RouterPaseoAccessor {
@@ -331,14 +369,20 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
   ): Promise<void> => {
     const paseo = deps.paseo.get();
     if (paseo === undefined) return;
-    const checkReads = run.role === "impl" && elapsedMinutes >= settings.watchdog.maxTurnMinutes / 2 &&
+    const spinStartMinutes = Math.min(
+      IMPL_SPIN_CHECK_MIN_MINUTES,
+      settings.watchdog.maxTurnMinutes / 2,
+    );
+    const checkReads =
+      run.role === "impl" &&
+      elapsedMinutes >= spinStartMinutes &&
       elapsedMinutes < settings.watchdog.maxTurnMinutes &&
       (!run.lastAlertAt?.repeated_reads || Date.parse(run.lastAlertAt.repeated_reads) < anchorMs);
     let payload: TimelinePage;
     try {
       payload = await paseo.agents
         .ref(run.agentId)
-        .timeline.refetch({ direction: "tail", limit: checkReads ? 24 : 1 });
+        .timeline.refetch({ direction: "tail", limit: checkReads ? 40 : 1 });
     } catch (error) {
       if (!isMissingAgentError(error)) throw error;
       await deps.stateStore.deleteActiveRun(run.agentId);
@@ -351,8 +395,12 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       run.lastEndCursor = cursor;
       run.lastCursorChangedAt = observedAt;
       await mergeCursor(run.agentId, cursor, observedAt);
-      if (checkReads && hasRepeatedReads(payload.entries, anchorMs)) {
-        await dispatchAlert(run, "repeated_reads", settings, { elapsedMinutes });
+      const spin = checkReads ? detectImplSpin(payload.entries, anchorMs) : undefined;
+      if (spin !== undefined) {
+        const detail = isZhLocale(locale)
+          ? `近 ${spin.reads} 步均为只读探索（重复命中 ${spin.repeats} 次），未见编辑或测试推进`
+          : `Last ${spin.reads} steps are read-only exploration (${spin.repeats} repeated) with no edit or test progress`;
+        await dispatchAlert(run, "repeated_reads", settings, { elapsedMinutes, detail });
       }
     }
     const lastChangeAt = run.lastCursorChangedAt ?? run.turnStartedAt ?? run.startedAt;

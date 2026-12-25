@@ -31,7 +31,6 @@ describe("Fusion ticket binding", () => {
         title: "Ticket 1",
         status: "open",
         sessions: {},
-        reviewRounds: 0,
         createdAt: "2026-12-21T00:00:00.000Z",
         updatedAt: "2026-12-21T00:00:00.000Z",
       });

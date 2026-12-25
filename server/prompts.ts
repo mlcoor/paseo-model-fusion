@@ -34,23 +34,23 @@ export interface WatchdogAlertInput {
 
 const ROLE_REQUIREMENTS_ZH: Record<RouterRole, string> = {
   research: "只读调研：禁止修改任何文件，只返回结论与证据。",
-  plan: "只读规划：禁止修改任何文件，只返回可执行计划与风险。",
-  impl: "实现任务：先列待定位符号与路径，合并独立 rg 查询与相邻 sed 区间，限定目录与输出行数；连续 6 次纯只读后复核假设，达 12 次仍无编辑或验证进展，或发现前置设计不清无法落笔第一处核心修改时，调用 fusion_ask_lead 交回主控转 plan 或澄清；测试详细日志落盘，每批验证通过后在当前 worktree 提交批次 commit（除非任务要求不提交），阶段终稿优先列完成项、commit SHA、修改路径与符号、契约决策、验证结果、剩余问题与下一步（≤1,200 字），禁止贴大段源码、历史对话或完整日志。",
-  review: "只读审查：禁止修改任何文件，只指出问题、风险与结论。",
+  plan: "只读规划：禁止修改任何文件，返回可执行计划与风险；涉及跨模块状态机、并发契约或协议改造时，按结构化实施契约输出：基线与目标符号范围、现有/目标状态转换与并发不变量、异常路径（超时/重入/取消/乱序）、实施顺序、验证矩阵、非目标与升级条件。",
+  impl: "实现任务：有前置方案/契约时先做短基线核验（确认目标符号、调用关系与当前代码版本一致，发现偏差直接调用 fusion_ask_lead 交回主控转 plan，禁止盲目扩散探索）；先列待定位符号与路径，合并独立 rg 查询与相邻 sed 区间，限定目录与输出行数；连续 6 次纯只读后复核假设，达 12 次仍无编辑或验证进展，或发现前置设计不清无法落笔第一处核心修改时，调用 fusion_ask_lead 交回主控转 plan 或澄清；测试详细日志落盘，每批验证通过后在当前 worktree 提交批次 commit（除非任务要求不提交），阶段终稿优先列完成项、commit SHA、修改路径与符号、契约决策、验证结果、剩余问题与下一步（≤1,200 字），禁止贴大段源码、历史对话或完整日志。",
+  review: "只读审查：禁止修改任何文件，只指出问题、风险与结论；每条阻断项明确标注分类：局部实现缺陷（local_bug）/ 契约理解偏差（contract_drift）/ 设计级缺陷（design_flaw）。",
 };
 
 const ROLE_REQUIREMENTS_EN: Record<RouterRole, string> = {
   research: "Read-only research: do not modify any files; return only conclusions and evidence.",
-  plan: "Read-only planning: do not modify any files; return only an actionable plan and risks.",
-  impl: "Implementation task: list target symbols and paths first, batch independent rg queries and adjacent sed ranges, and bound search directories and output lines; re-check assumptions after 6 consecutive read-only steps, and after 12 without edit or verification progress—or when unclear design blocks the first core edit—call fusion_ask_lead so the lead can clarify or route to plan; write verbose test logs to disk, create a batch commit in the worktree after verification passes (unless instructed otherwise), and keep phase reports concise (<= 1,200 chars: completed items, commit SHA, modified paths/symbols, contract decisions, verification, remaining issues, next step) without pasting large source snippets, prior transcripts, or full logs.",
-  review: "Read-only review: do not modify any files; report only issues, risks, and verdict.",
+  plan: "Read-only planning: do not modify any files; return an actionable plan and risks; for cross-module state-machine, concurrency-contract, or protocol work, output a structured implementation contract covering baseline & target symbols, current/target state transitions & concurrency invariants, failure/edge paths (timeout/re-entry/cancel/out-of-order), execution order, verification matrix, non-goals, and escalation triggers.",
+  impl: "Implementation task: when following a settled plan/contract, run a brief pre-edit baseline check first (confirm target symbols, call paths, and current files match; if mismatched, call fusion_ask_lead immediately to route back to plan instead of broad exploration); list target symbols and paths first, batch independent rg queries and adjacent sed ranges, and bound search directories and output lines; re-check assumptions after 6 consecutive read-only steps, and after 12 without edit or verification progress—or when unclear design blocks the first core edit—call fusion_ask_lead so the lead can clarify or route to plan; write verbose test logs to disk, create a batch commit in the worktree after verification passes (unless instructed otherwise), and keep phase reports concise (<= 1,200 chars: completed items, commit SHA, modified paths/symbols, contract decisions, verification, remaining issues, next step) without pasting large source snippets, prior transcripts, or full logs.",
+  review: "Read-only review: do not modify any files; report only issues, risks, and verdict; label every FIX blocker as local_bug / contract_drift / design_flaw.",
 };
 
 const CHECKPOINT_REVIEW_REQUIREMENT_ZH =
-  "只读增量快审（checkpoint）：禁止修改任何文件；仅审查本批增量 diff 及直接受影响文件，只关注方向性偏差、契约破坏与并发/状态机阻断项；首行明确给出 PASS（放行）/ FIX（先修再继续）/ STOP（方向需裁决）。";
+  "只读增量快审（checkpoint）：禁止修改任何文件；仅审查本批增量 diff 及直接受影响文件，只关注方向性偏差、契约破坏与并发/状态机阻断项；首行明确给出 PASS（放行）/ FIX（先修再继续）/ STOP（方向需裁决），每条 FIX 标注局部实现缺陷（local_bug）/ 契约理解偏差（contract_drift）/ 设计级缺陷（design_flaw）。";
 
 const CHECKPOINT_REVIEW_REQUIREMENT_EN =
-  "Read-only incremental checkpoint review: do not modify any files; inspect only this batch's incremental diff and directly affected files for direction drift, contract breaks, and concurrency/state-machine blockers; start the first line with PASS / FIX / STOP.";
+  "Read-only incremental checkpoint review: do not modify any files; inspect only this batch's incremental diff and directly affected files for direction drift, contract breaks, and concurrency/state-machine blockers; start the first line with PASS / FIX / STOP and classify every FIX as local_bug / contract_drift / design_flaw.";
 
 function safetyRules(locale: AppLocale, compactReport: boolean): string[] {
   const limitText = compactReport
@@ -136,7 +136,7 @@ export function buildDelegatedPrompt(
 const ALERT_LABELS_ZH: Record<WatchdogAlertKind, string> = {
   consecutive_failures: "连续失败",
   silence_timeout: "长时间静默",
-  repeated_reads: "实现回合重复读取，请核对实际进展（仅提醒，不代表卡死）",
+  repeated_reads: "实现回合持续只读探索且缺少编辑/验证进展，请核对是否阻塞或需转 plan（仅提醒，不自动中断）",
   turn_timeout: "回合超时",
   permission_waiting: "等待权限审批",
 };
@@ -144,7 +144,7 @@ const ALERT_LABELS_ZH: Record<WatchdogAlertKind, string> = {
 const ALERT_LABELS_EN: Record<WatchdogAlertKind, string> = {
   consecutive_failures: "Consecutive failures",
   silence_timeout: "Extended silence",
-  repeated_reads: "Repeated reads during impl turn; verify progress (advisory only)",
+  repeated_reads: "Sustained read-only exploration without edit or test progress; check if blocked or needs plan (advisory only)",
   turn_timeout: "Turn timeout",
   permission_waiting: "Awaiting permission approval",
 };

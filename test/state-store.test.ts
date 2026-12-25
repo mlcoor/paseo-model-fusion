@@ -13,7 +13,6 @@ function makeTicket(ticketId: string): TicketRecord {
     title: `Ticket ${ticketId}`,
     status: "running",
     sessions: {},
-    reviewRounds: 0,
     createdAt: now,
     updatedAt: now,
   };
@@ -43,8 +42,8 @@ describe("createFileStateStore", () => {
     const original = await readFile(file, "utf8");
     await assert.rejects(store.update(async (state) => {
       assert.deepEqual(await readdir(dir), ["state.json"]);
-      state.tickets.T.reviewRounds = -1;
-    }), /tickets.T.reviewRounds/);
+      state.tickets.T.status = "invalid" as never;
+    }), /tickets.T.status/);
     assert.equal(await readFile(file, "utf8"), original);
     await store.upsertTicket(makeTicket("next"));
     assert.equal((await store.listTickets()).length, 2);
@@ -202,7 +201,6 @@ describe("createFileStateStore", () => {
               },
             },
             workspaceId: "ws-1",
-            reviewRounds: 2,
             baseBranch: "refs/heads/main",
             branchName: "feat/x",
             createdAt: now,
@@ -264,6 +262,38 @@ describe("createFileStateStore", () => {
     }
   });
 
+  it("strips legacy reviewRounds from existing state files without failing validation", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-router-legacy-rr-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const filePath = join(dir, "state.json");
+    const now = new Date().toISOString();
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        tickets: {
+          "T-legacy": {
+            ticketId: "T-legacy",
+            title: "Legacy ticket",
+            status: "open",
+            sessions: {},
+            reviewRounds: 3,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+        activeRuns: {},
+        updatedAt: now,
+      }),
+      "utf8",
+    );
+    const store = createFileStateStore(filePath);
+    const loaded = await store.load();
+    assert.equal("reviewRounds" in loaded.tickets["T-legacy"], false);
+    await store.save(loaded);
+    assert.doesNotMatch(await readFile(filePath, "utf8"), /reviewRounds/);
+  });
+
   it("rejects a state file missing a required ticket field with path and reason", async () => {
     const dir = await mkdtemp(join(tmpdir(), "paseo-router-state-"));
     try {
@@ -275,7 +305,6 @@ describe("createFileStateStore", () => {
           "T-1": {
             ticketId: "T-1",
             title: "Ticket 1",
-            status: "running",
             sessions: {},
             createdAt: now,
             updatedAt: now,
@@ -292,7 +321,7 @@ describe("createFileStateStore", () => {
           assert.ok(error instanceof Error);
           assert.match(error.message, /状态文件校验失败/);
           assert.ok(error.message.includes(filePath));
-          assert.ok(error.message.includes("tickets.T-1.reviewRounds"));
+          assert.ok(error.message.includes("tickets.T-1.status"));
           return true;
         },
       );

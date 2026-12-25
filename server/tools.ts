@@ -794,15 +794,15 @@ export function createRouterTools(
           let targetWorkspaceId: string | undefined;
           if (input.role === "impl") {
             targetWorkspaceId = existingTicket?.workspaceId ?? input.workspaceId;
-          } else if (input.role === "review") {
+          } else {
+            // 同票已有 impl worktree 时，只读角色统一对齐该 worktree，避免基于主控旧基线规划或调研。
             targetWorkspaceId = existingTicket?.workspaceId ?? context.agent.workspaceId ?? undefined;
             if (targetWorkspaceId === undefined) {
-              throw new Error("调用方缺少工作区且工单无 impl worktree，无法委派审查任务");
-            }
-          } else {
-            targetWorkspaceId = context.agent.workspaceId ?? undefined;
-            if (targetWorkspaceId === undefined) {
-              throw new Error("调用方缺少工作区，无法委派只读任务");
+              throw new Error(
+                input.role === "review"
+                  ? "调用方缺少工作区且工单无 impl worktree，无法委派审查任务"
+                  : "调用方缺少工作区，无法委派只读任务",
+              );
             }
           }
 
@@ -945,8 +945,6 @@ export function createRouterTools(
             const ticketWorkspaceId =
               current?.workspaceId ??
               (input.role === "impl" ? plannedWorkspaceId : undefined);
-            const nextReviewRounds =
-              input.role === "review" ? (current?.reviewRounds ?? 0) + 1 : (current?.reviewRounds ?? 0);
             const ticket: TicketRecord = {
               ticketId: input.ticketId,
               title: current?.title ?? title,
@@ -958,7 +956,6 @@ export function createRouterTools(
               sessions: { ...(current?.sessions ?? {}), [agentId]: session },
               parentAgentId: current?.parentAgentId ?? context.agent.id,
               ...(ticketWorkspaceId !== undefined ? { workspaceId: ticketWorkspaceId } : {}),
-              reviewRounds: nextReviewRounds,
               ...(baseBranch !== undefined ? { baseBranch } : {}),
               ...(branchName !== undefined ? { branchName } : {}),
               ...(current?.cleanupRepoDir !== undefined

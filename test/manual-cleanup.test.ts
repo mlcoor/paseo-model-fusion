@@ -28,7 +28,6 @@ function ticket(overrides: Partial<TicketRecord> = {}): TicketRecord {
     createdAt: now,
     updatedAt: now,
     status: "open",
-    reviewRounds: 0,
     ...overrides,
   };
 }

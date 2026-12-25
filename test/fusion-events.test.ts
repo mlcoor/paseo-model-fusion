@@ -37,7 +37,6 @@ async function setup(t: TestContext, role: RouterRole) {
     sessions: { child: session },
     createdAt: now,
     updatedAt: now,
-    reviewRounds: 0,
     workspaceId: "ws",
   };
   await service.bindSession({
@@ -145,7 +144,7 @@ test("review sessions allow collaboration and still enforce binding checks", asy
 test("post-review and non-truncated impl sessions accept steer and ask", async (t) => {
   const { send, finish, ticket, session } = await setup(t, "impl");
   const down = { kind: "steer", sender: "lead" } as const;
-  const postReview = await send({ ...down, eventId: "g1", ticket: { ...ticket, reviewRounds: 2 } });
+  const postReview = await send({ ...down, eventId: "g1", ticket: { ...ticket, status: "review" } });
   await finish(postReview.key);
   const afterFailure = await send({
     ...down,
@@ -153,9 +152,9 @@ test("post-review and non-truncated impl sessions accept steer and ask", async (
     session: { ...session, consecutiveFailures: 1 },
   });
   await finish(afterFailure.key);
-  const askPostReview = await send({ eventId: "a1", ticket: { ...ticket, reviewRounds: 2 } });
+  const askPostReview = await send({ eventId: "a1", ticket: { ...ticket, status: "review" } });
   await finish(askPostReview.key);
-  const reply = await send({ ...down, eventId: "r1", ticket: { ...ticket, reviewRounds: 2 } });
+  const reply = await send({ ...down, eventId: "r1", ticket: { ...ticket, status: "review" } });
   await finish(reply.key);
   await assert.rejects(
     send({ ...down, eventId: "bad-ws", ticket: { ...ticket, workspaceId: "ws-other" } }),
@@ -249,7 +248,6 @@ async function setupTools(
     },
     createdAt: now,
     updatedAt: now,
-    reviewRounds: 0,
     workspaceId: "ws",
   };
   await stateStore.upsertTicket(ticket);
@@ -518,7 +516,6 @@ test("fusion_cleanup 无需目标分支，独立工作区仍需通过 Git 检查
     parentAgentId: "lead",
     status: "open",
     sessions: {},
-    reviewRounds: 0,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
@@ -527,18 +524,17 @@ test("fusion_cleanup 无需目标分支，独立工作区仍需通过 Git 检查
   assert.equal(JSON.parse(sharedOk.text ?? "").sessionsOnly, true);
 });
 
-test("fusion_delegate permits repeated reviews without review cap or reReviewReason", async (t) => {
+test("fusion_delegate permits review delegation without runtime review cap or reviewRounds counter", async (t) => {
   const { delegateTool, stateStore, leadContext } = await setupTools(t);
   await stateStore.deleteActiveRun("child");
-  await stateStore.update((state) => {
-    state.tickets.T.reviewRounds = 5;
-  });
   const res = await delegateTool.execute(
-    { ticketId: "T", role: "review", prompt: "再次核查边界条件" },
+    { ticketId: "T", role: "review", prompt: "核查边界条件" },
     leadContext,
   );
   assert.equal(res.isError, undefined);
-  assert.equal((await stateStore.getTicket("T"))?.reviewRounds, 6);
+  const ticket = await stateStore.getTicket("T");
+  assert.equal(ticket?.status, "review");
+  assert.equal("reviewRounds" in (ticket ?? {}), false);
 });
 
 test("legacy counters and frozen fields are discarded on the next update", async (t) => {

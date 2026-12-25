@@ -80,7 +80,6 @@ function makeTicket(overrides: Partial<TicketRecord> = {}): TicketRecord {
     status: "running",
     sessions: {},
     workspaceId: "ws-1",
-    reviewRounds: 0,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -208,7 +207,7 @@ describe("assertCanDelegate and assertDelegateGate", () => {
   });
 
   it("allows subsequent reviews without a review cap or reason parameter", () => {
-    const context = { ticketId: "T-1", existingTicket: makeTicket({ reviewRounds: 5 }) };
+    const context = { ticketId: "T-1", existingTicket: makeTicket() };
     assert.doesNotThrow(() => assertCanDelegate([], "review", limits, "parent", context));
     assert.doesNotThrow(() => assertDelegateGate([], "impl", context));
   });
