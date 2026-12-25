@@ -119,6 +119,14 @@ const en = {
         label: "Alert cooldown (min)",
         hint: "Send the same alert at most once within this window",
       },
+      implSpinMinutes: {
+        label: "Impl spin check start (min)",
+        hint: "Start checking read-only impl spin after a turn reaches this duration",
+      },
+      implSpinReadThreshold: {
+        label: "Impl spin read-only step threshold",
+        hint: "Alert when consecutive read-only impl steps reach this count without edit or test progress",
+      },
     },
   },
   activity: {
@@ -344,6 +352,14 @@ const zh = {
       alertCooldownMinutes: {
         label: "告警冷却（分钟）",
         hint: "同一告警在该时间窗内只发一次",
+      },
+      implSpinMinutes: {
+        label: "空转检查起始耗时（分钟）",
+        hint: "impl 单轮运行达到该时长后开始检测只读空转",
+      },
+      implSpinReadThreshold: {
+        label: "空转连续只读步数阈值",
+        hint: "impl 末尾连续只读达到该步数且无编辑或测试推进时告警",
       },
     },
   },

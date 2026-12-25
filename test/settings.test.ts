@@ -39,6 +39,8 @@ describe("routerSettingsSchema", () => {
       maxTurnMinutes: 120,
       maxConsecutiveFailures: 3,
       alertCooldownMinutes: 30,
+      implSpinMinutes: 20,
+      implSpinReadThreshold: 24,
       forwardCompletion: true,
     });
     assert.deepEqual(values.roles.research, {
@@ -97,7 +99,7 @@ describe("routerSettingsSchema", () => {
         maxConcurrentByRole: { plan: 2, review: 4 },
         maxReviewRounds: 4,
       },
-      watchdog: { pollIntervalMinutes: 5, forwardCompletion: false },
+      watchdog: { pollIntervalMinutes: 5, implSpinMinutes: 35, implSpinReadThreshold: 32, forwardCompletion: false },
     });
     assert.deepEqual(values.limits, {
       maxConcurrentByRole: {
@@ -110,6 +112,8 @@ describe("routerSettingsSchema", () => {
     });
     assert.equal("maxReviewRounds" in values.limits, false);
     assert.equal(values.watchdog.pollIntervalMinutes, 5);
+    assert.equal(values.watchdog.implSpinMinutes, 35);
+    assert.equal(values.watchdog.implSpinReadThreshold, 32);
     assert.equal(values.watchdog.forwardCompletion, false);
     assert.equal(values.watchdog.silenceTimeoutMinutes, 20);
     assert.equal(values.watchdog.maxConsecutiveFailures, 3);
@@ -154,6 +158,18 @@ describe("routerSettingsSchema", () => {
     );
     assert.equal(
       routerSettingsSchema.safeParse({ limits: { maxConcurrentByRole: { review: 1.5 } } }).success,
+      false,
+    );
+    assert.equal(
+      routerSettingsSchema.safeParse({ watchdog: { implSpinMinutes: 0 } }).success,
+      false,
+    );
+    assert.equal(
+      routerSettingsSchema.safeParse({ watchdog: { implSpinReadThreshold: 12.5 } }).success,
+      false,
+    );
+    assert.equal(
+      routerSettingsSchema.safeParse({ watchdog: { implSpinReadThreshold: 0 } }).success,
       false,
     );
   });

@@ -15,14 +15,108 @@ type RouterPaseo = AgentToolContext["paseo"];
 
 type TimelinePage = Awaited<ReturnType<ReturnType<RouterPaseo["agents"]["ref"]>["timeline"]["refetch"]>>;
 
-export const IMPL_SPIN_CHECK_MIN_MINUTES = 20;
+const READ_ONLY_COMMAND_RE =
+  /^(?:cat|head|tail|rg|grep|egrep|fgrep|ls|wc|fd|nl|tree|pwd|cd|echo|sort|uniq|cut|tr|stat|file|git\s+(?:status|diff|log|show|rev-parse))\b/;
 
-const READ_ONLY_SHELL_RE =
-  /^(cat|sed\s+-n|head|tail|rg|grep|ls|wc|find|fd|nl|tree|git\s+(status|diff|log|show|branch))\b[^&>]*$/;
+const SED_COMMAND_RE = /^sed\b/;
+const SED_PRINT_FLAG_RE = /(?:^|\s)-n\b/;
+const SED_INPLACE_RE = /(?:^|\s)(?:-i|--in-place)\b/;
+const FIND_COMMAND_RE = /^find\b/;
+const FIND_MUTATING_RE = /(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b/;
+const GIT_BRANCH_READ_ONLY_RE =
+  /^git\s+branch(?:\s+(?:--show-current|--list|--contains|--merged|--no-merged|-[arv]+))*\s*$/;
 
-function readsOnly(command: string): boolean {
-  const parts = command.split(/(?<!\\)[;|]|&&/);
-  return parts.length > 0 && parts.every((part) => READ_ONLY_SHELL_RE.test(part.trim()));
+// 仅放行无副作用的 stderr 合并或丢弃，其余重定向一律按可写命令处理。
+const SAFE_STDERR_REDIRECT_RE = /^2>(?:&1|\s*\/dev\/null)(?=$|[\s;|)&])/;
+
+function matchSafeStderrRedirect(command: string, index: number): number {
+  const prev = index === 0 ? " " : command[index - 1];
+  if (!/[\s;|(]/.test(prev)) return 0;
+  const match = SAFE_STDERR_REDIRECT_RE.exec(command.slice(index));
+  return match ? match[0].length : 0;
+}
+
+// 引号感知切分 shell 管道与命令链，避免把正则里的 "|" 或 ">" 误判为重定向或非只读命令。
+function splitReadOnlyShellSegments(command: string): string[] | undefined {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  let i = 0;
+
+  while (i < command.length) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+      current += ch;
+      i += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < command.length) {
+        current += command.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (ch === "`" || (ch === "$" && command[i + 1] === "(")) return undefined;
+      if (ch === '"') quote = undefined;
+      current += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      current += command.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "`" || (ch === "$" && command[i + 1] === "(")) return undefined;
+    const safeRedirectLen = matchSafeStderrRedirect(command, i);
+    if (safeRedirectLen > 0) {
+      i += safeRedirectLen;
+      continue;
+    }
+    if (ch === ">" || ch === "<") return undefined;
+    const isAnd = ch === "&" && command[i + 1] === "&";
+    const isOr = ch === "|" && command[i + 1] === "|";
+    if (ch === "&" && !isAnd) return undefined;
+    if (ch === ";" || ch === "|" || isAnd) {
+      const trimmed = current.trim();
+      if (trimmed.length === 0) return undefined;
+      segments.push(trimmed);
+      current = "";
+      i += isAnd || isOr ? 2 : 1;
+      continue;
+    }
+    current += ch;
+    i += 1;
+  }
+
+  if (quote !== undefined) return undefined;
+  const tail = current.trim();
+  if (tail.length > 0) segments.push(tail);
+  return segments.length > 0 ? segments : undefined;
+}
+
+function isReadOnlySegment(segment: string): boolean {
+  if (READ_ONLY_COMMAND_RE.test(segment)) return true;
+  if (SED_COMMAND_RE.test(segment)) {
+    return SED_PRINT_FLAG_RE.test(segment) && !SED_INPLACE_RE.test(segment);
+  }
+  if (FIND_COMMAND_RE.test(segment)) {
+    return !FIND_MUTATING_RE.test(segment);
+  }
+  return GIT_BRANCH_READ_ONLY_RE.test(segment);
+}
+
+export function readsOnlyShellCommand(command: string): boolean {
+  const segments = splitReadOnlyShellSegments(command);
+  if (segments === undefined) return false;
+  return segments.every(isReadOnlySegment);
 }
 
 function explorationKey(
@@ -34,7 +128,7 @@ function explorationKey(
   if (detail.type === "search") {
     return JSON.stringify(["search", detail.toolName ?? "search", detail.query]);
   }
-  if (detail.type === "shell" && readsOnly(detail.command)) {
+  if (detail.type === "shell" && readsOnlyShellCommand(detail.command)) {
     return JSON.stringify(["shell", detail.command.trim()]);
   }
   return undefined;
@@ -49,6 +143,7 @@ export interface ImplSpinSignal {
 export function detectImplSpin(
   entries: readonly Pick<TimelinePage["entries"][number], "item" | "timestamp">[],
   since: number,
+  readThreshold: number,
 ): ImplSpinSignal | undefined {
   const reads: string[] = [];
   for (const { item, timestamp } of entries) {
@@ -58,7 +153,8 @@ export function detectImplSpin(
     else reads.length = 0;
   }
   const repeats = reads.length - new Set(reads).size;
-  if ((reads.length >= 8 && repeats >= 2) || reads.length >= 16) {
+  const repeatMinReads = Math.min(8, readThreshold);
+  if ((reads.length >= repeatMinReads && repeats >= 2) || reads.length >= readThreshold) {
     return { reads: reads.length, repeats };
   }
   return undefined;
@@ -67,8 +163,9 @@ export function detectImplSpin(
 export function hasRepeatedReads(
   entries: readonly Pick<TimelinePage["entries"][number], "item" | "timestamp">[],
   since: number,
+  readThreshold: number,
 ): boolean {
-  return detectImplSpin(entries, since) !== undefined;
+  return detectImplSpin(entries, since, readThreshold) !== undefined;
 }
 
 export interface RouterPaseoAccessor {
@@ -369,20 +466,19 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
   ): Promise<void> => {
     const paseo = deps.paseo.get();
     if (paseo === undefined) return;
-    const spinStartMinutes = Math.min(
-      IMPL_SPIN_CHECK_MIN_MINUTES,
-      settings.watchdog.maxTurnMinutes / 2,
-    );
     const checkReads =
       run.role === "impl" &&
-      elapsedMinutes >= spinStartMinutes &&
+      elapsedMinutes >= settings.watchdog.implSpinMinutes &&
       elapsedMinutes < settings.watchdog.maxTurnMinutes &&
       (!run.lastAlertAt?.repeated_reads || Date.parse(run.lastAlertAt.repeated_reads) < anchorMs);
+    const tailLimit = checkReads
+      ? Math.min(200, Math.max(40, settings.watchdog.implSpinReadThreshold * 2))
+      : 1;
     let payload: TimelinePage;
     try {
       payload = await paseo.agents
         .ref(run.agentId)
-        .timeline.refetch({ direction: "tail", limit: checkReads ? 40 : 1 });
+        .timeline.refetch({ direction: "tail", limit: tailLimit });
     } catch (error) {
       if (!isMissingAgentError(error)) throw error;
       await deps.stateStore.deleteActiveRun(run.agentId);
@@ -395,7 +491,9 @@ export function createRouterWatchdog(deps: RouterWatchdogDependencies): RouterWa
       run.lastEndCursor = cursor;
       run.lastCursorChangedAt = observedAt;
       await mergeCursor(run.agentId, cursor, observedAt);
-      const spin = checkReads ? detectImplSpin(payload.entries, anchorMs) : undefined;
+      const spin = checkReads
+        ? detectImplSpin(payload.entries, anchorMs, settings.watchdog.implSpinReadThreshold)
+        : undefined;
       if (spin !== undefined) {
         const detail = isZhLocale(locale)
           ? `近 ${spin.reads} 步均为只读探索（重复命中 ${spin.repeats} 次），未见编辑或测试推进`

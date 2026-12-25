@@ -76,6 +76,8 @@ export const routerSettingsSchema = z.object({
       maxTurnMinutes: z.number().positive().default(120),
       maxConsecutiveFailures: z.number().int().positive().default(3),
       alertCooldownMinutes: z.number().positive().default(30),
+      implSpinMinutes: z.number().positive().default(20),
+      implSpinReadThreshold: z.number().int().positive().default(24),
       forwardCompletion: z.boolean().default(true),
     })
     .prefault({}),

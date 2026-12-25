@@ -47,7 +47,9 @@ type SettingsFieldId =
   | "silenceTimeoutMinutes"
   | "maxTurnMinutes"
   | "maxConsecutiveFailures"
-  | "alertCooldownMinutes";
+  | "alertCooldownMinutes"
+  | "implSpinMinutes"
+  | "implSpinReadThreshold";
 
 interface NumberFieldDef {
   key: string;
@@ -68,6 +70,8 @@ const NUMBER_FIELD_DEFS = [
   { key: "watchdog.maxTurnMinutes", fieldId: "maxTurnMinutes", integer: false },
   { key: "watchdog.maxConsecutiveFailures", fieldId: "maxConsecutiveFailures", integer: true },
   { key: "watchdog.alertCooldownMinutes", fieldId: "alertCooldownMinutes", integer: false },
+  { key: "watchdog.implSpinMinutes", fieldId: "implSpinMinutes", integer: false },
+  { key: "watchdog.implSpinReadThreshold", fieldId: "implSpinReadThreshold", integer: true },
 ] as const satisfies readonly NumberFieldDef[];
 
 type NumberKey = (typeof NUMBER_FIELD_DEFS)[number]["key"];
@@ -87,6 +91,8 @@ function readNumberField(values: RouterSettings, key: NumberKey): number {
     case "watchdog.maxTurnMinutes": return values.watchdog.maxTurnMinutes;
     case "watchdog.maxConsecutiveFailures": return values.watchdog.maxConsecutiveFailures;
     case "watchdog.alertCooldownMinutes": return values.watchdog.alertCooldownMinutes;
+    case "watchdog.implSpinMinutes": return values.watchdog.implSpinMinutes;
+    case "watchdog.implSpinReadThreshold": return values.watchdog.implSpinReadThreshold;
   }
 }
 
@@ -136,6 +142,10 @@ function writeNumberField(values: RouterSettings, key: NumberKey, parsed: number
       return { ...values, watchdog: { ...values.watchdog, maxConsecutiveFailures: parsed } };
     case "watchdog.alertCooldownMinutes":
       return { ...values, watchdog: { ...values.watchdog, alertCooldownMinutes: parsed } };
+    case "watchdog.implSpinMinutes":
+      return { ...values, watchdog: { ...values.watchdog, implSpinMinutes: parsed } };
+    case "watchdog.implSpinReadThreshold":
+      return { ...values, watchdog: { ...values.watchdog, implSpinReadThreshold: parsed } };
   }
 }
 
